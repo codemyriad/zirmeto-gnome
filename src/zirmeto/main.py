@@ -1411,7 +1411,11 @@ class ZirmetoApplication(Adw.Application):
     @property
     def writing_available(self):
         """Whether to offer "Write it down" and "Try again" at all."""
-        return self.writing_unavailable is None and self.speech_models is not None
+        if self.writing_unavailable is not None:
+            return False
+        if os.environ.get("ZIRMETO_SCREENSHOT_ISOLATED") == "1":
+            return True
+        return self.speech_models is not None
 
     def _effective_transcription_mode(self):
         from .transcription import resolve_transcription_mode
