@@ -11,6 +11,7 @@ import math
 from dataclasses import dataclass
 
 from . import campplus_model, cohere_model, nemotron_model, parakeet_model
+from .model_download import SMALL_LIMIT
 from .strings import text
 
 
@@ -60,6 +61,8 @@ class SetupComponent:
 @dataclass(frozen=True)
 class DefaultSetupPlan:
     components: tuple[SetupComponent, ...]
+    reserve_bytes: int = 0
+    free_bytes: int | None = None
 
     @property
     def missing_components(self) -> tuple[SetupComponent, ...]:
@@ -78,6 +81,29 @@ class DefaultSetupPlan:
     @property
     def remaining_installed_bytes(self) -> int:
         return sum(c.installed_bytes for c in self.missing_components)
+
+    @property
+    def staging_overhead_bytes(self) -> int:
+        """Per-model metadata/notice staging overhead for simultaneous downloads (ModelStore.plan)."""
+        return len(self.missing_components) * 2 * SMALL_LIMIT
+
+    @property
+    def required_free_bytes(self) -> int:
+        """Conservative free space required by ModelStore across simultaneous downloads + recording reserve."""
+        if not self.missing_components:
+            return 0
+        return (
+            self.remaining_download_bytes
+            + self.remaining_installed_bytes
+            + self.staging_overhead_bytes
+            + self.reserve_bytes
+        )
+
+    @property
+    def has_enough_space(self) -> bool:
+        if not self.missing_components or self.free_bytes is None:
+            return True
+        return self.free_bytes >= self.required_free_bytes
 
     @property
     def needs_setup(self) -> bool:
@@ -122,8 +148,9 @@ def build_default_setup_plan(
     *,
     speech_preference: str = "auto",
     voice_opted_out: bool = False,
+    store=None,
 ) -> DefaultSetupPlan:
-    """Compute the exact missing components and remaining bytes from live snapshots."""
+    """Compute the exact missing components, transfer size, installed size and required free space."""
     speech_snap = speech_models.snapshot() if speech_models is not None else {}
     cohere_snap = speech_snap.get("cohere", {})
     parakeet_explicit_ready = (
@@ -184,7 +211,29 @@ def build_default_setup_plan(
         included_in_default=True,
     )
 
-    return DefaultSetupPlan(components=(cohere_component, diar_component, voice_component))
+    components = (cohere_component, diar_component, voice_component)
+    missing = [c for c in components if c.needs_download]
+    resolved_store = store
+    if resolved_store is None:
+        for owner in (speech_models, diarization_models, voice_models):
+            candidate = getattr(owner, "store", None)
+            if candidate is not None and hasattr(candidate, "plan_new"):
+                resolved_store = candidate
+                break
+    reserve_bytes = 0
+    free_bytes = None
+    if missing and resolved_store is not None:
+        try:
+            space = resolved_store.plan_new(
+                sum(c.download_bytes for c in missing),
+                sum(c.installed_bytes for c in missing),
+            )
+            reserve_bytes = int(space.reserve_bytes)
+            free_bytes = int(space.free_bytes)
+        except (OSError, ValueError):
+            reserve_bytes = 0
+            free_bytes = None
+    return DefaultSetupPlan(components=components, reserve_bytes=reserve_bytes, free_bytes=free_bytes)
 
 
 class DefaultSetupController:
@@ -219,7 +268,7 @@ class DefaultSetupController:
             speech_preference=speech_preference,
             voice_opted_out=voice_opted_out,
         )
-        if not plan.needs_setup and not plan.has_error:
+        if (not plan.needs_setup and not plan.has_error) or not plan.has_enough_space:
             self.active = False
             return False
         self.active = True

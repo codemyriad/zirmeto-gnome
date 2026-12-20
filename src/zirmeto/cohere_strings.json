@@ -124,13 +124,24 @@
     },
     {
       "id": "models.defaultSetup.sizes",
-      "en": "Download: {download} · Disk space needed: {disk}",
+      "en": "Download: {download} · Installed: {disk} · Free space needed: {free}",
       "l10n": {
-        "it": { "text": "Download: {download} · Spazio su disco richiesto: {disk}" },
-        "fr": { "text": "Téléchargement : {download} · Espace disque requis : {disk}" },
-        "es": { "text": "Descarga: {download} · Espacio en disco necesario: {disk}" },
-        "pt-BR": { "text": "Download: {download} · Espaço em disco necessário: {disk}" },
-        "pt-PT": { "text": "Transferência: {download} · Espaço em disco necessário: {disk}" }
+        "it": { "text": "Download: {download} · Installato: {disk} · Spazio libero richiesto: {free}" },
+        "fr": { "text": "Téléchargement : {download} · Installé : {disk} · Espace libre requis : {free}" },
+        "es": { "text": "Descarga: {download} · Instalado: {disk} · Espacio libre necesario: {free}" },
+        "pt-BR": { "text": "Download: {download} · Instalado: {disk} · Espaço livre necessário: {free}" },
+        "pt-PT": { "text": "Transferência: {download} · Instalado: {disk} · Espaço livre necessário: {free}" }
+      }
+    },
+    {
+      "id": "models.defaultSetup.lowSpace",
+      "en": "Not enough free disk space to download and verify these models (requires {free} free, including temporary files and recording reserve).",
+      "l10n": {
+        "it": { "text": "Spazio libero insufficiente per scaricare e verificare questi modelli (servono {free} liberi, inclusi file temporanei e riserva di registrazione)." },
+        "fr": { "text": "Espace disque libre insuffisant pour télécharger et vérifier ces modèles ({free} libres requis, fichiers temporaires et réserve d’enregistrement inclus)." },
+        "es": { "text": "No hay suficiente espacio libre para descargar y verificar estos modelos (se necesitan {free} libres, incluidos archivos temporales y reserva de grabación)." },
+        "pt-BR": { "text": "Não há espaço livre suficiente para baixar e verificar estes modelos (requer {free} livres, incluindo arquivos temporários e reserva de gravação)." },
+        "pt-PT": { "text": "Não há espaço livre suficiente para transferir e verificar estes modelos (requer {free} livres, incluindo ficheiros temporários e reserva de gravação)." }
       }
     },
     {

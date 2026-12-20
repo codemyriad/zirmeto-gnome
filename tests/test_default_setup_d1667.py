@@ -243,6 +243,7 @@ def test_default_setup_strings_exist_in_all_supported_languages():
         "models.defaultSetup.body",
         "models.defaultSetup.details",
         "models.defaultSetup.sizes",
+        "models.defaultSetup.lowSpace",
         "models.defaultSetup.componentSizes",
         "models.defaultSetup.pending",
         "models.defaultSetup.downloading",
@@ -258,3 +259,244 @@ def test_default_setup_strings_exist_in_all_supported_languages():
     # Verify fallback messages no longer mention Whistle.
     assert "Whistle" not in text("models.cohereNano.removedFallback")
     assert "Whistle" not in text("models.cohereNano.invalidFallback")
+
+
+def test_default_setup_distinguishes_installed_size_from_required_free_space(tmp_path):
+    from collections import namedtuple
+
+    from zirmeto.model_download import SMALL_LIMIT, recording_reserve
+
+    Usage = namedtuple("Usage", ["total", "used", "free"])
+    total = 200 * 1024**3
+    reserve = recording_reserve(total)
+
+    speech = _FakeModel(_speech_state(cohere_dl=False))
+    diar = _FakeModel(_opt_state(dl=False, ready=False))
+    voices = _FakeModel(_opt_state(dl=False, ready=False))
+
+    # Free space exceeds final installed weights, but is below staging + installed + metadata + reserve.
+    low_free = (
+        cohere_model.INSTALLED_BYTES + nemotron_model.INSTALLED_BYTES + campplus_model.INSTALLED_BYTES + 10_000_000
+    )
+    low_store = ModelStore(
+        root=tmp_path / "models-low",
+        user_agent="CassiniTalk/test (GNOME; Linux; source)",
+        disk_usage=lambda _p: Usage(total=total, used=total - low_free, free=low_free),
+    )
+    speech.store = low_store
+    plan_low = build_default_setup_plan(speech, diar, voices)
+    expected_overhead = 3 * 2 * SMALL_LIMIT
+    expected_required = (
+        plan_low.remaining_download_bytes + plan_low.remaining_installed_bytes + expected_overhead + reserve
+    )
+    assert plan_low.staging_overhead_bytes == expected_overhead
+    assert plan_low.reserve_bytes == reserve
+    assert plan_low.required_free_bytes == expected_required
+    assert plan_low.required_free_bytes > plan_low.remaining_installed_bytes
+    assert plan_low.has_enough_space is False
+
+    # Low space blocks DefaultSetupController.begin() before any network transfer starts.
+    ctrl = DefaultSetupController()
+    assert ctrl.begin(speech, diar, voices) is False
+    assert not speech.download_calls and not diar.download_calls and not voices.download_calls
+
+    # With exact required_free_bytes available, setup is allowed.
+    ok_store = ModelStore(
+        root=tmp_path / "models-ok",
+        user_agent="CassiniTalk/test (GNOME; Linux; source)",
+        disk_usage=lambda _p: Usage(total=total, used=total - expected_required, free=expected_required),
+    )
+    speech.store = ok_store
+    plan_ok = build_default_setup_plan(speech, diar, voices)
+    assert plan_ok.has_enough_space is True
+    assert ctrl.begin(speech, diar, voices) is True
+    assert speech.download_calls == [cohere_model.MODEL_ID]
+
+
+def test_write_down_again_preserves_historical_whistle_transcript_on_missing_or_failed_model(tmp_path):
+    from types import SimpleNamespace
+
+    from durable import Finished
+    from test_library import capture
+
+    from zirmeto.meeting_store import read_metadata, update_metadata
+    from zirmeto.transcription import REFERENCE, TranscriptionQueue
+
+    for mode in ("missing-model", "failed-load"):
+        root = tmp_path / mode
+        root.mkdir()
+        directory = capture(root).directory
+        prior = dict(status="done", reference=REFERENCE, model="whistle")
+        (directory / "transcript.json").write_text('{"format":"cassini.words.v1","items":[]}\n')
+        update_metadata(directory, transcript=prior, etaMinutes=None, error=None)
+
+        if mode == "missing-model":
+            models = SimpleNamespace(
+                snapshot=lambda: dict(selected=""),
+                choice_for_job=lambda: "",
+            )
+        else:
+            models = SimpleNamespace(
+                snapshot=lambda: dict(selected=cohere_model.MODEL_ID),
+                choice_for_job=lambda: cohere_model.MODEL_ID,
+                start_cohere=lambda *a, **k: None,
+            )
+
+        finished = Finished()
+        queue = TranscriptionQueue(lambda _: None, finished, root=root, bundle=tmp_path, models=models)
+        try:
+            assert queue.enqueue(directory)
+            finished.wait(1, exactly=True)
+            saved = read_metadata(directory)
+            assert saved["transcript"] == prior
+            assert (directory / "transcript.json").is_file()
+        finally:
+            queue.close()
+
+
+def test_fresh_install_record_setup_then_transcribe_without_settings_visit(tmp_path):
+    from types import SimpleNamespace
+
+    from durable import Finished
+    from test_library import capture
+
+    from zirmeto.main import ZirmetoApplication
+    from zirmeto.meeting_store import read_metadata
+    from zirmeto.transcription import TranscriptionQueue
+
+    root = tmp_path / "library"
+    root.mkdir()
+    directory = capture(root).directory
+    assert read_metadata(directory)["transcript"]["status"] == "none"
+
+    class FakeCohereClient:
+        def __init__(self):
+            self.transcript_style = "clean"
+
+        def start(self):
+            pass
+
+        def close(self):
+            pass
+
+        def is_alive(self):
+            return True
+
+        def process_tracks(self, tracks, notify):
+            notify(dict(type="planned", etaMinutes=0))
+            notify(
+                dict(
+                    type="progress",
+                    trackId=tracks[0]["id"],
+                    trackOrder=0,
+                    language="en",
+                    etaMinutes=0,
+                    words=[dict(startMs=0, endMs=500, text="hello")],
+                )
+            )
+            return dict(diagnostics=[])
+
+    speech_state = _speech_state(cohere_dl=False)
+
+    class FakeSpeech(_FakeModel):
+        def ready(self):
+            return bool(self._state["selected"])
+
+        def choice_for_job(self, **_kwargs):
+            return self._state["selected"]
+
+        def start_cohere(self, _bundle, *, register, **_kwargs):
+            client = FakeCohereClient()
+            register(client)
+            client.start()
+            return client
+
+    speech = FakeSpeech(speech_state)
+    diar = _FakeModel(_opt_state(dl=False, ready=False))
+    voices = _FakeModel(_opt_state(dl=False, ready=False))
+    finished = Finished()
+    queue = TranscriptionQueue(lambda _: None, finished, root=root, bundle=tmp_path, models=speech)
+    opened_setup = []
+
+    class FakeApp:
+        _quitting = False
+        _capture_exiting = False
+        speech_models = speech
+        diarization_models = diar
+        voice_models = voices
+        recording_settings = None
+        meeting_trash = SimpleNamespace(hides=lambda _d: False)
+        transcriber = queue
+        default_setup = DefaultSetupController()
+        default_setup_dialog = None
+        settings_dialog = None
+        voice_backfill = None
+        voice_setup = SimpleNamespace(advance=lambda *_a: None)
+        _transcription_holds = 0
+        _transcription_stops = set()
+
+        def __init__(self):
+            self._pending_transcribe_after_setup = []
+
+        def hold(self):
+            pass
+
+        def _ensure_transcriber(self):
+            pass
+
+        def _model_notices(self):
+            pass
+
+        def _refresh_speaker_dialogs(self):
+            pass
+
+        def close_voice_question(self):
+            pass
+
+        def open_default_setup(self, parent=None):
+            opened_setup.append(True)
+
+        _speech_model_ready = ZirmetoApplication._speech_model_ready
+        write_down = ZirmetoApplication.write_down
+        start_default_setup = ZirmetoApplication.start_default_setup
+        dismiss_default_setup = ZirmetoApplication.dismiss_default_setup
+        _advance_voice_setup = ZirmetoApplication._advance_voice_setup
+        _models_changed = ZirmetoApplication._models_changed
+
+    app = FakeApp()
+    try:
+        # 1. Background post-record resume does not open setup or download anything.
+        app.write_down(directory, resume=True)
+        assert not opened_setup and not speech.download_calls
+        assert read_metadata(directory)["transcript"]["status"] == "none"
+
+        # 2. User clicks Transcribe on the recording screen -> opens unified setup directly.
+        app.write_down(directory, resume=False)
+        assert len(opened_setup) == 1
+        assert not speech.download_calls
+        assert app._pending_transcribe_after_setup == [directory]
+
+        # 3. User clicks Not now -> zero transfers, recording remains playable offline.
+        app.dismiss_default_setup()
+        assert not app._pending_transcribe_after_setup
+        assert not speech.download_calls
+        assert read_metadata(directory)["transcript"]["status"] == "none"
+
+        # 4. User returns later, clicks Transcribe -> consents to unified setup -> completes -> auto-transcribes.
+        app.write_down(directory, resume=False)
+        assert len(opened_setup) == 2
+        assert app.start_default_setup() is True
+        assert speech.download_calls == [cohere_model.MODEL_ID]
+        assert diar.download_calls == [None]
+        assert voices.download_calls == [None]
+
+        # Simulate Cohere verification completing.
+        speech._state["cohere"].update(downloaded=True, busy=False, downloading=False)
+        speech._state["selected"] = cohere_model.MODEL_ID
+        app._models_changed()
+        finished.wait(1, exactly=True)
+        saved = read_metadata(directory)
+        assert saved["transcript"]["status"] == "done"
+        assert saved["transcript"]["model"] == cohere_model.MODEL_TAG
+    finally:
+        queue.close()

@@ -101,6 +101,7 @@ class ZirmetoApplication(Adw.Application):
         self.voice_setup = VoiceSetup()
         self.default_setup = DefaultSetupController()
         self.default_setup_dialog = None
+        self._pending_transcribe_after_setup = []
         # D103 §3: the voices question over the first meeting with speakers.
         # Screenshot runs keep it away unless a test turns it on.
         self.voice_question_enabled = os.environ.get("ZIRMETO_SCREENSHOT_ISOLATED") != "1"
@@ -1743,6 +1744,9 @@ class ZirmetoApplication(Adw.Application):
             stops.discard(key)
             ZirmetoApplication._refresh_transcription_controls(self)
 
+    def _speech_model_ready(self):
+        return self.speech_models is None or self.speech_models.ready()
+
     def write_down(self, meeting, *, resume=False):
         if self._quitting or self._capture_exiting:
             return
@@ -1753,6 +1757,13 @@ class ZirmetoApplication(Adw.Application):
             else ZirmetoApplication.transcription_stopping(self, directory)
         )
         if self.meeting_trash.hides(directory) or stopping:
+            return
+        if not self._speech_model_ready():
+            if not resume:
+                target = Path(directory)
+                if target not in self._pending_transcribe_after_setup:
+                    self._pending_transcribe_after_setup.append(target)
+                self.open_default_setup()
             return
         self._ensure_transcriber()
         if self.transcriber.enqueue(directory, resume=resume):
@@ -1893,7 +1904,12 @@ class ZirmetoApplication(Adw.Application):
         )
 
     def cancel_default_setup(self):
+        self._pending_transcribe_after_setup.clear()
         self.default_setup.cancel(self.speech_models, self.diarization_models, self.voice_models)
+
+    def dismiss_default_setup(self):
+        if not self.default_setup.active:
+            self._pending_transcribe_after_setup.clear()
 
     def _advance_voice_setup(self):
         self.voice_setup.advance(self.diarization_models, self.voice_models)
@@ -1919,6 +1935,11 @@ class ZirmetoApplication(Adw.Application):
             self.settings_dialog.render_models()
         if self.default_setup_dialog and not self.default_setup_dialog.closed:
             self.default_setup_dialog.refresh()
+        if self._pending_transcribe_after_setup and self.speech_models is not None and self.speech_models.ready():
+            pending = list(self._pending_transcribe_after_setup)
+            self._pending_transcribe_after_setup.clear()
+            for directory in pending:
+                self.write_down(directory)
         if self.voice_backfill:
             self.voice_backfill.models_changed()
         self._refresh_speaker_dialogs()

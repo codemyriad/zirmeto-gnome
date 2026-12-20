@@ -128,6 +128,7 @@ class DefaultSetupDialog(Adw.Dialog):
         plan = self._plan()
         transfer_text = format_transfer_size(plan.remaining_download_bytes)
         disk_text = size(plan.remaining_installed_bytes)
+        free_text = size(plan.required_free_bytes)
 
         for comp in plan.components:
             row, name_lbl, size_lbl, desc_lbl, state_lbl = self.component_rows[comp.id]
@@ -166,11 +167,18 @@ class DefaultSetupDialog(Adw.Dialog):
             self.primary.set_label(text("common.done"))
             self.primary.set_sensitive(True)
         else:
-            self.summary_label.set_label(text("models.defaultSetup.sizes", download=transfer_text, disk=disk_text))
+            self.summary_label.set_label(
+                text("models.defaultSetup.sizes", download=transfer_text, disk=disk_text, free=free_text)
+            )
             self.progress.set_visible(False)
-            self.status_label.set_visible(plan.has_error)
-            if plan.has_error:
+            if not plan.has_enough_space:
+                self.status_label.set_visible(True)
+                self.status_label.set_label(text("models.defaultSetup.lowSpace", free=free_text))
+            elif plan.has_error:
+                self.status_label.set_visible(True)
                 self.status_label.set_label(text("models.defaultSetup.partialFailure"))
+            else:
+                self.status_label.set_visible(False)
             self.not_now.set_visible(True)
             self.not_now.set_label(text("common.notNow"))
             self.primary.set_visible(True)
@@ -179,7 +187,7 @@ class DefaultSetupDialog(Adw.Dialog):
                 if plan.has_error
                 else text("models.defaultSetup.downloadAction", size=transfer_text)
             )
-            self.primary.set_sensitive(not plan.busy)
+            self.primary.set_sensitive(not plan.busy and plan.has_enough_space)
 
     def _on_primary(self, *_):
         plan = self._plan()
@@ -195,9 +203,15 @@ class DefaultSetupDialog(Adw.Dialog):
             self.app.cancel_default_setup()
             self.refresh()
             return
+        dismiss = getattr(self.app, "dismiss_default_setup", None)
+        if dismiss is not None:
+            dismiss()
         self.close()
 
     def _on_closed(self, *_):
         self.closed = True
+        dismiss = getattr(self.app, "dismiss_default_setup", None)
+        if dismiss is not None:
+            dismiss()
         if getattr(self.app, "default_setup_dialog", None) is self:
             self.app.default_setup_dialog = None

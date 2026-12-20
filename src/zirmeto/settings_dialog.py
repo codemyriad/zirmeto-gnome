@@ -901,6 +901,7 @@ class SettingsDialog(Adw.PreferencesDialog):
             if show_setup:
                 transfer_text = format_transfer_size(plan.remaining_download_bytes)
                 disk_text = size(plan.remaining_installed_bytes)
+                free_text = size(plan.required_free_bytes)
                 if plan.downloading:
                     self.default_setup_row.set_subtitle(
                         text("models.defaultSetup.downloading", percent=plan.overall_percent)
@@ -908,7 +909,7 @@ class SettingsDialog(Adw.PreferencesDialog):
                     self.default_setup_button.set_label(text("models.defaultSetup.details"))
                 else:
                     self.default_setup_row.set_subtitle(
-                        text("models.defaultSetup.sizes", download=transfer_text, disk=disk_text)
+                        text("models.defaultSetup.sizes", download=transfer_text, disk=disk_text, free=free_text)
                     )
                     self.default_setup_button.set_label(
                         text("models.defaultSetup.retryAction", size=transfer_text)

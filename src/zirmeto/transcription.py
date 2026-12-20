@@ -1768,6 +1768,24 @@ class TranscriptionQueue:
         _discard_recognition_cache(directory)
         return True
 
+    def _leave_untranscribed(self, directory, tx):
+        """Restore any prior completed transcript for replacement jobs, else leave untranscribed."""
+        with mutation(directory):
+            self._check_open()
+            current_tx = saved_transcript(directory, read_metadata(directory))
+            if current_tx.get("status") == "done":
+                return
+            if not self._restore_default(directory, tx, self._check_open):
+                update_metadata(
+                    directory,
+                    transcript=dict(status="none", reference=None, model=None),
+                    transient=True,
+                    etaMinutes=None,
+                    error=None,
+                    before_commit=self._check_open,
+                )
+        self.changed(directory)
+
     def _failed(self, directory, error):
         if self.closed or directory in self._cancelled_meetings:
             return
@@ -1864,22 +1882,15 @@ class TranscriptionQueue:
         # Select on this owner thread when the job starts, never at enqueue.
         from .parakeet_model import MODEL_ID, MODEL_TAG
 
+        tx = metadata["transcript"]
         startup = self._startup_options(self._job_cancelled)
         selected = self.models.choice_for_job(**startup) if self.models else "whistle"
         if not selected:
-            # D-1662 / D-1667: no speech model downloaded yet; keep the saved recording
+            # D-1662 / D-1667: no speech model downloaded yet; preserve any prior
+            # completed transcript on replacement jobs, or keep a fresh recording
             # playable offline so it can be transcribed after setup completes.
-            update_metadata(
-                directory,
-                transcript=dict(status="none", reference=None, model=None),
-                transient=True,
-                etaMinutes=None,
-                error=None,
-                before_commit=self._check_open,
-            )
-            self.changed(directory)
+            self._leave_untranscribed(directory, tx)
             return
-        tx = metadata["transcript"]
         job = {key: tx[key] for key in ("replacingDefault", "previousTranscript", "previousBody") if key in tx}
 
         def mark_running(model):
@@ -1931,16 +1942,9 @@ class TranscriptionQueue:
                         break
             if self.client is None:
                 if self.models is not None and selected != "whistle":
-                    # Selected model became unavailable before load; leave recording intact for setup/retry.
-                    update_metadata(
-                        directory,
-                        transcript=dict(status="none", reference=None, model=None),
-                        transient=True,
-                        etaMinutes=None,
-                        error=None,
-                        before_commit=self._check_open,
-                    )
-                    self.changed(directory)
+                    # Selected model became unavailable before load; restore any prior
+                    # completed transcript or leave the recording intact for setup/retry.
+                    self._leave_untranscribed(directory, tx)
                     return
                 client = self.client_factory(self.bundle, timeout=120)
                 self._register_client(client)
