@@ -434,19 +434,18 @@ def test_speech_models_cohere_download_select_fallback_and_remove(remote, tmp_pa
         assert snap["selected"] == cohere_model.MODEL_ID
         assert snap["cohere"]["notice"] == "models.cohereNano.nowDefault"
 
-        # An explicit choice still takes precedence.
-        assert models.select("whistle")
+        # Whistle is retired; explicit Cohere selection succeeds.
+        assert not models.select("whistle")
         assert models.select(cohere_model.MODEL_ID)
         assert persisted[-1] == cohere_model.MODEL_ID
         assert models.snapshot()["selected"] == cohere_model.MODEL_ID
-        assert models.snapshot()["cohere"]["notice"] == "models.cohereNano.nowDefault"
 
         # A truncated GGUF triggers invalidFallback before the worker starts.
         gguf = store.root / cohere_model.MODEL_ID / cohere_model.REVISION / cohere_model.GGUF_FILENAME
         gguf.write_bytes(remote.data[:-1])
         models.cohere_client_factory = lambda *_a, **_k: pytest.fail("Corrupt GGUF reached native worker")
         assert models.start_cohere(Path("unused"), register=lambda _: pytest.fail("Registered corrupt worker")) is None
-        assert models.snapshot()["selected"] == "whistle"
+        assert models.snapshot()["selected"] == ""
         assert models.snapshot()["cohere"]["notice"] == "models.cohereNano.invalidFallback"
         assert not (store.root / cohere_model.MODEL_ID / cohere_model.REVISION).exists()
 
@@ -456,7 +455,7 @@ def test_speech_models_cohere_download_select_fallback_and_remove(remote, tmp_pa
         assert models.choice_for_job() == cohere_model.MODEL_ID
         assert models.remove(cohere_model.MODEL_ID)
         idle(models)
-        assert models.snapshot()["selected"] == "whistle"
+        assert models.snapshot()["selected"] == ""
         assert models.snapshot()["cohere"]["downloaded"] is False
         assert models.snapshot()["cohere"]["notice"] == "models.cohereNano.removedFallback"
     finally:
@@ -594,11 +593,11 @@ def test_cohere_only_installation_gates_parakeet_controls_selection_and_promotio
         snap = models.snapshot()
         assert snap["available"] is False
         assert snap["cohere"]["available"] is True
-        assert snap["selected"] == "whistle"
+        assert snap["selected"] == ""
         assert snap["downloaded"] is False
         assert snap.get("suggestible") is False
         assert parakeet_suggestion.offer(snap, False) is False
-        assert models.choice_for_job() == "whistle"
+        assert models.choice_for_job() == ""
 
         # Parakeet download, selection, removal, and job startup are all refused without Sherpa.
         assert models.download() is False

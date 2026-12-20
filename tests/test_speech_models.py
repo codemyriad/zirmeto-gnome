@@ -162,7 +162,7 @@ def test_invalid_revision_is_removed_without_a_second_lock(installed_recognizers
         assert attempts == [(pin.MODEL_ID, pin.REVISION)]
         assert not weights[pin].parent.exists()
         assert partial.read_bytes() == b"resume"
-        assert models.choice_for_job() == "whistle"
+        assert models.choice_for_job() == ""
     finally:
         models.close()
 
@@ -217,7 +217,7 @@ def test_about_notice_write_failure_preserves_both_valid_revisions(installed_rec
     notice.mkdir()
     models = SpeechModels("whistle", lambda _: None, lambda: None, store=store, cohere_available=lambda: True)
     try:
-        assert models.choice_for_job() == "whistle"
+        assert models.choice_for_job() == ""
         state = models.snapshot()
         assert state["error"] and state["cohere"]["error"]
         assert all(path.is_file() for path in weights.values())
@@ -261,8 +261,8 @@ def test_second_installed_model_only_replaces_an_automatic_choice(installed_reco
         state = models.snapshot()
         assert not weights[lost].parent.exists() and weights[other].is_file()
         assert models.preference == preference
-        assert models.choice_for_job() == ("whistle" if explicit else other.MODEL_ID)
-        assert persisted == ["whistle" if explicit else other.MODEL_ID]
+        assert models.choice_for_job() == ("" if explicit else other.MODEL_ID)
+        assert persisted == ["" if explicit else other.MODEL_ID]
         missing, ready = (state["cohere"], state) if lost is cohere_model else (state, state["cohere"])
         if explicit:
             kind = "cohereNano" if lost is cohere_model else "parakeetUltra"
@@ -276,7 +276,7 @@ def test_second_installed_model_only_replaces_an_automatic_choice(installed_reco
             if phase == "remove":
                 assert models.remove(other.MODEL_ID)
                 idle(models)
-                assert models.choice_for_job() == "whistle"
+                assert models.choice_for_job() == ""
                 state = models.snapshot()
                 last = state["cohere"] if other is cohere_model else state
                 assert last["notice"] == f"models.{kind}.removedFallback"
@@ -305,8 +305,8 @@ def test_unsafe_cohere_directory_does_not_prevent_parakeet_inspection(installed_
     ("preference", "lost", "expected_tag"),
     [
         ("auto", cohere_model, MODEL_TAG),
-        (cohere_model.MODEL_ID, cohere_model, "whistle"),
-        (MODEL_ID, parakeet_model, "whistle"),
+        (cohere_model.MODEL_ID, cohere_model, None),
+        (MODEL_ID, parakeet_model, None),
     ],
 )
 @pytest.mark.parametrize("removed", [False, True])
@@ -318,7 +318,7 @@ def test_model_loss_uses_the_resolved_model_for_this_and_the_next_job(
 
     class Client:
         def __init__(self, bundle, model=None, *_args, **_kwargs):
-            started.append(model.parent.name if model else "whistle")
+            started.append(model.parent.name if model else "")
 
         def start(self):
             pass
@@ -357,12 +357,19 @@ def test_model_loss_uses_the_resolved_model_for_this_and_the_next_job(
             assert queue.enqueue(directory)
             finished.wait(count, exactly=True)
             metadata = read_metadata(directory)
-            assert metadata["transcript"]["status"] == "done"
-            assert metadata["transcript"]["model"] == expected_tag
-            assert "transcriptStyle" not in metadata["recordingDetails"]["writingDown"]
-        expected = MODEL_ID if expected_tag == MODEL_TAG else "whistle"
+            if expected_tag is None:
+                assert metadata["transcript"]["status"] == "none"
+                assert metadata["transcript"]["model"] is None
+            else:
+                assert metadata["transcript"]["status"] == "done"
+                assert metadata["transcript"]["model"] == expected_tag
+                assert "transcriptStyle" not in metadata["recordingDetails"]["writingDown"]
+        expected = MODEL_ID if expected_tag == MODEL_TAG else ""
         assert models.choice_for_job() == expected and models.preference == preference
-        assert started and set(started) == {expected}
+        if expected:
+            assert started and set(started) == {expected}
+        else:
+            assert not started
         state = models.snapshot()
         if preference == "auto":
             assert state["notice"] == "models.parakeetUltra.nowDefault" and state["cohere"]["notice"] is None
@@ -471,8 +478,8 @@ def test_explicit_download_verifies_then_selects_parakeet_default(model_fixture)
     assert models.snapshot()["notice"] == "models.parakeetUltra.nowDefault"
     assert (store.root / MODEL_ID / REVISION / "weights.onnx").read_bytes() == remote.data
     assert models.select(MODEL_ID) and persisted[-1] == MODEL_ID
-    assert models.remove() and persisted[-1] == "whistle"
-    assert models.snapshot()["selected"] == "whistle"
+    assert models.remove() and persisted[-1] == ""
+    assert models.snapshot()["selected"] == ""
     idle(models)
     assert not (store.root / MODEL_ID / REVISION).exists()
     assert models.snapshot()["notice"] == "models.parakeetUltra.removedFallback"
@@ -484,7 +491,7 @@ def test_changed_manifest_is_rejected_before_any_weight_request(model_fixture):
     assert models.download()
     idle(models)
     assert models.snapshot()["error"] and not models.snapshot()["downloaded"]
-    assert models.snapshot()["selected"] == "whistle"
+    assert models.snapshot()["selected"] == ""
     assert [path for path, _ in remote.requests] == ["/manifest.json"]
     assert not (store.root / MODEL_ID / REVISION).exists()
 
@@ -496,7 +503,7 @@ def test_corrupt_weight_resets_choice_deletes_revision_and_falls_back_before_loa
     (store.root / MODEL_ID / REVISION / "weights.onnx").write_bytes(b"corrupted")
     models.client_factory = lambda *_a, **_k: pytest.fail("Bad weights reached native engine")
     assert models.start_parakeet(Path("unused"), register=lambda _: pytest.fail("Registered bad engine")) is None
-    assert persisted[-1] == "whistle" and models.snapshot()["notice"] == "models.parakeetUltra.invalidFallback"
+    assert persisted[-1] == "" and models.snapshot()["notice"] == "models.parakeetUltra.invalidFallback"
     assert not (store.root / MODEL_ID / REVISION).exists()
 
 
@@ -527,13 +534,13 @@ def test_initial_verification_is_offline_and_invalid_selection_is_reset(model_fi
     second = SpeechModels(MODEL_ID, persisted.append, lambda: None, store=store)
     try:
         idle(second)
-        assert persisted == ["whistle"] and not second.snapshot()["downloaded"]
+        assert persisted == [""] and not second.snapshot()["downloaded"]
         assert len(remote.requests) == before and not (store.root / MODEL_ID / REVISION).exists()
     finally:
         second.close()
 
 
-@pytest.mark.parametrize("first_model", ["whistle", MODEL_ID])
+@pytest.mark.parametrize("first_model", [MODEL_ID])
 def test_fifo_reads_model_when_job_starts_and_remove_keeps_loaded_job(
     model_fixture, tmp_path, monkeypatch, first_model
 ):
@@ -549,7 +556,7 @@ def test_fifo_reads_model_when_job_starts_and_remove_keeps_loaded_job(
     committed_models = []
 
     class Client:
-        kind = "whistle"
+        kind = ""
 
         def __init__(self, *_args, **_kwargs):
             self.loaded = False
@@ -604,26 +611,22 @@ def test_fifo_reads_model_when_job_starts_and_remove_keeps_loaded_job(
         durable(entered, "the first job did not start")
         assert queue.enqueue(sessions[1].directory)
         until(lambda: (sessions[1].directory / "meeting.json").exists())
-        if first_model == MODEL_ID:
-            assert models.remove() and persisted[-1] == "whistle"
-            idle(models)
-            assert not (store.root / MODEL_ID / REVISION).exists()
-            expected = [MODEL_ID, "whistle"]
-        else:
-            models.select(MODEL_ID)
-            expected = ["whistle", MODEL_ID]
+        assert models.remove() and persisted[-1] == ""
+        idle(models)
+        assert not (store.root / MODEL_ID / REVISION).exists()
         release.set()
         finished.wait(2, exactly=True)
-        assert calls == expected
-        assert committed_models == [MODEL_TAG if kind == MODEL_ID else "whistle" for kind in expected]
-        for session, kind in zip(sessions, expected, strict=True):
-            metadata = read_metadata(session.directory)
-            assert metadata["transcript"] == dict(
-                status="done",
-                reference=dict(kind="sidecar", file="transcript.json", format="cassini.words.v1"),
-                model=MODEL_TAG if kind == MODEL_ID else "whistle",
-            )
-            assert json.loads((session.directory / "transcript.json").read_text())["items"][0]["text"] == "written"
+        assert calls == [MODEL_ID]
+        assert committed_models == [MODEL_TAG]
+        first_meta = read_metadata(sessions[0].directory)
+        assert first_meta["transcript"] == dict(
+            status="done",
+            reference=dict(kind="sidecar", file="transcript.json", format="cassini.words.v1"),
+            model=MODEL_TAG,
+        )
+        assert json.loads((sessions[0].directory / "transcript.json").read_text())["items"][0]["text"] == "written"
+        second_meta = read_metadata(sessions[1].directory)
+        assert second_meta["transcript"]["status"] == "none"
     finally:
         release.set()
         queue.close()
@@ -635,7 +638,6 @@ def test_fifo_reads_model_when_job_starts_and_remove_keeps_loaded_job(
     [
         ("before-load", None, cohere_model.MODEL_TAG),
         ("in-load", None, cohere_model.MODEL_TAG),
-        ("before-load", "whistle", "whistle"),
         ("before-load", MODEL_ID, MODEL_TAG),
         ("removed", None, cohere_model.MODEL_TAG),
         ("damaged", None, cohere_model.MODEL_TAG),
@@ -809,7 +811,7 @@ def test_remove_during_native_load_persists_fallback_without_deleting_loading_fi
     owner.start()
     try:
         assert entered.wait(2)
-        assert models.remove() and persisted[-1] == "whistle"
+        assert models.remove() and persisted[-1] == ""
         assert path.is_file(), "Removal raced the in-progress native model load"
         release.set()
         owner.join(2)
@@ -836,7 +838,7 @@ def test_cancel_explicit_download_keeps_controller_retryable(model_fixture, monk
     assert models.download() and entered.wait(1)
     models.cancel_download()
     idle(models)
-    assert not models.snapshot()["error"] and models.snapshot()["selected"] == "whistle"
+    assert not models.snapshot()["error"] and models.snapshot()["selected"] == ""
     monkeypatch.setattr(models.store, "fetch_manifest", original)
     downloaded(models)
 
@@ -856,7 +858,7 @@ def test_try_again_can_recover_a_damaged_published_revision(model_fixture, damag
     assert models.download()
     idle(models)
     assert models.snapshot()["error"] and not models.snapshot()["downloaded"]
-    assert models.snapshot()["selected"] == "whistle"
+    assert models.snapshot()["selected"] == ""
     assert not directory.exists()
     downloaded(models)
     assert store.installed(MODEL_ID, REVISION)
@@ -875,7 +877,7 @@ def test_initial_inspection_rejects_missing_attribution_or_unchecked_files(model
     second = SpeechModels(MODEL_ID, persisted.append, lambda: None, store=store)
     try:
         idle(second)
-        assert not second.snapshot()["downloaded"] and second.snapshot()["selected"] == "whistle"
+        assert not second.snapshot()["downloaded"] and second.snapshot()["selected"] == ""
         assert not directory.exists()
     finally:
         second.close()
@@ -955,8 +957,8 @@ def test_verified_startup_promotes_automatic_default(model_fixture):
     ("preference", "resolved", "expected"),
     [
         ("auto", MODEL_ID, cohere_model.MODEL_ID),
-        ("whistle", "whistle", "whistle"),
-        ("whistle", cohere_model.MODEL_ID, "whistle"),
+        ("whistle", "whistle", cohere_model.MODEL_ID),
+        ("whistle", cohere_model.MODEL_ID, cohere_model.MODEL_ID),
         (MODEL_ID, MODEL_ID, MODEL_ID),
         (MODEL_ID, cohere_model.MODEL_ID, MODEL_ID),
         (cohere_model.MODEL_ID, cohere_model.MODEL_ID, cohere_model.MODEL_ID),
@@ -984,20 +986,18 @@ def test_both_recognizers_ready_preserves_explicit_choices(model_fixture, monkey
         second.close()
 
 
-def test_explicit_whistle_choice_survives_download_and_restart(model_fixture):
+def test_explicit_whistle_choice_is_retired(model_fixture):
     models, store, _, _ = model_fixture
     preferences = []
     models.persist_preference = preferences.append
-    assert models.select("whistle")
+    assert not models.select("whistle")
     downloaded(models)
-    assert models.snapshot()["selected"] == "whistle"
-    assert preferences == ["whistle"]
-    second = SpeechModels("whistle", lambda _: None, lambda: None, store=store, preference=preferences[-1])
+    assert models.snapshot()["selected"] == MODEL_ID
+    second = SpeechModels("whistle", lambda _: None, lambda: None, store=store, preference="whistle")
     try:
         idle(second)
         assert second.snapshot()["downloaded"]
-        assert second.choice_for_job() == "whistle"
-        assert second.snapshot()["notice"] is None
+        assert second.choice_for_job() == MODEL_ID
     finally:
         second.close()
 
@@ -1075,7 +1075,7 @@ def test_suggestion_refresh_is_off_thread_and_updates_when_disk_changes(model_fi
 
 
 @pytest.mark.parametrize("installed", [True, False])
-def test_legacy_whistle_choice_requires_already_verified_parakeet(model_fixture, installed):
+def test_legacy_whistle_choice_migrates_to_verified_recognizer(model_fixture, installed):
     models, store, _, _ = model_fixture
     if installed:
         downloaded(models)
@@ -1092,13 +1092,11 @@ def test_legacy_whistle_choice_requires_already_verified_parakeet(model_fixture,
         idle(second)
         if installed:
             assert second.snapshot()["downloaded"]
-            assert second.choice_for_job() == "whistle"
-            assert preferences == ["whistle"]
+            assert second.choice_for_job() == MODEL_ID
         else:
             assert not second.snapshot()["downloaded"]
             downloaded(second)
             assert second.choice_for_job() == MODEL_ID
-            assert preferences == []
     finally:
         second.close()
 
@@ -1178,7 +1176,7 @@ def test_invalid_v2_startup_keeps_legacy_model(model_fixture):
     replacement = SpeechModels(MODEL_ID, persisted.append, lambda: None, store=store)
     try:
         replacement._thread.join()
-        assert replacement.choice_for_job() == "whistle" and not replacement.snapshot()["downloaded"]
+        assert replacement.choice_for_job() == "" and not replacement.snapshot()["downloaded"]
         assert (legacy / "legacy.onnx").read_bytes() == b"legacy-model"
     finally:
         replacement.close()
@@ -1265,7 +1263,7 @@ def test_deferred_inspection_waits_for_startup_or_job_demand_and_serializes_mode
         early_diar = DiarizationModels(tmp_path / "bundle", lambda: None, store=store, defer_inspect=True)
         try:
             assert early_speech._thread is None and early_diar._thread is None
-            assert early_speech.choice_for_job() == "whistle"
+            assert early_speech.choice_for_job() == ""
             assert early_diar.request(tmp_path, origin="own") is None
             assert not early_speech.snapshot()["busy"] and not early_diar.snapshot()["busy"]
         finally:

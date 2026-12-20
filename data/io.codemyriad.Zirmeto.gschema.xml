@@ -25,8 +25,9 @@
       <default>false</default>
     </key>
     <key name="speech-model" type="s">
-      <default>'whistle'</default>
+      <default>''</default>
       <choices>
+        <choice value="" />
         <choice value="whistle" />
         <choice value="parakeet-ultra-0.6b-int8" />
         <choice value="parakeet-ultra-0.6b-int8-v2" />

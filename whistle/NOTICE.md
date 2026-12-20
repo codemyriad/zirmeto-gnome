@@ -1,11 +1,11 @@
-Whistle weights and the Needle engine are from Cactus Compute, Apache-2.0.
-The Python wrapper is cactus-needle 3.2.0, Apache-2.0, as in Zirmeto Live.
-The engine-only wheel supplies native engine 3.3.0. Exact sources, revisions
-and checksums are in pins.json; the complete Apache-2.0 licence is included.
-
-https://github.com/cactus-compute/needle
-https://huggingface.co/Cactus-Compute/needle3
-https://huggingface.co/Cactus-Compute/whistle
+Speech model weights are not bundled in Zirmeto packages (D-1662 / D-1667).
+Whistle weights and the Cactus Needle engine have been retired.
+Recommended Cohere Transcribe 2 Nano Q4_K_M weights (Apache-2.0; upstream
+https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano, quantized GGUF
+https://huggingface.co/handy-computer/cohere-transcribe-2.0-nano-gguf/tree/e964315c3683c5c767418452ccce0819f455ac11)
+and optional Parakeet Ultra, Nemotron diarization and CAM++ weights are
+downloaded once with explicit user consent into persistent per-user storage
+outside the package and reused across updates. See LICENSE-Apache-2.0.txt.
 
 JFK audio/reference: public-domain US federal government material (1961
 inaugural address), supplied through the shared Zirmeto coordination fixtures.

@@ -95,9 +95,12 @@ class ZirmetoApplication(Adw.Application):
 
         self.voice_store = VoiceStore(changed=lambda: GLib.idle_add(self._voices_changed))
         self.voice_backfill = None
+        from .default_setup import DefaultSetupController
         from .voice_enroll import VoiceSetup
 
         self.voice_setup = VoiceSetup()
+        self.default_setup = DefaultSetupController()
+        self.default_setup_dialog = None
         # D103 §3: the voices question over the first meeting with speakers.
         # Screenshot runs keep it away unless a test turns it on.
         self.voice_question_enabled = os.environ.get("ZIRMETO_SCREENSHOT_ISOLATED") != "1"
@@ -1836,8 +1839,65 @@ class ZirmetoApplication(Adw.Application):
         if self.voice_question is dialog:
             self.voice_question = None
 
+    def default_setup_plan(self):
+        from .default_setup import build_default_setup_plan
+
+        settings = self.recording_settings
+        pref = settings.get_string("speech-model-preference") if settings is not None else "auto"
+        opted_out = (
+            settings is not None
+            and settings.get_string("voice-setup") == "declined"
+            and not settings.get_boolean("remember-voices")
+        )
+        return build_default_setup_plan(
+            self.speech_models,
+            self.diarization_models,
+            self.voice_models,
+            speech_preference=pref,
+            voice_opted_out=opted_out,
+        )
+
+    def open_default_setup(self, parent=None):
+        """Present the D-1662 / D-1667 single-consent setup dialog without starting any transfer."""
+        if self.default_setup_dialog is not None and not self.default_setup_dialog.closed:
+            self.default_setup_dialog.refresh()
+            return self.default_setup_dialog
+        from .default_setup_dialog import DefaultSetupDialog
+
+        self.default_setup_dialog = DefaultSetupDialog(self)
+        target = parent or self.get_active_window()
+        if target is not None:
+            self.default_setup_dialog.present(target)
+        return self.default_setup_dialog
+
+    def start_default_setup(self):
+        """User-initiated single download covering Cohere + Nemotron + CAM++ with no second opt-in."""
+        settings = self.recording_settings
+        pref = settings.get_string("speech-model-preference") if settings is not None else "auto"
+        opted_out = (
+            settings is not None
+            and settings.get_string("voice-setup") == "declined"
+            and not settings.get_boolean("remember-voices")
+        )
+        if settings is not None and not opted_out:
+            if settings.get_string("voice-setup") == "unanswered":
+                settings.set_string("voice-setup", "enabled")
+                settings.set_boolean("remember-voices", True)
+            self.close_voice_question()
+        return self.default_setup.begin(
+            self.speech_models,
+            self.diarization_models,
+            self.voice_models,
+            speech_preference=pref,
+            voice_opted_out=opted_out,
+        )
+
+    def cancel_default_setup(self):
+        self.default_setup.cancel(self.speech_models, self.diarization_models, self.voice_models)
+
     def _advance_voice_setup(self):
         self.voice_setup.advance(self.diarization_models, self.voice_models)
+        self.default_setup.advance(self.speech_models, self.diarization_models, self.voice_models)
 
     def _embedding_changed(self):
         if self.settings_dialog and not self.settings_dialog.closed:
@@ -1857,6 +1917,8 @@ class ZirmetoApplication(Adw.Application):
             self.transcriber.model_changed()
         if self.settings_dialog and not self.settings_dialog.closed:
             self.settings_dialog.render_models()
+        if self.default_setup_dialog and not self.default_setup_dialog.closed:
+            self.default_setup_dialog.refresh()
         if self.voice_backfill:
             self.voice_backfill.models_changed()
         self._refresh_speaker_dialogs()

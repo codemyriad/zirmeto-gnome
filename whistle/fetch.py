@@ -16,10 +16,7 @@ import argparse
 import hashlib
 import http.client
 import json
-import os
-import shlex
 import shutil
-import subprocess
 import sys
 import tempfile
 import time
@@ -154,40 +151,28 @@ def fetch(out, cache, *, offline=False):
         if json.loads((out / "pins.json").read_text()) != pins:
             raise ValueError("Existing bundle pins differ")
         manifest = json.loads((out / "manifest.json").read_text())
-        if set(manifest) != {*pins["installed"], "libzirmeto_whistle_cpu.so"}:
+        if set(manifest) != set(pins["installed"]):
             raise ValueError("Existing bundle manifest differs")
         for name, expected in pins["installed"].items():
             if manifest[name] != expected:
                 raise ValueError("Existing bundle hashes differ")
         for name, expected in manifest.items():
             verify(out / name, expected)
-        for name in ("cpu_limit.c", *COPIED[1:]):
+        for name in COPIED[1:]:
             if (out / name).read_bytes() != (HERE / name).read_bytes():
                 raise ValueError(f"Existing bundle source/license differs: {name}")
         return
     out.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=out.parent) as stage:
         stage = Path(stage)
-        for name in ("whistle.cact", "wrapper.whl", "silero_vad.onnx"):
+        for name in pins["installed"]:
             shutil.copyfile(cache / name, stage / name)
-        with zipfile.ZipFile(cache / "engine.whl") as archive:
-            (stage / "libneedle3.so").write_bytes(archive.read("needle/libneedle3.so"))
         for name, expected in pins["installed"].items():
             verify(stage / name, expected)
         for name in COPIED:
             shutil.copyfile(HERE / name, stage / name)
-        subprocess.run(
-            shlex.split(os.environ.get("CC", "cc"))
-            + BRIDGE_FLAGS
-            + [str(HERE / "cpu_limit.c"), "-o", str(stage / "libzirmeto_whistle_cpu.so"), "-ldl"],
-            check=True,
-        )
         manifest = dict(pins["installed"])
-        manifest["libzirmeto_whistle_cpu.so"] = hashlib.sha256(
-            (stage / "libzirmeto_whistle_cpu.so").read_bytes()
-        ).hexdigest()
         (stage / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
-        shutil.copyfile(HERE / "cpu_limit.c", stage / "cpu_limit.c")
         for path in stage.iterdir():
             path.chmod(0o644)
         # TemporaryDirectory is 0700; the installed bundle must be readable.

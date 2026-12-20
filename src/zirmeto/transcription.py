@@ -1200,7 +1200,7 @@ class TranscriptionQueue:
                         return
             startup = self._startup_options(stop_event.is_set)
             selected = self.models.choice_for_job(**startup) if self.models else "whistle"
-            if not self._follow_still_valid(directory, stop_event, generation):
+            if not selected or not self._follow_still_valid(directory, stop_event, generation):
                 return
             expected_identity = recognition_cache_model(selected, self.bundle)
             # Enforce the one-child invariant: claim any idle/warm client under lock,
@@ -1248,7 +1248,7 @@ class TranscriptionQueue:
                         client_model = model
                         break
                 if client is None:
-                    if not self._follow_still_valid(directory, stop_event, generation):
+                    if self.models is not None or not self._follow_still_valid(directory, stop_event, generation):
                         return
                     with self.lock:
                         if not self._follow_still_valid(directory, stop_event, generation):
@@ -1864,6 +1864,19 @@ class TranscriptionQueue:
 
         startup = self._startup_options(self._job_cancelled)
         selected = self.models.choice_for_job(**startup) if self.models else "whistle"
+        if not selected:
+            # D-1662 / D-1667: no speech model downloaded yet; keep the saved recording
+            # playable offline so it can be transcribed after setup completes.
+            update_metadata(
+                directory,
+                transcript=dict(status="none", reference=None, model=None),
+                transient=True,
+                etaMinutes=None,
+                error=None,
+                before_commit=self._check_open,
+            )
+            self.changed(directory)
+            return
         tx = metadata["transcript"]
         job = {key: tx[key] for key in ("replacingDefault", "previousTranscript", "previousBody") if key in tx}
 
@@ -1915,6 +1928,18 @@ class TranscriptionQueue:
                         self.client_model = model
                         break
             if self.client is None:
+                if self.models is not None:
+                    # Selected model became unavailable before load; leave recording intact for setup/retry.
+                    update_metadata(
+                        directory,
+                        transcript=dict(status="none", reference=None, model=None),
+                        transient=True,
+                        etaMinutes=None,
+                        error=None,
+                        before_commit=self._check_open,
+                    )
+                    self.changed(directory)
+                    return
                 client = self.client_factory(self.bundle, timeout=120)
                 self._register_client(client)
                 self.client_model = "whistle"

@@ -75,6 +75,8 @@ talk_sources = files(
   'zirmeto/file_checks.py',
   'zirmeto/model_manifest.py',
   'zirmeto/model_download.py',
+  'zirmeto/default_setup.py',
+  'zirmeto/default_setup_dialog.py',
   'zirmeto/zstd_stream.py',
   'zirmeto/passages.py',
   'zirmeto/passage_index.py',

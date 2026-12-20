@@ -28,7 +28,7 @@ def capable():
 def offer(state, dismissed):
     return bool(
         not dismissed
-        and state.get("selected", "whistle") == "whistle"
+        and state.get("selected", "") in ("", "whistle")
         and state.get("available", True)
         and state.get("suggestible")
         and not state.get("downloaded")

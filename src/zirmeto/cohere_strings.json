@@ -47,24 +47,24 @@
     },
     {
       "id": "models.cohereNano.removedFallback",
-      "en": "Cohere Transcribe 2 Nano was removed. New meetings use Whistle.",
+      "en": "Cohere Transcribe 2 Nano was removed. Download a speech model to transcribe new meetings.",
       "l10n": {
-        "it": { "text": "Cohere Transcribe 2 Nano è stato rimosso. Le nuove riunioni usano Whistle." },
-        "fr": { "text": "Cohere Transcribe 2 Nano a été supprimé. Les nouvelles réunions utilisent Whistle." },
-        "es": { "text": "Se quitó Cohere Transcribe 2 Nano. Las reuniones nuevas usan Whistle." },
-        "pt-BR": { "text": "O Cohere Transcribe 2 Nano foi removido. As novas reuniões usam o Whistle." },
-        "pt-PT": { "text": "O Cohere Transcribe 2 Nano foi removido. As novas reuniões usam o Whistle." }
+        "it": { "text": "Cohere Transcribe 2 Nano è stato rimosso. Scarica un modello vocale per trascrivere le nuove riunioni." },
+        "fr": { "text": "Cohere Transcribe 2 Nano a été supprimé. Téléchargez un modèle vocal pour transcrire les nouvelles réunions." },
+        "es": { "text": "Se quitó Cohere Transcribe 2 Nano. Descarga un modelo de voz para transcribir reuniones nuevas." },
+        "pt-BR": { "text": "O Cohere Transcribe 2 Nano foi removido. Baixe um modelo de voz para transcrever novas reuniões." },
+        "pt-PT": { "text": "O Cohere Transcribe 2 Nano foi removido. Transfira um modelo de voz para transcrever novas reuniões." }
       }
     },
     {
       "id": "models.cohereNano.invalidFallback",
-      "en": "Cohere Transcribe 2 Nano needs to be downloaded again. New meetings use Whistle until then.",
+      "en": "Cohere Transcribe 2 Nano needs to be downloaded again before transcribing new meetings.",
       "l10n": {
-        "it": { "text": "Cohere Transcribe 2 Nano va scaricato di nuovo. Fino ad allora le nuove riunioni usano Whistle." },
-        "fr": { "text": "Cohere Transcribe 2 Nano doit être téléchargé à nouveau. D’ici là, les nouvelles réunions utilisent Whistle." },
-        "es": { "text": "Hay que volver a descargar Cohere Transcribe 2 Nano. Hasta entonces, las reuniones nuevas usan Whistle." },
-        "pt-BR": { "text": "O Cohere Transcribe 2 Nano precisa ser baixado de novo. Até lá, as novas reuniões usam o Whistle." },
-        "pt-PT": { "text": "O Cohere Transcribe 2 Nano tem de ser transferido novamente. Até lá, as novas reuniões usam o Whistle." }
+        "it": { "text": "Cohere Transcribe 2 Nano va scaricato di nuovo prima di trascrivere nuove riunioni." },
+        "fr": { "text": "Cohere Transcribe 2 Nano doit être téléchargé à nouveau avant de transcrire de nouvelles réunions." },
+        "es": { "text": "Hay que volver a descargar Cohere Transcribe 2 Nano antes de transcribir reuniones nuevas." },
+        "pt-BR": { "text": "O Cohere Transcribe 2 Nano precisa ser baixado de novo antes de transcrever novas reuniões." },
+        "pt-PT": { "text": "O Cohere Transcribe 2 Nano tem de ser transferido novamente antes de transcrever novas reuniões." }
       }
     },
     {
@@ -87,6 +87,149 @@
         "es": { "text": "Cohere Transcribe 2 Nano" },
         "pt-BR": { "text": "Cohere Transcribe 2 Nano" },
         "pt-PT": { "text": "Cohere Transcribe 2 Nano" }
+      }
+    },
+    {
+      "id": "models.defaultSetup.title",
+      "en": "Set up offline transcription and speakers",
+      "l10n": {
+        "it": { "text": "Configura trascrizione offline e parlanti" },
+        "fr": { "text": "Configurer la transcription hors ligne et les intervenants" },
+        "es": { "text": "Configurar transcripción sin conexión y hablantes" },
+        "pt-BR": { "text": "Configurar transcrição offline e falantes" },
+        "pt-PT": { "text": "Configurar transcrição offline e oradores" }
+      }
+    },
+    {
+      "id": "models.defaultSetup.body",
+      "en": "Download offline transcription, “Tell speakers apart” and “Recognize saved voices in future recordings” together. Everything runs on this computer and is reused across app updates. You can record, save and play without setting this up now.",
+      "l10n": {
+        "it": { "text": "Scarica insieme la trascrizione offline, «Distingui chi parla» e «Riconosci le voci salvate nelle registrazioni future». Tutto funziona su questo computer e viene riutilizzato dopo gli aggiornamenti. Puoi registrare, salvare e ascoltare anche senza configurarlo ora." },
+        "fr": { "text": "Téléchargez ensemble la transcription hors ligne, « Distinguer les intervenants » et « Reconnaître les voix enregistrées dans les prochains enregistrements ». Tout s’exécute sur cet ordinateur et reste réutilisé lors des mises à jour. Vous pouvez enregistrer, sauvegarder et écouter sans configurer maintenant." },
+        "es": { "text": "Descarga juntos la transcripción sin conexión, «Distinguir hablantes» y «Reconocer voces guardadas en grabaciones futuras». Todo funciona en este equipo y se reutiliza tras las actualizaciones. Puedes grabar, guardar y reproducir sin configurarlo ahora." },
+        "pt-BR": { "text": "Baixe juntos a transcrição offline, “Distinguir quem fala” e “Reconhecer vozes salvas em gravações futuras”. Tudo roda neste computador e é reutilizado entre atualizações. Você pode gravar, salvar e reproduzir sem configurar agora." },
+        "pt-PT": { "text": "Transfira juntos a transcrição offline, «Distinguir oradores» e «Reconhecer vozes guardadas em gravações futuras». Tudo corre neste computador e é reutilizado entre atualizações. Pode gravar, guardar e reproduzir sem configurar agora." }
+      }
+    },
+    {
+      "id": "models.defaultSetup.details",
+      "en": "What will be downloaded",
+      "l10n": {
+        "it": { "text": "Cosa verrà scaricato" },
+        "fr": { "text": "Ce qui sera téléchargé" },
+        "es": { "text": "Qué se descargará" },
+        "pt-BR": { "text": "O que será baixado" },
+        "pt-PT": { "text": "O que será transferido" }
+      }
+    },
+    {
+      "id": "models.defaultSetup.sizes",
+      "en": "Download: {download} · Disk space needed: {disk}",
+      "l10n": {
+        "it": { "text": "Download: {download} · Spazio su disco richiesto: {disk}" },
+        "fr": { "text": "Téléchargement : {download} · Espace disque requis : {disk}" },
+        "es": { "text": "Descarga: {download} · Espacio en disco necesario: {disk}" },
+        "pt-BR": { "text": "Download: {download} · Espaço em disco necessário: {disk}" },
+        "pt-PT": { "text": "Transferência: {download} · Espaço em disco necessário: {disk}" }
+      }
+    },
+    {
+      "id": "models.defaultSetup.componentSizes",
+      "en": "{download} download · {disk} on disk",
+      "l10n": {
+        "it": { "text": "{download} da scaricare · {disk} su disco" },
+        "fr": { "text": "{download} à télécharger · {disk} sur disque" },
+        "es": { "text": "{download} de descarga · {disk} en disco" },
+        "pt-BR": { "text": "{download} de download · {disk} em disco" },
+        "pt-PT": { "text": "{download} de transferência · {disk} em disco" }
+      }
+    },
+    {
+      "id": "models.defaultSetup.pending",
+      "en": "Not downloaded yet",
+      "l10n": {
+        "it": { "text": "Non ancora scaricato" },
+        "fr": { "text": "Pas encore téléchargé" },
+        "es": { "text": "Aún no descargado" },
+        "pt-BR": { "text": "Ainda não baixado" },
+        "pt-PT": { "text": "Ainda não transferido" }
+      }
+    },
+    {
+      "id": "models.defaultSetup.downloading",
+      "en": "Downloading… {percent}%",
+      "l10n": {
+        "it": { "text": "Download in corso… {percent}%" },
+        "fr": { "text": "Téléchargement… {percent} %" },
+        "es": { "text": "Descargando… {percent}%" },
+        "pt-BR": { "text": "Baixando… {percent}%" },
+        "pt-PT": { "text": "A transferir… {percent}%" }
+      }
+    },
+    {
+      "id": "models.defaultSetup.ready",
+      "en": "Offline transcription, speaker separation and saved voice recognition are ready.",
+      "l10n": {
+        "it": { "text": "Trascrizione offline, separazione dei parlanti e riconoscimento delle voci salvate sono pronti." },
+        "fr": { "text": "La transcription hors ligne, la séparation des intervenants et la reconnaissance des voix enregistrées sont prêtes." },
+        "es": { "text": "La transcripción sin conexión, la separación de hablantes y el reconocimiento de voces guardadas están listos." },
+        "pt-BR": { "text": "A transcrição offline, a separação de falantes e o reconhecimento de vozes salvas estão prontos." },
+        "pt-PT": { "text": "A transcrição offline, a separação de oradores e o reconhecimento de vozes guardadas estão prontos." }
+      }
+    },
+    {
+      "id": "models.defaultSetup.partialFailure",
+      "en": "Some components could not be downloaded. Ready components stay active; you can retry only what is missing.",
+      "l10n": {
+        "it": { "text": "Impossibile scaricare alcuni componenti. Quelli pronti restano attivi; puoi riprovare solo con ciò che manca." },
+        "fr": { "text": "Certains composants n’ont pas pu être téléchargés. Les composants prêts restent actifs ; vous pouvez réessayer uniquement ce qui manque." },
+        "es": { "text": "No se pudieron descargar algunos componentes. Los que ya están listos siguen activos; puedes reintentar solo lo que falta." },
+        "pt-BR": { "text": "Alguns componentes não puderam ser baixados. Os componentes prontos continuam ativos; você pode tentar novamente apenas o que falta." },
+        "pt-PT": { "text": "Não foi possível transferir alguns componentes. Os componentes prontos permanecem ativos; pode tentar novamente apenas o que falta." }
+      }
+    },
+    {
+      "id": "models.defaultSetup.privacy",
+      "en": "Naming a speaker can save their voiceprint on this computer to recognize them in future recordings, or you can name them for one recording only. Voiceprints are never exported.",
+      "l10n": {
+        "it": { "text": "Assegnare un nome a un parlante può salvare la sua impronta vocale su questo computer per riconoscerlo in futuro, oppure solo per una registrazione. Le impronte vocali non vengono mai esportate." },
+        "fr": { "text": "Nommer un intervenant peut enregistrer son empreinte vocale sur cet ordinateur pour le reconnaître ensuite, ou uniquement pour cet enregistrement. Les empreintes vocales ne sont jamais exportées." },
+        "es": { "text": "Nombrar a un hablante puede guardar su huella de voz en este equipo para reconocerlo en futuras grabaciones, o solo para una grabación. Las huellas de voz nunca se exportan." },
+        "pt-BR": { "text": "Nomear um falante pode salvar sua impressão vocal neste computador para reconhecê-lo em gravações futuras, ou apenas nesta gravação. Impressões vocais nunca são exportadas." },
+        "pt-PT": { "text": "Nomear um orador pode guardar a sua impressão vocal neste computador para o reconhecer em gravações futuras, ou apenas nesta gravação. As impressões vocais nunca são exportadas." }
+      }
+    },
+    {
+      "id": "models.defaultSetup.downloadAction",
+      "en": "Download {size}",
+      "l10n": {
+        "it": { "text": "Scarica {size}" },
+        "fr": { "text": "Télécharger {size}" },
+        "es": { "text": "Descargar {size}" },
+        "pt-BR": { "text": "Baixar {size}" },
+        "pt-PT": { "text": "Transferir {size}" }
+      }
+    },
+    {
+      "id": "models.defaultSetup.retryAction",
+      "en": "Retry missing ({size})",
+      "l10n": {
+        "it": { "text": "Riprova mancanti ({size})" },
+        "fr": { "text": "Réessayer les éléments manquants ({size})" },
+        "es": { "text": "Reintentar faltantes ({size})" },
+        "pt-BR": { "text": "Tentar faltantes ({size})" },
+        "pt-PT": { "text": "Tentar em falta ({size})" }
+      }
+    },
+    {
+      "id": "models.defaultSetup.noAutoRouting",
+      "en": "Zirmeto does not switch speech models automatically by language.",
+      "l10n": {
+        "it": { "text": "Zirmeto non cambia automaticamente modello vocale in base alla lingua." },
+        "fr": { "text": "Zirmeto ne change pas automatiquement de modèle vocal selon la langue." },
+        "es": { "text": "Zirmeto no cambia automáticamente de modelo de voz según el idioma." },
+        "pt-BR": { "text": "O Zirmeto não troca automaticamente de modelo de voz por idioma." },
+        "pt-PT": { "text": "O Zirmeto não muda automaticamente de modelo de voz por idioma." }
       }
     }
   ]

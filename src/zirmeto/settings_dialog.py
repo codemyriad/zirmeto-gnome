@@ -312,42 +312,20 @@ class SettingsDialog(Adw.PreferencesDialog):
         if self.app.speech_models is not None:
             from .parakeet_model import MODEL_ID
 
+            # D-1662 / D-1667: single-consent setup row covering Cohere + diarization + CAM++.
+            self.default_setup_row = Adw.ActionRow(
+                title=text("models.defaultSetup.title"),
+                use_markup=False,
+                visible=False,
+            )
+            self.default_setup_button = Gtk.Button(css_classes=["suggested-action"], valign=Gtk.Align.CENTER)
+            self.default_setup_button.connect("clicked", lambda *_: self.app.open_default_setup(self))
+            self.default_setup_row.add_suffix(self.default_setup_button)
+            speech.add(self.default_setup_row)
+
             snap = self.app.speech_models.snapshot()
             parakeet_ok = bool(snap.get("available", True))
             cohere_ok = bool(snap.get("cohere", {}).get("available"))
-            if parakeet_ok:
-                # D107 §1: the same layout as Whistle; radio and Download top-aligned with the name.
-                self.parakeet = Adw.PreferencesRow()
-                self.parakeet.update_property([Gtk.AccessibleProperty.LABEL], [text("models.parakeetUltra.name")])
-                row = Gtk.Box(spacing=12, margin_top=12, margin_bottom=12, margin_start=16, margin_end=16)
-                self.parakeet_radio = Gtk.CheckButton(group=self._speech_group)
-                self.parakeet_radio.update_property([Gtk.AccessibleProperty.LABEL], [text("models.parakeetUltra.name")])
-                self.parakeet_radio.connect("toggled", self._speech_selected, MODEL_ID)
-                row.append(first_line(self.parakeet_radio))
-                details = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3, hexpand=True)
-                details.append(Gtk.Label(label=text("models.parakeetUltra.name"), xalign=0, css_classes=["heading"]))
-                details.append(
-                    Gtk.Label(
-                        label=text("models.parakeetUltra.description.short"),
-                        wrap=True,
-                        xalign=0,
-                        css_classes=["dim-label", "caption"],
-                    )
-                )
-                self.parakeet_status = Gtk.Label(xalign=0)
-                details.append(self.parakeet_status)
-                self.parakeet_progress = Gtk.ProgressBar()
-                self.parakeet_progress.update_property(
-                    [Gtk.AccessibleProperty.LABEL],
-                    [text("models.downloading.a11y", model=text("models.parakeetUltra.name"))],
-                )
-                details.append(self.parakeet_progress)
-                row.append(details)
-                self.parakeet_action = first_line(Gtk.Button())
-                self.parakeet_action.connect("clicked", self._model_action)
-                row.append(self.parakeet_action)
-                self.parakeet.set_child(row)
-                speech.add(self.parakeet)
             if cohere_ok:
                 from . import cohere_model
 
@@ -390,7 +368,41 @@ class SettingsDialog(Adw.PreferencesDialog):
                 crow.append(self.cohere_action)
                 self.cohere.set_child(crow)
                 speech.add(self.cohere)
+            if parakeet_ok:
+                # D107 §1: optional Parakeet Ultra by explicit consent.
+                self.parakeet = Adw.PreferencesRow()
+                self.parakeet.update_property([Gtk.AccessibleProperty.LABEL], [text("models.parakeetUltra.name")])
+                row = Gtk.Box(spacing=12, margin_top=12, margin_bottom=12, margin_start=16, margin_end=16)
+                self.parakeet_radio = Gtk.CheckButton(group=self._speech_group)
+                self.parakeet_radio.update_property([Gtk.AccessibleProperty.LABEL], [text("models.parakeetUltra.name")])
+                self.parakeet_radio.connect("toggled", self._speech_selected, MODEL_ID)
+                row.append(first_line(self.parakeet_radio))
+                details = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3, hexpand=True)
+                details.append(Gtk.Label(label=text("models.parakeetUltra.name"), xalign=0, css_classes=["heading"]))
+                details.append(
+                    Gtk.Label(
+                        label=text("models.parakeetUltra.description.short"),
+                        wrap=True,
+                        xalign=0,
+                        css_classes=["dim-label", "caption"],
+                    )
+                )
+                self.parakeet_status = Gtk.Label(xalign=0)
+                details.append(self.parakeet_status)
+                self.parakeet_progress = Gtk.ProgressBar()
+                self.parakeet_progress.update_property(
+                    [Gtk.AccessibleProperty.LABEL],
+                    [text("models.downloading.a11y", model=text("models.parakeetUltra.name"))],
+                )
+                details.append(self.parakeet_progress)
+                row.append(details)
+                self.parakeet_action = first_line(Gtk.Button())
+                self.parakeet_action.connect("clicked", self._model_action)
+                row.append(self.parakeet_action)
+                self.parakeet.set_child(row)
+                speech.add(self.parakeet)
             if parakeet_ok or cohere_ok:
+                speech.add(caption("models.defaultSetup.noAutoRouting"))
                 self.model_line = Gtk.Label(wrap=True, xalign=0, css_classes=["dim-label"])
                 speech.add(self.model_line)
             if parakeet_ok:
@@ -424,8 +436,8 @@ class SettingsDialog(Adw.PreferencesDialog):
             self._embedding_row(page)
         self.transcription_footnote = footnote(text("settings.transcription.footnote"))
         page.add(self.transcription_footnote)
-        # Source/unsupported-architecture builds never claim an absent bundle.
-        self.whistle.set_visible(self.app.writing_available)
+        # D-1662 / D-1667: Whistle is retired; never show it in Preferences › Transcription.
+        self.whistle.set_visible(False)
 
     def _style_changed(self, row, _property):
         self.settings.set_string("transcript-style", ("clean", "verbatim")[row.get_selected()])
@@ -880,6 +892,29 @@ class SettingsDialog(Adw.PreferencesDialog):
             self.parakeet_suggestion.set_visible(
                 offer(state, self.settings.get_boolean("parakeet-suggestion-dismissed"))
             )
+        if hasattr(self, "default_setup_row") and hasattr(self.app, "default_setup_plan"):
+            from .default_setup import format_transfer_size
+
+            plan = self.app.default_setup_plan()
+            show_setup = plan.needs_setup or plan.downloading or plan.has_error
+            self.default_setup_row.set_visible(show_setup)
+            if show_setup:
+                transfer_text = format_transfer_size(plan.remaining_download_bytes)
+                disk_text = size(plan.remaining_installed_bytes)
+                if plan.downloading:
+                    self.default_setup_row.set_subtitle(
+                        text("models.defaultSetup.downloading", percent=plan.overall_percent)
+                    )
+                    self.default_setup_button.set_label(text("models.defaultSetup.details"))
+                else:
+                    self.default_setup_row.set_subtitle(
+                        text("models.defaultSetup.sizes", download=transfer_text, disk=disk_text)
+                    )
+                    self.default_setup_button.set_label(
+                        text("models.defaultSetup.retryAction", size=transfer_text)
+                        if plan.has_error
+                        else text("models.defaultSetup.downloadAction", size=transfer_text)
+                    )
         selected = state["selected"]
         whistle_chosen = selected == "whistle"
         chosen = selected == MODEL_ID
