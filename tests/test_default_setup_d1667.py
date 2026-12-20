@@ -6,6 +6,7 @@ from zirmeto.default_setup import (
     DefaultSetupController,
     build_default_setup_plan,
     format_transfer_size,
+    probe_space,
 )
 from zirmeto.model_download import ModelStore
 from zirmeto.speech_models import SpeechModels
@@ -256,13 +257,26 @@ def test_default_setup_strings_exist_in_all_supported_languages():
     )
     for key in required_keys:
         assert key in CATALOG, f"Missing string key {key}"
-    # Verify fallback messages no longer mention Whistle.
-    assert "Whistle" not in text("models.cohereNano.removedFallback")
-    assert "Whistle" not in text("models.cohereNano.invalidFallback")
+    # Verify fallback & download-failed messages no longer mention Whistle in any locale.
+    from zirmeto.i18n import using_language
+
+    for lang in ("en", "it", "fr", "es", "pt-BR", "pt-PT"):
+        with using_language(lang):
+            for key in (
+                "models.cohereNano.removedFallback",
+                "models.cohereNano.invalidFallback",
+                "models.parakeetUltra.removedFallback",
+                "models.parakeetUltra.invalidFallback",
+            ):
+                assert "Whistle" not in text(key), f"{key} ({lang}) still mentions Whistle"
+            assert "Whistle" not in text("errors.modelDownloadFailed.line", model="Cohere")
 
 
-def test_default_setup_distinguishes_installed_size_from_required_free_space(tmp_path):
+def test_default_setup_distinguishes_installed_size_from_required_free_space_and_probes_off_thread(tmp_path):
+    import threading
     from collections import namedtuple
+
+    from durable import durable
 
     from zirmeto.model_download import SMALL_LIMIT, recording_reserve
 
@@ -278,13 +292,30 @@ def test_default_setup_distinguishes_installed_size_from_required_free_space(tmp
     low_free = (
         cohere_model.INSTALLED_BYTES + nemotron_model.INSTALLED_BYTES + campplus_model.INSTALLED_BYTES + 10_000_000
     )
+    entered, release, done = threading.Event(), threading.Event(), threading.Event()
+    caller_tid = threading.get_ident()
+
+    def blocked_disk_usage(_path):
+        assert threading.get_ident() != caller_tid, "disk_usage ran on caller/GTK thread"
+        entered.set()
+        durable(release, "release blocked disk_usage probe")
+        return Usage(total=total, used=total - low_free, free=low_free)
+
     low_store = ModelStore(
         root=tmp_path / "models-low",
         user_agent="CassiniTalk/test (GNOME; Linux; source)",
-        disk_usage=lambda _p: Usage(total=total, used=total - low_free, free=low_free),
+        disk_usage=blocked_disk_usage,
     )
-    speech.store = low_store
-    plan_low = build_default_setup_plan(speech, diar, voices)
+    ctrl = DefaultSetupController()
+    assert ctrl.refresh_space(low_store, on_ready=done.set) is True
+    durable(entered, "disk probe entered worker thread")
+    # Calling build_default_setup_plan while probe is blocked NEVER blocks the caller.
+    unblocked_plan = build_default_setup_plan(speech, diar, voices, space=ctrl.cached_space())
+    assert unblocked_plan.free_bytes is None
+    release.set()
+    durable(done, "disk probe finished and invoked on_ready")
+
+    plan_low = build_default_setup_plan(speech, diar, voices, space=ctrl.cached_space())
     expected_overhead = 3 * 2 * SMALL_LIMIT
     expected_required = (
         plan_low.remaining_download_bytes + plan_low.remaining_installed_bytes + expected_overhead + reserve
@@ -296,7 +327,6 @@ def test_default_setup_distinguishes_installed_size_from_required_free_space(tmp
     assert plan_low.has_enough_space is False
 
     # Low space blocks DefaultSetupController.begin() before any network transfer starts.
-    ctrl = DefaultSetupController()
     assert ctrl.begin(speech, diar, voices) is False
     assert not speech.download_calls and not diar.download_calls and not voices.download_calls
 
@@ -306,11 +336,91 @@ def test_default_setup_distinguishes_installed_size_from_required_free_space(tmp
         user_agent="CassiniTalk/test (GNOME; Linux; source)",
         disk_usage=lambda _p: Usage(total=total, used=total - expected_required, free=expected_required),
     )
-    speech.store = ok_store
-    plan_ok = build_default_setup_plan(speech, diar, voices)
+    ctrl.set_space(*probe_space(ok_store))
+    plan_ok = build_default_setup_plan(speech, diar, voices, space=ctrl.cached_space())
     assert plan_ok.has_enough_space is True
     assert ctrl.begin(speech, diar, voices) is True
     assert speech.download_calls == [cohere_model.MODEL_ID]
+
+
+def test_parakeet_preference_deadlock_recovers_on_default_setup_consent(tmp_path, monkeypatch):
+    monkeypatch.delenv("ZIRMETO_COHERE_MODEL", raising=False)
+    store = ModelStore(
+        root=tmp_path / "models",
+        user_agent="CassiniTalk/test (GNOME; Linux; source)",
+    )
+    verified_dir = store._directory(cohere_model.MODEL_ID, cohere_model.REVISION)
+    verified_dir.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(SpeechModels, "_verified_cohere", lambda self, *, cancelled=None: verified_dir)
+
+    prefs = []
+    sm = SpeechModels(
+        parakeet_model.MODEL_ID,
+        lambda _v: None,
+        lambda: None,
+        store=store,
+        parakeet_available=lambda: True,
+        cohere_available=lambda: True,
+        preference=parakeet_model.MODEL_ID,
+        persist_preference=prefs.append,
+    )
+    try:
+        sm.wait_inspected()
+        # Parakeet was chosen explicitly but is missing; Cohere is verified on disk -> selected is "".
+        assert sm.snapshot()["selected"] == ""
+        assert sm.snapshot()["cohere"]["downloaded"] is True
+        diar = _FakeModel(_opt_state(dl=True, ready=True))
+        voices = _FakeModel(_opt_state(dl=True, ready=True))
+        plan = build_default_setup_plan(sm, diar, voices, speech_preference=parakeet_model.MODEL_ID)
+        assert plan.all_ready is False  # Never declares all_ready while selected == ""!
+
+        # Consenting to default setup resets deadlocked Parakeet preference to auto -> Cohere activates.
+        ctrl = DefaultSetupController()
+        assert ctrl.begin(sm, diar, voices, speech_preference=parakeet_model.MODEL_ID) is True
+        assert prefs[-1] == "auto"
+        assert sm.snapshot()["selected"] == cohere_model.MODEL_ID
+        assert sm.ready() is True
+    finally:
+        sm.close()
+
+
+def test_queue_saved_for_later_never_sticks_queued_without_model(tmp_path):
+    from types import SimpleNamespace
+
+    from test_library import capture
+
+    from zirmeto.capture_guard import _queue_saved, queue_saved_for_later
+    from zirmeto.meeting_store import read_metadata
+
+    root = tmp_path / "library"
+    root.mkdir()
+    directory = capture(root).directory
+    speech = _FakeModel(_speech_state(cohere_dl=False))
+    app = SimpleNamespace(speech_models=speech)
+
+    assert _queue_saved(app, directory) is False
+    assert queue_saved_for_later(directory, queued_model="") is False
+    assert read_metadata(directory)["transcript"]["status"] == "none"
+
+
+def test_no_speech_runtime_never_launches_retired_whistle(tmp_path):
+    from durable import Finished
+    from test_library import capture
+
+    from zirmeto.meeting_store import read_metadata
+    from zirmeto.transcription import TranscriptionQueue
+
+    root = tmp_path / "library"
+    root.mkdir()
+    directory = capture(root).directory
+    finished = Finished()
+    queue = TranscriptionQueue(lambda _: None, finished, root=root, bundle=tmp_path, models=None)
+    try:
+        assert queue.enqueue(directory)
+        finished.wait(1, exactly=True)
+        assert read_metadata(directory)["transcript"]["status"] == "none"
+    finally:
+        queue.close()
 
 
 def test_write_down_again_preserves_historical_whistle_transcript_on_missing_or_failed_model(tmp_path):
@@ -355,6 +465,9 @@ def test_write_down_again_preserves_historical_whistle_transcript_on_missing_or_
 
 
 def test_fresh_install_record_setup_then_transcribe_without_settings_visit(tmp_path):
+    import pytest
+
+    pytest.importorskip("gi")
     from types import SimpleNamespace
 
     from durable import Finished
@@ -367,6 +480,7 @@ def test_fresh_install_record_setup_then_transcribe_without_settings_visit(tmp_p
     root = tmp_path / "library"
     root.mkdir()
     directory = capture(root).directory
+    second_dir = capture(root).directory
     assert read_metadata(directory)["transcript"]["status"] == "none"
 
     class FakeCohereClient:
@@ -437,6 +551,7 @@ def test_fresh_install_record_setup_then_transcribe_without_settings_visit(tmp_p
 
         def __init__(self):
             self._pending_transcribe_after_setup = []
+            self._setup_prompt_dismissed = False
 
         def hold(self):
             pass
@@ -455,8 +570,10 @@ def test_fresh_install_record_setup_then_transcribe_without_settings_visit(tmp_p
 
         def open_default_setup(self, parent=None):
             opened_setup.append(True)
+            return SimpleNamespace(closed=False)
 
         _speech_model_ready = ZirmetoApplication._speech_model_ready
+        default_setup_plan = ZirmetoApplication.default_setup_plan
         write_down = ZirmetoApplication.write_down
         start_default_setup = ZirmetoApplication.start_default_setup
         dismiss_default_setup = ZirmetoApplication.dismiss_default_setup
@@ -465,8 +582,9 @@ def test_fresh_install_record_setup_then_transcribe_without_settings_visit(tmp_p
 
     app = FakeApp()
     try:
-        # 1. Background post-record resume does not open setup or download anything.
+        # 1. Background post-record resume & auto-write do not open setup or download anything.
         app.write_down(directory, resume=True)
+        app.write_down(directory, user_initiated=False)
         assert not opened_setup and not speech.download_calls
         assert read_metadata(directory)["transcript"]["status"] == "none"
 
@@ -476,9 +594,11 @@ def test_fresh_install_record_setup_then_transcribe_without_settings_visit(tmp_p
         assert not speech.download_calls
         assert app._pending_transcribe_after_setup == [directory]
 
-        # 3. User clicks Not now -> zero transfers, recording remains playable offline.
+        # 3. User clicks Not now -> zero transfers, repeated auto-write recordings stay quiet.
         app.dismiss_default_setup()
         assert not app._pending_transcribe_after_setup
+        app.write_down(second_dir, user_initiated=False)
+        assert len(opened_setup) == 1
         assert not speech.download_calls
         assert read_metadata(directory)["transcript"]["status"] == "none"
 
@@ -498,5 +618,46 @@ def test_fresh_install_record_setup_then_transcribe_without_settings_visit(tmp_p
         saved = read_metadata(directory)
         assert saved["transcript"]["status"] == "done"
         assert saved["transcript"]["model"] == cohere_model.MODEL_TAG
+
+        # 5. Upgrading user with Cohere + Nemotron ready but CAM++ missing (28 MB):
+        #    Transcribe offers the 28 MB setup; Not now immediately proceeds to transcribe with Cohere.
+        diar._state.update(downloaded=True, ready=True, busy=False, downloading=False)
+        voices._state.update(downloaded=False, ready=False, busy=False, downloading=False)
+        app._setup_prompt_dismissed = False
+        plan = app.default_setup_plan()
+        assert plan.needs_setup is True
+        assert format_transfer_size(plan.remaining_download_bytes) == "28 MB"
+        app.write_down(second_dir, resume=False)
+        assert len(opened_setup) == 3
+        assert app._pending_transcribe_after_setup == [second_dir]
+        app.dismiss_default_setup()
+        finished.wait(2, exactly=True)
+        assert read_metadata(second_dir)["transcript"]["status"] == "done"
+        assert read_metadata(second_dir)["transcript"]["model"] == cohere_model.MODEL_TAG
     finally:
         queue.close()
+
+
+def test_open_default_setup_never_caches_unmapped_dialog_without_window():
+    import pytest
+
+    pytest.importorskip("gi")
+    from zirmeto.main import ZirmetoApplication
+
+    class HeadlessApp:
+        default_setup_dialog = None
+        speech_models = None
+        diarization_models = None
+        voice_models = None
+        default_setup = DefaultSetupController()
+
+        def get_active_window(self):
+            return None
+
+        _default_setup_store = ZirmetoApplication._default_setup_store
+        refresh_default_setup_space = ZirmetoApplication.refresh_default_setup_space
+        open_default_setup = ZirmetoApplication.open_default_setup
+
+    app = HeadlessApp()
+    assert app.open_default_setup() is None
+    assert app.default_setup_dialog is None

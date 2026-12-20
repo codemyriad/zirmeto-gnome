@@ -20,8 +20,9 @@ def test_capacity_boundary(monkeypatch, ram, supported, expected):
     "negative", [dict(downloaded=True), dict(busy=True), dict(downloading=True), dict(suggestible=False)]
 )
 def test_no_suggestion_until_eligible_and_no_repeat_for_installed_model(negative):
-    state = dict(suggestible=True, downloaded=False, busy=False, downloading=False)
+    state = dict(selected="whistle", suggestible=True, downloaded=False, busy=False, downloading=False)
     assert suggestion.offer(state, False)
+    assert not suggestion.offer(dict(state, selected=""), False)
     assert not suggestion.offer(dict(state, **negative), False)
     assert not suggestion.offer(state, True)
 

@@ -3,7 +3,7 @@
 
 from gi.repository import Adw, Gtk
 
-from .default_setup import build_default_setup_plan, format_transfer_size
+from .default_setup import format_transfer_size
 from .strings import text
 from .ux_formats import size
 
@@ -107,20 +107,7 @@ class DefaultSetupDialog(Adw.Dialog):
         self.refresh()
 
     def _plan(self):
-        settings = self.app.recording_settings
-        pref = settings.get_string("speech-model-preference") if settings is not None else "auto"
-        opted_out = (
-            settings is not None
-            and settings.get_string("voice-setup") == "declined"
-            and not settings.get_boolean("remember-voices")
-        )
-        return build_default_setup_plan(
-            self.app.speech_models,
-            self.app.diarization_models,
-            self.app.voice_models,
-            speech_preference=pref,
-            voice_opted_out=opted_out,
-        )
+        return self.app.default_setup_plan()
 
     def refresh(self):
         if self.closed:

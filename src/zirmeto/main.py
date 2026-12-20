@@ -102,6 +102,7 @@ class ZirmetoApplication(Adw.Application):
         self.default_setup = DefaultSetupController()
         self.default_setup_dialog = None
         self._pending_transcribe_after_setup = []
+        self._setup_prompt_dismissed = False
         # D103 §3: the voices question over the first meeting with speakers.
         # Screenshot runs keep it away unless a test turns it on.
         self.voice_question_enabled = os.environ.get("ZIRMETO_SCREENSHOT_ISOLATED") != "1"
@@ -1745,9 +1746,9 @@ class ZirmetoApplication(Adw.Application):
             ZirmetoApplication._refresh_transcription_controls(self)
 
     def _speech_model_ready(self):
-        return self.speech_models is None or self.speech_models.ready()
+        return bool(self.speech_models is not None and self.speech_models.ready())
 
-    def write_down(self, meeting, *, resume=False):
+    def write_down(self, meeting, *, resume=False, user_initiated=True):
         if self._quitting or self._capture_exiting:
             return
         directory = getattr(meeting, "directory", meeting)
@@ -1759,12 +1760,32 @@ class ZirmetoApplication(Adw.Application):
         if self.meeting_trash.hides(directory) or stopping:
             return
         if not self._speech_model_ready():
-            if not resume:
+            if not resume and user_initiated:
                 target = Path(directory)
                 if target not in self._pending_transcribe_after_setup:
                     self._pending_transcribe_after_setup.append(target)
                 self.open_default_setup()
+                return
+            if resume and getattr(meeting, "transcript", None) in ("queued", "running"):
+                # Clear stale queued/running status off-thread (restoring prior transcripts).
+                self._ensure_transcriber()
+                if self.transcriber.enqueue(directory, resume=True):
+                    self._transcription_holds += 1
+                    self.hold()
             return
+        if (
+            not resume
+            and user_initiated
+            and not self._setup_prompt_dismissed
+            and hasattr(self, "default_setup_plan")
+            and self.default_setup_plan().needs_setup
+        ):
+            target = Path(directory)
+            if target not in self._pending_transcribe_after_setup:
+                self._pending_transcribe_after_setup.append(target)
+            if self.open_default_setup() is not None:
+                return
+            self._pending_transcribe_after_setup.remove(target)
         self._ensure_transcriber()
         if self.transcriber.enqueue(directory, resume=resume):
             self._transcription_holds += 1
@@ -1850,6 +1871,25 @@ class ZirmetoApplication(Adw.Application):
         if self.voice_question is dialog:
             self.voice_question = None
 
+    def _default_setup_store(self):
+        for owner in (self.speech_models, self.diarization_models, self.voice_models):
+            candidate = getattr(owner, "store", None)
+            if candidate is not None and hasattr(candidate, "plan_new"):
+                return candidate
+        return None
+
+    def _refresh_setup_ui(self):
+        if self.default_setup_dialog and not self.default_setup_dialog.closed:
+            self.default_setup_dialog.refresh()
+        if self.settings_dialog and not self.settings_dialog.closed:
+            self.settings_dialog.render_models()
+        return False
+
+    def refresh_default_setup_space(self):
+        store = self._default_setup_store()
+        if store is not None:
+            self.default_setup.refresh_space(store, on_ready=lambda: GLib.idle_add(self._refresh_setup_ui))
+
     def default_setup_plan(self):
         from .default_setup import build_default_setup_plan
 
@@ -1866,20 +1906,26 @@ class ZirmetoApplication(Adw.Application):
             self.voice_models,
             speech_preference=pref,
             voice_opted_out=opted_out,
+            space=self.default_setup.cached_space(),
         )
 
     def open_default_setup(self, parent=None):
         """Present the D-1662 / D-1667 single-consent setup dialog without starting any transfer."""
+        target = parent or self.get_active_window()
+        if target is None:
+            return None
+        self.refresh_default_setup_space()
         if self.default_setup_dialog is not None and not self.default_setup_dialog.closed:
             self.default_setup_dialog.refresh()
+            if not self.default_setup_dialog.get_mapped():
+                self.default_setup_dialog.present(target)
             return self.default_setup_dialog
         from .default_setup_dialog import DefaultSetupDialog
 
-        self.default_setup_dialog = DefaultSetupDialog(self)
-        target = parent or self.get_active_window()
-        if target is not None:
-            self.default_setup_dialog.present(target)
-        return self.default_setup_dialog
+        dialog = DefaultSetupDialog(self)
+        self.default_setup_dialog = dialog
+        dialog.present(target)
+        return dialog
 
     def start_default_setup(self):
         """User-initiated single download covering Cohere + Nemotron + CAM++ with no second opt-in."""
@@ -1895,21 +1941,32 @@ class ZirmetoApplication(Adw.Application):
                 settings.set_string("voice-setup", "enabled")
                 settings.set_boolean("remember-voices", True)
             self.close_voice_question()
-        return self.default_setup.begin(
+        started = self.default_setup.begin(
             self.speech_models,
             self.diarization_models,
             self.voice_models,
             speech_preference=pref,
             voice_opted_out=opted_out,
         )
+        if started and self._pending_transcribe_after_setup and self._speech_model_ready():
+            pending = list(self._pending_transcribe_after_setup)
+            self._pending_transcribe_after_setup.clear()
+            for directory in pending:
+                self.write_down(directory, user_initiated=False)
+        return started
 
     def cancel_default_setup(self):
         self._pending_transcribe_after_setup.clear()
         self.default_setup.cancel(self.speech_models, self.diarization_models, self.voice_models)
 
     def dismiss_default_setup(self):
+        self._setup_prompt_dismissed = True
         if not self.default_setup.active:
+            pending = list(self._pending_transcribe_after_setup)
             self._pending_transcribe_after_setup.clear()
+            if pending and self._speech_model_ready():
+                for directory in pending:
+                    self.write_down(directory, user_initiated=False)
 
     def _advance_voice_setup(self):
         self.voice_setup.advance(self.diarization_models, self.voice_models)
@@ -1935,11 +1992,11 @@ class ZirmetoApplication(Adw.Application):
             self.settings_dialog.render_models()
         if self.default_setup_dialog and not self.default_setup_dialog.closed:
             self.default_setup_dialog.refresh()
-        if self._pending_transcribe_after_setup and self.speech_models is not None and self.speech_models.ready():
+        if self._pending_transcribe_after_setup and self._speech_model_ready():
             pending = list(self._pending_transcribe_after_setup)
             self._pending_transcribe_after_setup.clear()
             for directory in pending:
-                self.write_down(directory)
+                self.write_down(directory, user_initiated=False)
         if self.voice_backfill:
             self.voice_backfill.models_changed()
         self._refresh_speaker_dialogs()
@@ -2097,7 +2154,7 @@ class ZirmetoApplication(Adw.Application):
             ):
                 self.write_down(meeting, resume=True)
             elif should_auto_write(meeting, previous, mode):
-                self.write_down(meeting)
+                self.write_down(meeting, user_initiated=False)
 
         if mode is TranscriptionMode.TRANSCRIBE_WHILE_RECORDING:
             saving_dirs = [

@@ -1884,7 +1884,10 @@ class TranscriptionQueue:
 
         tx = metadata["transcript"]
         startup = self._startup_options(self._job_cancelled)
-        selected = self.models.choice_for_job(**startup) if self.models else "whistle"
+        if self.models is not None:
+            selected = self.models.choice_for_job(**startup)
+        else:
+            selected = "whistle" if self.client_factory is not WhistleClient else ""
         if not selected:
             # D-1662 / D-1667: no speech model downloaded yet; preserve any prior
             # completed transcript on replacement jobs, or keep a fresh recording
@@ -1941,7 +1944,7 @@ class TranscriptionQueue:
                         self.client_model = model
                         break
             if self.client is None:
-                if self.models is not None and selected != "whistle":
+                if (self.models is not None and selected != "whistle") or self.client_factory is WhistleClient:
                     # Selected model became unavailable before load; restore any prior
                     # completed transcript or leave the recording intact for setup/retry.
                     self._leave_untranscribed(directory, tx)

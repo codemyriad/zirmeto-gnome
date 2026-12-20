@@ -166,6 +166,20 @@ class SpeechModels:
         with self.lock:
             return bool(self._selected)
 
+    def reset_preference_to_auto(self):
+        """Clear a deadlocked missing-recognizer preference so verified Cohere/Parakeet can activate."""
+        changed = False
+        with self.lock:
+            if self.preference != "auto":
+                self.preference = "auto"
+                self.persist_preference("auto")
+                changed = True
+            if self._resolve_choice_locked():
+                changed = True
+        if changed and not self.cancelled.is_set():
+            self.changed()
+        return changed
+
     def select(self, value):
         with self.lock:
             if value == self.pin.MODEL_ID:

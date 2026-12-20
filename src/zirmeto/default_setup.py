@@ -8,6 +8,7 @@ No GTK or engine imports belong here.
 from __future__ import annotations
 
 import math
+import threading
 from dataclasses import dataclass
 
 from . import campplus_model, cohere_model, nemotron_model, parakeet_model
@@ -63,6 +64,7 @@ class DefaultSetupPlan:
     components: tuple[SetupComponent, ...]
     reserve_bytes: int = 0
     free_bytes: int | None = None
+    speech_selected: bool = True
 
     @property
     def missing_components(self) -> tuple[SetupComponent, ...]:
@@ -124,7 +126,7 @@ class DefaultSetupPlan:
     @property
     def all_ready(self) -> bool:
         required = [c for c in self.components if c.included_in_default and c.available and not c.opted_out]
-        return bool(required) and all(c.downloaded and c.ready for c in required)
+        return bool(required) and self.speech_selected and all(c.downloaded and c.ready for c in required)
 
     @property
     def overall_percent(self) -> int:
@@ -141,6 +143,17 @@ class DefaultSetupPlan:
         return min(100, int(done * 100 / total))
 
 
+def probe_space(store) -> tuple[int, int | None]:
+    """Run ModelStore's disk-space probe (off GTK!) and return (reserve_bytes, free_bytes)."""
+    if store is None or not hasattr(store, "plan_new"):
+        return 0, None
+    try:
+        space = store.plan_new(0, 0)
+        return int(space.reserve_bytes), int(space.free_bytes)
+    except (OSError, ValueError):
+        return 0, None
+
+
 def build_default_setup_plan(
     speech_models,
     diarization_models,
@@ -148,9 +161,9 @@ def build_default_setup_plan(
     *,
     speech_preference: str = "auto",
     voice_opted_out: bool = False,
-    store=None,
+    space: tuple[int, int | None] = (0, None),
 ) -> DefaultSetupPlan:
-    """Compute the exact missing components, transfer size, installed size and required free space."""
+    """Pure, non-blocking plan computation from live snapshots and cached disk-space snapshot."""
     speech_snap = speech_models.snapshot() if speech_models is not None else {}
     cohere_snap = speech_snap.get("cohere", {})
     parakeet_explicit_ready = (
@@ -212,34 +225,21 @@ def build_default_setup_plan(
     )
 
     components = (cohere_component, diar_component, voice_component)
-    missing = [c for c in components if c.needs_download]
-    resolved_store = store
-    if resolved_store is None:
-        for owner in (speech_models, diarization_models, voice_models):
-            candidate = getattr(owner, "store", None)
-            if candidate is not None and hasattr(candidate, "plan_new"):
-                resolved_store = candidate
-                break
-    reserve_bytes = 0
-    free_bytes = None
-    if missing and resolved_store is not None:
-        try:
-            space = resolved_store.plan_new(
-                sum(c.download_bytes for c in missing),
-                sum(c.installed_bytes for c in missing),
-            )
-            reserve_bytes = int(space.reserve_bytes)
-            free_bytes = int(space.free_bytes)
-        except (OSError, ValueError):
-            reserve_bytes = 0
-            free_bytes = None
-    return DefaultSetupPlan(components=components, reserve_bytes=reserve_bytes, free_bytes=free_bytes)
+    reserve_bytes, free_bytes = space
+    speech_selected = bool(speech_snap.get("selected")) if speech_models is not None else True
+    return DefaultSetupPlan(
+        components=components,
+        reserve_bytes=int(reserve_bytes or 0),
+        free_bytes=None if free_bytes is None else int(free_bytes),
+        speech_selected=speech_selected,
+    )
 
 
 class DefaultSetupController:
     """Coordinates a single user-initiated download across Cohere, Nemotron and CAM++.
 
     - Zero transfers occur until `begin()` is called explicitly by the user.
+    - Disk space is probed off the GTK main loop via `refresh_space()` and cached.
     - Never re-downloads already verified components.
     - Keeps working components when another fails or is unsupported.
     - Allows `retry_missing()` to retry only missing/failed assets.
@@ -251,6 +251,38 @@ class DefaultSetupController:
         self._started_ids: set[str] = set()
         self._voice_opted_out = False
         self._speech_preference = "auto"
+        self._space_lock = threading.Lock()
+        self._space_probe_lock = threading.Lock()
+        self._space_snapshot: tuple[int, int | None] = (0, None)
+        self._space_thread = None
+
+    def cached_space(self) -> tuple[int, int | None]:
+        with self._space_lock:
+            return self._space_snapshot
+
+    def set_space(self, reserve_bytes: int, free_bytes: int | None):
+        with self._space_lock:
+            self._space_snapshot = (int(reserve_bytes or 0), None if free_bytes is None else int(free_bytes))
+
+    def refresh_space(self, store, on_ready=None) -> bool:
+        """Probe disk space on a daemon worker thread and notify `on_ready` when cached."""
+        if store is None or not hasattr(store, "plan_new"):
+            return False
+        if not self._space_probe_lock.acquire(blocking=False):
+            return False
+
+        def work():
+            try:
+                reserve_bytes, free_bytes = probe_space(store)
+                self.set_space(reserve_bytes, free_bytes)
+                if on_ready is not None:
+                    on_ready()
+            finally:
+                self._space_probe_lock.release()
+
+        self._space_thread = threading.Thread(target=work, daemon=True, name="ct-setup-space")
+        self._space_thread.start()
+        return True
 
     def begin(
         self,
@@ -267,10 +299,25 @@ class DefaultSetupController:
             voice_models,
             speech_preference=speech_preference,
             voice_opted_out=voice_opted_out,
+            space=self.cached_space(),
         )
-        if (not plan.needs_setup and not plan.has_error) or not plan.has_enough_space:
+        # Recover from a deadlocked preference (e.g. Parakeet chosen explicitly then
+        # removed/corrupted): consenting to default setup resets preference to auto
+        # so Cohere activates once downloaded or if already verified.
+        needs_preference_reset = (
+            speech_models is not None
+            and speech_preference in (parakeet_model.MODEL_ID, parakeet_model.LEGACY_MODEL_ID)
+            and not bool(speech_models.snapshot().get("downloaded"))
+        )
+        if not plan.has_enough_space:
             self.active = False
             return False
+        if not plan.needs_setup and not plan.has_error and not needs_preference_reset:
+            self.active = False
+            return False
+        if needs_preference_reset and hasattr(speech_models, "reset_preference_to_auto"):
+            speech_models.reset_preference_to_auto()
+            speech_preference = "auto"
         self.active = True
         self._started_ids = set()
         self._speech_preference = speech_preference
@@ -319,6 +366,7 @@ class DefaultSetupController:
             voice_models,
             speech_preference=self._speech_preference,
             voice_opted_out=self._voice_opted_out,
+            space=self.cached_space(),
         )
         by_id = {c.id: c for c in plan.components}
 

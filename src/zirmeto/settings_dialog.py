@@ -425,6 +425,8 @@ class SettingsDialog(Adw.PreferencesDialog):
                 speech.add(self.style_row)
                 self.style_help = caption("settings.transcriptStyle.help")
                 speech.add(self.style_help)
+            if hasattr(self.app, "refresh_default_setup_space"):
+                self.app.refresh_default_setup_space()
             self.render_models()
         page.add(speech)
         self._speakers_models(page)
@@ -686,6 +688,8 @@ class SettingsDialog(Adw.PreferencesDialog):
             # Removing the model in use falls back to Whistle (models.parakeetUltra.removedFallback).
             if removable(self.app.speech_models):
                 self.app.speech_models.remove()
+            if hasattr(self.app, "refresh_default_setup_space"):
+                self.app.refresh_default_setup_space()
             self.render_models()
 
         return self._ask_remove(text("models.parakeetUltra.name"), INSTALLED_BYTES, remove)
@@ -703,6 +707,8 @@ class SettingsDialog(Adw.PreferencesDialog):
                 and not cstate.get("local_override")
             ):
                 models.remove(cohere_model.MODEL_ID)
+            if hasattr(self.app, "refresh_default_setup_space"):
+                self.app.refresh_default_setup_space()
             self.render_models()
 
         return self._ask_remove(text("models.cohereNano.name"), cohere_model.INSTALLED_BYTES, remove)
@@ -848,6 +854,8 @@ class SettingsDialog(Adw.PreferencesDialog):
     def _speech_selected(self, radio, model):
         if radio.get_active() and not self._updating and self.app.speech_models:
             self.app.speech_models.select(model)
+            if hasattr(self.app, "refresh_default_setup_space"):
+                self.app.refresh_default_setup_space()
             self.render_models()
 
     def _model_action(self, *_):

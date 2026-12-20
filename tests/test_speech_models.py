@@ -1064,9 +1064,10 @@ def test_suggestion_refresh_is_off_thread_and_updates_when_disk_changes(model_fi
     try:
         models.refresh_suggestion()
         durable(entered, "disk check entered")
-        assert not offer(models.snapshot(), False)
+        assert not models.snapshot()["suggestible"]
         release.set()
-        changes.wait(lambda: offer(models.snapshot(), False))
+        changes.wait(lambda: models.snapshot()["suggestible"])
+        assert not offer(models.snapshot(), False)  # Hidden when selected == "" (fresh install)
         assert not offer(models.snapshot(), True)
     finally:
         release.set()

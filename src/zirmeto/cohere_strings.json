@@ -233,6 +233,39 @@
       }
     },
     {
+      "id": "models.parakeetUltra.removedFallback",
+      "en": "Parakeet Ultra was removed. Download a speech model to transcribe new meetings.",
+      "l10n": {
+        "it": { "text": "Parakeet Ultra è stato rimosso. Scarica un modello vocale per trascrivere le nuove riunioni." },
+        "fr": { "text": "Parakeet Ultra a été supprimé. Téléchargez un modèle vocal pour transcrire les nouvelles réunions." },
+        "es": { "text": "Se quitó Parakeet Ultra. Descarga un modelo de voz para transcribir reuniones nuevas." },
+        "pt-BR": { "text": "O Parakeet Ultra foi removido. Baixe um modelo de voz para transcrever novas reuniões." },
+        "pt-PT": { "text": "O Parakeet Ultra foi removido. Transfira um modelo de voz para transcrever novas reuniões." }
+      }
+    },
+    {
+      "id": "models.parakeetUltra.invalidFallback",
+      "en": "Parakeet Ultra needs to be downloaded again before transcribing new meetings.",
+      "l10n": {
+        "it": { "text": "Parakeet Ultra va scaricato di nuovo prima di trascrivere nuove riunioni." },
+        "fr": { "text": "Parakeet Ultra doit être téléchargé à nouveau avant de transcrire de nouvelles réunions." },
+        "es": { "text": "Hay que volver a descargar Parakeet Ultra antes de transcribir reuniones nuevas." },
+        "pt-BR": { "text": "O Parakeet Ultra precisa ser baixado de novo antes de transcrever novas reuniões." },
+        "pt-PT": { "text": "O Parakeet Ultra tem de ser transferido novamente antes de transcrever novas reuniões." }
+      }
+    },
+    {
+      "id": "errors.modelDownloadFailed.line",
+      "en": "Could not download {model}. Try again when you are connected.",
+      "l10n": {
+        "it": { "text": "Impossibile scaricare {model}. Riprova quando sei connesso." },
+        "fr": { "text": "Impossible de télécharger {model}. Réessayez une fois connecté." },
+        "es": { "text": "No se pudo descargar {model}. Vuelve a intentarlo cuando tengas conexión." },
+        "pt-BR": { "text": "Não foi possível baixar {model}. Tente novamente quando estiver conectado." },
+        "pt-PT": { "text": "Não foi possível transferir {model}. Tente novamente quando estiver ligado." }
+      }
+    },
+    {
       "id": "models.defaultSetup.noAutoRouting",
       "en": "Zirmeto does not switch speech models automatically by language.",
       "l10n": {
