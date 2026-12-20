@@ -644,6 +644,22 @@ def test_open_default_setup_never_caches_unmapped_dialog_without_window():
     pytest.importorskip("gi")
     from zirmeto.main import ZirmetoApplication
 
+    class FakeDialog:
+        closed = False
+
+        def __init__(self):
+            self.refreshed = 0
+            self.presented_on = []
+
+        def refresh(self):
+            self.refreshed += 1
+
+        def get_mapped(self):
+            return False
+
+        def present(self, parent):
+            self.presented_on.append(parent)
+
     class HeadlessApp:
         default_setup_dialog = None
         speech_models = None
@@ -661,3 +677,167 @@ def test_open_default_setup_never_caches_unmapped_dialog_without_window():
     app = HeadlessApp()
     assert app.open_default_setup() is None
     assert app.default_setup_dialog is None
+
+    # An existing unmapped dialog is refreshed and re-presented on the supplied parent.
+    stub = FakeDialog()
+    parent = object()
+    app.default_setup_dialog = stub
+    assert app.open_default_setup(parent=parent) is stub
+    assert stub.refreshed == 1
+    assert stub.presented_on == [parent]
+
+
+def test_dialog_primary_recovers_parakeet_preference_when_weights_on_disk(tmp_path, monkeypatch):
+    import pytest
+
+    pytest.importorskip("gi")
+    from types import SimpleNamespace
+
+    from durable import Finished
+    from test_library import capture
+
+    from zirmeto.default_setup_dialog import DefaultSetupDialog
+    from zirmeto.main import ZirmetoApplication
+    from zirmeto.meeting_store import read_metadata
+    from zirmeto.transcription import TranscriptionQueue
+
+    monkeypatch.delenv("ZIRMETO_COHERE_MODEL", raising=False)
+    store = ModelStore(
+        root=tmp_path / "models",
+        user_agent="CassiniTalk/test (GNOME; Linux; source)",
+    )
+    verified_dir = store._directory(cohere_model.MODEL_ID, cohere_model.REVISION)
+    verified_dir.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(SpeechModels, "_verified_cohere", lambda self, *, cancelled=None: verified_dir)
+
+    class FakeCohereClient:
+        def __init__(self, *_a, **_k):
+            self.transcript_style = "clean"
+
+        def start(self):
+            pass
+
+        def close(self):
+            pass
+
+        def is_alive(self):
+            return True
+
+        def process_tracks(self, tracks, notify):
+            notify(dict(type="planned", etaMinutes=0))
+            notify(
+                dict(
+                    type="progress",
+                    trackId=tracks[0]["id"],
+                    trackOrder=0,
+                    language="en",
+                    etaMinutes=0,
+                    words=[dict(startMs=0, endMs=500, text="recovered")],
+                )
+            )
+            return dict(diagnostics=[])
+
+    prefs = []
+    sm = SpeechModels(
+        parakeet_model.MODEL_ID,
+        lambda _v: None,
+        lambda: None,
+        store=store,
+        parakeet_available=lambda: True,
+        cohere_available=lambda: True,
+        cohere_client_factory=FakeCohereClient,
+        preference=parakeet_model.MODEL_ID,
+        persist_preference=prefs.append,
+    )
+    root = tmp_path / "library"
+    root.mkdir()
+    directory = capture(root).directory
+    finished = Finished()
+    queue = TranscriptionQueue(lambda _: None, finished, root=root, bundle=tmp_path, models=sm)
+
+    class FakeSettings:
+        def __init__(self):
+            self.values = {
+                "speech-model-preference": parakeet_model.MODEL_ID,
+                "voice-setup": "enabled",
+                "remember-voices": True,
+            }
+
+        def get_string(self, key):
+            return self.values[key]
+
+        def get_boolean(self, key):
+            return self.values[key]
+
+        def set_string(self, key, value):
+            self.values[key] = value
+
+        def set_boolean(self, key, value):
+            self.values[key] = value
+
+    settings = FakeSettings()
+
+    class FakeApp:
+        _quitting = False
+        _capture_exiting = False
+        speech_models = sm
+        diarization_models = _FakeModel(_opt_state(dl=True, ready=True))
+        voice_models = _FakeModel(_opt_state(dl=True, ready=True))
+        recording_settings = settings
+        meeting_trash = SimpleNamespace(hides=lambda _d: False)
+        transcriber = queue
+        default_setup = DefaultSetupController()
+        default_setup_dialog = None
+        settings_dialog = None
+        voice_backfill = None
+        voice_setup = SimpleNamespace(advance=lambda *_a: None)
+        _transcription_holds = 0
+        _transcription_stops = set()
+
+        def __init__(self):
+            self._pending_transcribe_after_setup = [directory]
+            self._setup_prompt_dismissed = False
+
+        def hold(self):
+            pass
+
+        def _ensure_transcriber(self):
+            pass
+
+        def close_voice_question(self):
+            pass
+
+        _speech_model_ready = ZirmetoApplication._speech_model_ready
+        default_setup_plan = ZirmetoApplication.default_setup_plan
+        write_down = ZirmetoApplication.write_down
+        start_default_setup = ZirmetoApplication.start_default_setup
+
+    try:
+        sm.wait_inspected()
+        app = FakeApp()
+        plan = app.default_setup_plan()
+        assert plan.needs_setup is False
+        assert plan.all_ready is False
+        assert plan.needs_activation is True
+
+        # Drive the dialog's primary action stub directly (no display required).
+        closed = []
+        refreshed = []
+        dialog_stub = SimpleNamespace(
+            app=app,
+            _plan=app.default_setup_plan,
+            close=lambda: closed.append(True),
+            refresh=lambda: refreshed.append(True),
+        )
+        DefaultSetupDialog._on_primary(dialog_stub)
+        assert not closed
+        assert refreshed == [True]
+        assert prefs[-1] == "auto"
+        assert sm.snapshot()["selected"] == cohere_model.MODEL_ID
+        finished.wait(1, exactly=True)
+        saved = read_metadata(directory)
+        assert saved["transcript"]["status"] == "done"
+        assert saved["transcript"]["model"] == cohere_model.MODEL_TAG
+    finally:
+        queue.close()
+        sm.close()

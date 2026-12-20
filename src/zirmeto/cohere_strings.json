@@ -266,6 +266,28 @@
       }
     },
     {
+      "id": "models.defaultSetup.useCohere",
+      "en": "Use Cohere Transcribe 2 Nano",
+      "l10n": {
+        "it": { "text": "Usa Cohere Transcribe 2 Nano" },
+        "fr": { "text": "Utiliser Cohere Transcribe 2 Nano" },
+        "es": { "text": "Usar Cohere Transcribe 2 Nano" },
+        "pt-BR": { "text": "Usar Cohere Transcribe 2 Nano" },
+        "pt-PT": { "text": "Usar Cohere Transcribe 2 Nano" }
+      }
+    },
+    {
+      "id": "models.defaultSetup.activateSummary",
+      "en": "Already downloaded on this computer. Switch to Cohere Transcribe 2 Nano to transcribe new meetings.",
+      "l10n": {
+        "it": { "text": "Già scaricato su questo computer. Passa a Cohere Transcribe 2 Nano per trascrivere le nuove riunioni." },
+        "fr": { "text": "Déjà téléchargé sur cet ordinateur. Passez à Cohere Transcribe 2 Nano pour transcrire les nouvelles réunions." },
+        "es": { "text": "Ya descargado en este equipo. Cambia a Cohere Transcribe 2 Nano para transcribir reuniones nuevas." },
+        "pt-BR": { "text": "Já baixado neste computador. Troque para o Cohere Transcribe 2 Nano para transcrever novas reuniões." },
+        "pt-PT": { "text": "Já transferido neste computador. Mude para o Cohere Transcribe 2 Nano para transcrever novas reuniões." }
+      }
+    },
+    {
       "id": "models.defaultSetup.noAutoRouting",
       "en": "Zirmeto does not switch speech models automatically by language.",
       "l10n": {

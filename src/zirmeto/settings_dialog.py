@@ -904,7 +904,7 @@ class SettingsDialog(Adw.PreferencesDialog):
             from .default_setup import format_transfer_size
 
             plan = self.app.default_setup_plan()
-            show_setup = plan.needs_setup or plan.downloading or plan.has_error
+            show_setup = (not plan.all_ready) or plan.downloading or plan.has_error
             self.default_setup_row.set_visible(show_setup)
             if show_setup:
                 transfer_text = format_transfer_size(plan.remaining_download_bytes)
@@ -915,6 +915,9 @@ class SettingsDialog(Adw.PreferencesDialog):
                         text("models.defaultSetup.downloading", percent=plan.overall_percent)
                     )
                     self.default_setup_button.set_label(text("models.defaultSetup.details"))
+                elif plan.needs_activation:
+                    self.default_setup_row.set_subtitle(text("models.defaultSetup.activateSummary"))
+                    self.default_setup_button.set_label(text("models.defaultSetup.useCohere"))
                 else:
                     self.default_setup_row.set_subtitle(
                         text("models.defaultSetup.sizes", download=transfer_text, disk=disk_text, free=free_text)

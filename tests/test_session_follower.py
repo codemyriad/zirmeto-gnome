@@ -2638,6 +2638,12 @@ def test_observe_library_saving_to_saved_enqueues_before_empty_sync_recordings(t
             metadata_editable=True,
         )
         previous = {"m-key": ("saving", "completed", False)}
+        auto_write_flags = []
+
+        def record_write_down(meeting, resume=False, user_initiated=True):
+            auto_write_flags.append(user_initiated)
+            return queue.enqueue(meeting.directory)
+
         app = SimpleNamespace(
             transcription_enabled=True,
             transcription_mode="transcribeWhileRecording",
@@ -2652,12 +2658,13 @@ def test_observe_library_saving_to_saved_enqueues_before_empty_sync_recordings(t
             get_windows=lambda: [],
             live_recording_directories=lambda: [],
             _ensure_transcriber=lambda: queue,
-            write_down=lambda meeting, resume=False: queue.enqueue(meeting.directory),
+            write_down=record_write_down,
         )
         app._effective_transcription_mode = lambda: ZirmetoApplication._effective_transcription_mode(app)
         app._sync_live_follower = lambda **kw: ZirmetoApplication._sync_live_follower(app, **kw)
 
         ZirmetoApplication.observe_library(app, SimpleNamespace(meetings=[saved_meeting], unavailable=False), previous)
+        assert auto_write_flags == [False]
         finished.wait(1, bound=30)
 
         assert len(tracker["pids"]) == 1, "observe_library must enqueue before empty sync_recordings cleanup"
@@ -3915,7 +3922,9 @@ def test_idle_browser_poll_during_recovery_saving_preserves_warm_worker_handoff(
         recording_active=lambda: False,
         discard_test_recording=lambda: None,
         _ensure_transcriber=lambda: queue,
-        write_down=lambda meeting, resume=False: queue.enqueue(getattr(meeting, "directory", meeting), resume=resume),
+        write_down=lambda meeting, resume=False, user_initiated=True: queue.enqueue(
+            getattr(meeting, "directory", meeting), resume=resume
+        ),
     )
     app.follower_capture_directories = lambda: ZirmetoApplication.follower_capture_directories(app)
     app._effective_transcription_mode = lambda: ZirmetoApplication._effective_transcription_mode(app)
@@ -4061,7 +4070,9 @@ def test_windowless_recovery_completion_handles_warm_handoff_and_failure(tmp_pat
         discard_test_recording=lambda: None,
         _ensure_transcriber=lambda: queue,
         _transcription_changed=lambda: transcription_changed_calls.append(True) or False,
-        write_down=lambda meeting, resume=False: queue.enqueue(getattr(meeting, "directory", meeting), resume=resume),
+        write_down=lambda meeting, resume=False, user_initiated=True: queue.enqueue(
+            getattr(meeting, "directory", meeting), resume=resume
+        ),
     )
     app.follower_capture_directories = lambda: ZirmetoApplication.follower_capture_directories(app)
     app._effective_transcription_mode = lambda: ZirmetoApplication._effective_transcription_mode(app)

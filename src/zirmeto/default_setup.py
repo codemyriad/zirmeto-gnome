@@ -112,6 +112,11 @@ class DefaultSetupPlan:
         return bool(self.missing_components)
 
     @property
+    def needs_activation(self) -> bool:
+        """All default weights are on disk, but no recognizer is active (e.g. missing explicit Parakeet)."""
+        return not self.needs_setup and not self.has_error and not self.speech_selected
+
+    @property
     def downloading(self) -> bool:
         return any(c.downloading for c in self.components if c.included_in_default)
 

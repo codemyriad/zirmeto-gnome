@@ -265,7 +265,7 @@ class ZirmetoApplication(Adw.Application):
             from .embedding_models import EmbeddingModels
 
             self.embedding_models = EmbeddingModels(lambda: GLib.idle_add(self._embedding_changed), store=store)
-        if self.writing_available and (has_parakeet or has_cohere):
+        if self.writing_unavailable is None and (has_parakeet or has_cohere):
             from .speech_models import SpeechModels
 
             # Remember upgrade eligibility before automatic model selection changes any keys.
@@ -1411,7 +1411,7 @@ class ZirmetoApplication(Adw.Application):
     @property
     def writing_available(self):
         """Whether to offer "Write it down" and "Try again" at all."""
-        return self.writing_unavailable is None
+        return self.writing_unavailable is None and self.speech_models is not None
 
     def _effective_transcription_mode(self):
         from .transcription import resolve_transcription_mode
@@ -1757,7 +1757,7 @@ class ZirmetoApplication(Adw.Application):
             if hasattr(self, "transcription_stopping")
             else ZirmetoApplication.transcription_stopping(self, directory)
         )
-        if self.meeting_trash.hides(directory) or stopping:
+        if self.meeting_trash.hides(directory) or stopping or self.speech_models is None:
             return
         if not self._speech_model_ready():
             if not resume and user_initiated:

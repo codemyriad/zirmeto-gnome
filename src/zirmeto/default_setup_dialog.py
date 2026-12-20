@@ -145,7 +145,7 @@ class DefaultSetupDialog(Adw.Dialog):
             self.status_label.set_visible(False)
             self.not_now.set_label(text("common.cancel"))
             self.primary.set_visible(False)
-        elif not plan.needs_setup and not plan.has_error:
+        elif plan.all_ready:
             self.summary_label.set_label(text("models.defaultSetup.ready"))
             self.progress.set_visible(False)
             self.status_label.set_visible(False)
@@ -153,6 +153,15 @@ class DefaultSetupDialog(Adw.Dialog):
             self.primary.set_visible(True)
             self.primary.set_label(text("common.done"))
             self.primary.set_sensitive(True)
+        elif plan.needs_activation:
+            self.summary_label.set_label(text("models.defaultSetup.activateSummary"))
+            self.progress.set_visible(False)
+            self.status_label.set_visible(False)
+            self.not_now.set_visible(True)
+            self.not_now.set_label(text("common.notNow"))
+            self.primary.set_visible(True)
+            self.primary.set_label(text("models.defaultSetup.useCohere"))
+            self.primary.set_sensitive(not plan.busy)
         else:
             self.summary_label.set_label(
                 text("models.defaultSetup.sizes", download=transfer_text, disk=disk_text, free=free_text)
@@ -178,7 +187,7 @@ class DefaultSetupDialog(Adw.Dialog):
 
     def _on_primary(self, *_):
         plan = self._plan()
-        if not plan.needs_setup and not plan.has_error:
+        if plan.all_ready:
             self.close()
             return
         self.app.start_default_setup()
