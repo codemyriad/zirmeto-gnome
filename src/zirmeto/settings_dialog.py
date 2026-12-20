@@ -319,7 +319,7 @@ class SettingsDialog(Adw.PreferencesDialog):
                 visible=False,
             )
             self.default_setup_button = Gtk.Button(css_classes=["suggested-action"], valign=Gtk.Align.CENTER)
-            self.default_setup_button.connect("clicked", lambda *_: self.app.open_default_setup(self))
+            self.default_setup_button.connect("clicked", self._default_setup_action)
             self.default_setup_row.add_suffix(self.default_setup_button)
             speech.add(self.default_setup_row)
 
@@ -851,6 +851,13 @@ class SettingsDialog(Adw.PreferencesDialog):
             text("errors.modelDownloadFailed.line", model=text("models.nemotron.name")) if state["error"] else ""
         )
 
+    def _default_setup_action(self, *_):
+        if hasattr(self.app, "default_setup_plan") and self.app.default_setup_plan().needs_activation:
+            self.app.start_default_setup()
+            self.render_models()
+            return
+        self.app.open_default_setup(self)
+
     def _speech_selected(self, radio, model):
         if radio.get_active() and not self._updating and self.app.speech_models:
             self.app.speech_models.select(model)
@@ -904,7 +911,7 @@ class SettingsDialog(Adw.PreferencesDialog):
             from .default_setup import format_transfer_size
 
             plan = self.app.default_setup_plan()
-            show_setup = (not plan.all_ready) or plan.downloading or plan.has_error
+            show_setup = plan.needs_setup or plan.needs_activation or plan.downloading or plan.has_error
             self.default_setup_row.set_visible(show_setup)
             if show_setup:
                 transfer_text = format_transfer_size(plan.remaining_download_bytes)

@@ -113,8 +113,16 @@ class DefaultSetupPlan:
 
     @property
     def needs_activation(self) -> bool:
-        """All default weights are on disk, but no recognizer is active (e.g. missing explicit Parakeet)."""
-        return not self.needs_setup and not self.has_error and not self.speech_selected
+        """Cohere is verified on disk with no missing default weights, but no recognizer is active."""
+        cohere = next((c for c in self.components if c.id == "cohere"), None)
+        return (
+            not self.needs_setup
+            and not self.has_error
+            and not self.speech_selected
+            and cohere is not None
+            and cohere.available
+            and cohere.downloaded
+        )
 
     @property
     def downloading(self) -> bool:
@@ -429,12 +437,21 @@ class DefaultSetupController:
         ):
             self._started_ids.add("voices-retry")
 
-        # End active tracking once all requested items are done or settled (error/cancel).
+        # Re-read live snapshots AFTER starting downloads/retries so `active`
+        # stays True while any requested download is in flight.
+        after = build_default_setup_plan(
+            speech_models,
+            diarization_models,
+            voice_models,
+            speech_preference=self._speech_preference,
+            voice_opted_out=self._voice_opted_out,
+            space=self.cached_space(),
+        )
         remaining_in_flight = any(
             c.included_in_default and c.available and not c.opted_out and (c.downloading or c.busy)
-            for c in plan.components
+            for c in after.components
         )
         if not remaining_in_flight and all(
-            (not c.needs_download) or (c.id in self._started_ids) for c in plan.components
+            (not c.needs_download) or (c.id in self._started_ids) for c in after.components
         ):
             self.active = False

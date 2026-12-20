@@ -623,6 +623,8 @@ def test_fresh_install_record_setup_then_transcribe_without_settings_visit(tmp_p
         #    Transcribe offers the 28 MB setup; Not now immediately proceeds to transcribe with Cohere.
         diar._state.update(downloaded=True, ready=True, busy=False, downloading=False)
         voices._state.update(downloaded=False, ready=False, busy=False, downloading=False)
+        app._models_changed()
+        assert app.default_setup.active is False
         app._setup_prompt_dismissed = False
         plan = app.default_setup_plan()
         assert plan.needs_setup is True
@@ -841,3 +843,171 @@ def test_dialog_primary_recovers_parakeet_preference_when_weights_on_disk(tmp_pa
     finally:
         queue.close()
         sm.close()
+
+
+def test_closing_dialog_during_active_download_preserves_pending_transcription(tmp_path):
+    import pytest
+
+    pytest.importorskip("gi")
+    from types import SimpleNamespace
+
+    from durable import Finished
+    from test_library import capture
+
+    from zirmeto.main import ZirmetoApplication
+    from zirmeto.meeting_store import read_metadata
+    from zirmeto.transcription import TranscriptionQueue
+
+    root = tmp_path / "library"
+    root.mkdir()
+    directory = capture(root).directory
+
+    class FakeCohereClient:
+        def __init__(self):
+            self.transcript_style = "clean"
+
+        def start(self):
+            pass
+
+        def close(self):
+            pass
+
+        def is_alive(self):
+            return True
+
+        def process_tracks(self, tracks, notify):
+            notify(dict(type="planned", etaMinutes=0))
+            notify(
+                dict(
+                    type="progress",
+                    trackId=tracks[0]["id"],
+                    trackOrder=0,
+                    language="en",
+                    etaMinutes=0,
+                    words=[dict(startMs=0, endMs=500, text="after-close")],
+                )
+            )
+            return dict(diagnostics=[])
+
+    class FakeSpeech(_FakeModel):
+        def ready(self):
+            return bool(self._state["selected"])
+
+        def choice_for_job(self, **_kwargs):
+            return self._state["selected"]
+
+        def start_cohere(self, _bundle, *, register, **_kwargs):
+            client = FakeCohereClient()
+            register(client)
+            client.start()
+            return client
+
+    speech = FakeSpeech(_speech_state(cohere_dl=False))
+    diar = _FakeModel(_opt_state(dl=False, ready=False))
+    voices = _FakeModel(_opt_state(dl=False, ready=False))
+    finished = Finished()
+    queue = TranscriptionQueue(lambda _: None, finished, root=root, bundle=tmp_path, models=speech)
+
+    class FakeApp:
+        _quitting = False
+        _capture_exiting = False
+        speech_models = speech
+        diarization_models = diar
+        voice_models = voices
+        recording_settings = None
+        meeting_trash = SimpleNamespace(hides=lambda _d: False)
+        transcriber = queue
+        default_setup = DefaultSetupController()
+        default_setup_dialog = None
+        settings_dialog = None
+        voice_backfill = None
+        voice_setup = SimpleNamespace(advance=lambda *_a: None)
+        _transcription_holds = 0
+        _transcription_stops = set()
+
+        def __init__(self):
+            self._pending_transcribe_after_setup = [directory]
+            self._setup_prompt_dismissed = False
+
+        def hold(self):
+            pass
+
+        def _ensure_transcriber(self):
+            pass
+
+        def _model_notices(self):
+            pass
+
+        def _refresh_speaker_dialogs(self):
+            pass
+
+        def close_voice_question(self):
+            pass
+
+        _speech_model_ready = ZirmetoApplication._speech_model_ready
+        default_setup_plan = ZirmetoApplication.default_setup_plan
+        write_down = ZirmetoApplication.write_down
+        start_default_setup = ZirmetoApplication.start_default_setup
+        dismiss_default_setup = ZirmetoApplication.dismiss_default_setup
+        _advance_voice_setup = ZirmetoApplication._advance_voice_setup
+        _models_changed = ZirmetoApplication._models_changed
+
+    app = FakeApp()
+    try:
+        assert app.start_default_setup() is True
+        # Controller must remain active while downloads are in flight!
+        assert app.default_setup.active is True
+        # Closing the dialog while downloads run must NOT drop pending transcription.
+        app.dismiss_default_setup()
+        assert app._pending_transcribe_after_setup == [directory]
+
+        # Download finishes -> _models_changed() transcribes the pending recording.
+        speech._state["cohere"].update(downloaded=True, busy=False, downloading=False)
+        speech._state["selected"] = cohere_model.MODEL_ID
+        diar._state.update(downloaded=True, ready=True, busy=False, downloading=False)
+        voices._state.update(downloaded=True, ready=True, busy=False, downloading=False)
+        app._models_changed()
+        assert app.default_setup.active is False
+        finished.wait(1, exactly=True)
+        saved = read_metadata(directory)
+        assert saved["transcript"]["status"] == "done"
+        assert saved["transcript"]["model"] == cohere_model.MODEL_TAG
+    finally:
+        queue.close()
+
+
+def test_needs_activation_requires_available_downloaded_cohere():
+    # Sherpa-only build (Cohere unavailable), Nemotron + CAM++ ready, Parakeet not downloaded.
+    speech = _FakeModel(_speech_state(cohere_avail=False, cohere_dl=False, pk_avail=True, pk_dl=False))
+    diar = _FakeModel(_opt_state(dl=True, ready=True))
+    voices = _FakeModel(_opt_state(dl=True, ready=True))
+    plan = build_default_setup_plan(speech, diar, voices)
+    assert plan.needs_setup is False
+    assert plan.needs_activation is False
+    assert DefaultSetupController().begin(speech, diar, voices) is False
+
+
+def test_settings_default_setup_action_activates_directly_without_dialog():
+    import pytest
+
+    pytest.importorskip("gi")
+    from types import SimpleNamespace
+
+    from zirmeto.settings_dialog import SettingsDialog
+
+    started = []
+    opened = []
+    rendered = []
+    plan = SimpleNamespace(needs_activation=True)
+    stub = SimpleNamespace(
+        app=SimpleNamespace(
+            default_setup_plan=lambda: plan,
+            start_default_setup=lambda: started.append(True),
+            open_default_setup=lambda parent: opened.append(parent),
+        ),
+        render_models=lambda: rendered.append(True),
+    )
+    SettingsDialog._default_setup_action(stub)
+    assert started == [True]
+    assert rendered == [True]
+    assert not opened
