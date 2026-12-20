@@ -245,7 +245,7 @@ if args.whistle or args.engines:
     if interfaces != {"lo"}:
         sys.exit(f"writing-down smoke test must run without a network, but this has {sorted(interfaces)}")
     verify_cohere(args.datadir, identity)
-    if args.whistle:
+    if args.whistle and (bundle / "whistle.cact").is_file():
         env = dict(os.environ, ZIRMETO_WHISTLE_NETWORK_NONE="1", PYTHONDONTWRITEBYTECODE="1")
         with tempfile.TemporaryDirectory() as temporary:
             report = Path(temporary) / "golden.json"
@@ -274,6 +274,12 @@ if args.whistle or args.engines:
                 f"runner variant {case['runnerVariant']}"
             )
         print("writing-down smoke test passed offline (D11.3)")
+    elif args.whistle:
+        # D-1662 / D-1667: Whistle weights are retired and Cohere weights are never bundled.
+        bundled_weights = list(args.datadir.rglob("*.gguf")) + list(args.datadir.rglob("whistle.cact"))
+        if bundled_weights:
+            sys.exit(f"package must not bundle speech weights: {bundled_weights}")
+        print("verified no bundled speech weights (Whistle retired, Silero VAD + private ORT + Cohere ABI verified)")
 
 if args.parakeet or args.engines:
     from zirmeto.sherpa_runtime import runtime_path, verify_runtime

@@ -353,7 +353,7 @@ extension_inputs = run_command(py, identity_script,
   '--list-extension', meson.project_source_root() / 'browser-extension', check: true).stdout().strip().split('\n')
 identity_inputs = talk_sources + [launcher, runtime_paths, talk_resources, spectro_helper] + files(extension_inputs)
 if get_option('whistle').enabled()
-  identity_inputs += files('../whistle/pins.json', '../whistle/cpu_limit.c')
+  identity_inputs += files('../whistle/pins.json')
 endif
 if get_option('transcribe').enabled()
   identity_inputs += [transcribe_bundle]
