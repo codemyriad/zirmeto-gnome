@@ -83,11 +83,11 @@ class SpeechModels:
         parakeet_ready = bool(self.parakeet_available())
         cohere_ready = bool(self.cohere_available())
         valid_ids = (
-            ("whistle",)
+            ("",)
             + ((self.pin.MODEL_ID,) if parakeet_ready else ())
             + ((cohere_model.MODEL_ID,) if cohere_ready else ())
         )
-        self._selected = selected if selected in valid_ids else "whistle"
+        self._selected = selected if selected in valid_ids else ""
         self._state = dict(
             available=parakeet_ready,
             downloaded=False,
@@ -161,11 +161,28 @@ class SpeechModels:
             self._selected = value
             self.persist(value)
 
+    def ready(self):
+        """True when a verified speech model (Cohere or Parakeet) is selected."""
+        with self.lock:
+            return bool(self._selected)
+
+    def reset_preference_to_auto(self):
+        """Clear a deadlocked missing-recognizer preference so verified Cohere/Parakeet can activate."""
+        changed = False
+        with self.lock:
+            if self.preference != "auto":
+                self.preference = "auto"
+                self.persist_preference("auto")
+                changed = True
+            if self._resolve_choice_locked():
+                changed = True
+        if changed and not self.cancelled.is_set():
+            self.changed()
+        return changed
+
     def select(self, value):
         with self.lock:
-            if value == "whistle":
-                allowed = True
-            elif value == self.pin.MODEL_ID:
+            if value == self.pin.MODEL_ID:
                 allowed = bool(self._state["available"] and self._state["downloaded"])
             elif value == cohere_model.MODEL_ID:
                 allowed = bool(self._cohere["available"] and self._cohere["downloaded"])
@@ -370,14 +387,6 @@ class SpeechModels:
         with self.store._lock(self.pin.MODEL_ID, self.pin.REVISION, self.cancelled):
             directory = self._verified_locked(self.pin)
             if directory is not None:
-                # Earlier versions persisted only the resolved choice. A saved
-                # Whistle choice alongside valid Parakeet weights was explicit;
-                # retain it. An absent/damaged revision was a fallback instead.
-                if self.pin is parakeet_model and self.legacy_whistle:
-                    with self.lock:
-                        if self.preference == "auto":
-                            self.preference = "whistle"
-                            self.persist_preference("whistle")
                 self._change(downloaded=True)
         if directory is None:
             self._unavailable(self.pin.MODEL_ID)
@@ -470,6 +479,10 @@ class SpeechModels:
     def _resolve_choice_locked(self, *, removed=False):
         if self.pin is not parakeet_model or self.cancelled.is_set():
             return False
+        # Whistle is retired (D-1662 / D-1667): migrate any legacy whistle preference to auto.
+        if self.preference == "whistle":
+            self.preference = "auto"
+            self.persist_preference("auto")
         # Only automatic selection can move between optional recognizers.
         # Keep an explicit preference for a later verified re-download.
         if (
@@ -485,7 +498,7 @@ class SpeechModels:
         ):
             choice = self.pin.MODEL_ID
         else:
-            choice = "whistle"
+            choice = ""
         if self._selected == choice:
             return False
         self._state["notice"] = self._cohere["notice"] = None
@@ -493,13 +506,13 @@ class SpeechModels:
             self._cohere["notice"] = "models.cohereNano.nowDefault"
         elif choice == self.pin.MODEL_ID:
             self._state["notice"] = "models.parakeetUltra.nowDefault"
-        elif self.preference != "whistle":
+        elif self._selected or self.preference != "auto":
             missing = self._selected if self.preference == "auto" else self.preference
             if missing == cohere_model.MODEL_ID:
                 self._cohere["notice"] = (
                     "models.cohereNano.removedFallback" if removed else "models.cohereNano.invalidFallback"
                 )
-            else:
+            elif missing in (self.pin.MODEL_ID, self.pin.LEGACY_MODEL_ID):
                 self._state["notice"] = self.removed_notice if removed else self.invalid_notice
         self._choice(choice)
         return True

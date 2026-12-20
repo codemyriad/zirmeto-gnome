@@ -2,12 +2,6 @@
 # stdin/stdout, so there is nothing for a user to read in a manual page.
 no-manual-page [usr/bin/zirmeto-browser-host]
 no-manual-page [usr/bin/zirmeto-browser-control-host]
-# The offline writing-down bundle: the app loads these two libraries only in
-# its recognition child, from this directory, after checking every file
-# against the sha256 in manifest.json. They cannot move to a library
-# directory or be stripped; the engine is the pinned upstream binary.
-arch-dependent-file-in-usr-share [usr/share/zirmeto/whistle/libzirmeto_whistle_cpu.so]
-arch-dependent-file-in-usr-share [usr/share/zirmeto/whistle/libneedle3.so]
 # The private ONNX Runtime (/usr/lib/<multiarch>/zirmeto/python) is
 # the pinned upstream PyPI wheel, installed unmodified and checked against its
 # RECORD before the recognition child loads it. Its extension module links

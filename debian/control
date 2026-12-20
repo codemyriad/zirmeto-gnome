@@ -68,8 +68,9 @@ Description: play and record meetings, and read along with their transcripts
  this package includes together with the extension's native messaging
  hosts, it records each audio source of a WebRTC meeting on its own track.
  .
- It writes recorded meetings down on this computer, without a network
- connection: the package includes the Whistle speech recognition weights and
- Needle engine (Apache-2.0), the Silero voice activity detector (MIT) and,
- for the recognition process only, ONNX Runtime (MIT), and runs them with
- NumPy on the CPU. Nothing is downloaded and no telemetry is sent.
+ It writes recorded meetings down on this computer after a one-time, consented
+ model download stored in your user data directory and reused across package
+ updates: no speech model weights are bundled in this package. The package
+ includes the Silero voice activity detector (MIT) and private local inference
+ runtimes (Apache-2.0 / MIT). Nothing is downloaded without your consent and no
+ telemetry is sent.

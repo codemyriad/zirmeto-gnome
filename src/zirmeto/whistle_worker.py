@@ -39,7 +39,7 @@ def _verify_bundle_files(bundle, *, detector_only=False):
     for name, expected in pins["installed"].items():
         if manifest.get(name) != expected:
             raise ValueError("Whistle manifest differs from pins")
-    if set(manifest) != {*pins["installed"], "libzirmeto_whistle_cpu.so"}:
+    if set(manifest) != set(pins["installed"]) and set(manifest) != {*pins["installed"], "libzirmeto_whistle_cpu.so"}:
         raise ValueError("Unexpected Whistle bundle manifest")
     if detector_only:
         # The two optional recognizers only open the VAD from this bundle.

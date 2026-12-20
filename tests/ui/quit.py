@@ -268,6 +268,25 @@ with tempfile.TemporaryDirectory() as tmp:
             client_factory=BusyClient,
         )
 
+    if app.transcription_enabled:
+        from types import SimpleNamespace
+
+        ready_models = SimpleNamespace(
+            ready=lambda: True,
+            snapshot=lambda: {
+                "selected": "parakeet-ultra-0.6b-int8-v2",
+                "active": "parakeet-ultra-0.6b-int8-v2",
+                "models": (),
+                "downloaded": False,
+                "capable": False,
+            },
+            wait_inspected=lambda: None,
+            refresh_suggestion=lambda: None,
+            close=lambda: None,
+        )
+        app.connect("startup", lambda *_: setattr(app, "speech_models", ready_models))
+        app._setup_prompt_dismissed = True
+
     finish_gate = None
     if mode == "stop-finishing":
         finish_gate = threading.Event()

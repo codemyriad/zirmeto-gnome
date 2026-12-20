@@ -20,14 +20,14 @@ def test_offline_build_names_the_missing_artifact_url_and_sha256_and_never_downl
     monkeypatch.setattr(fetch.urllib.request, "urlopen", lambda *a, **k: pytest.fail("offline build downloaded"))
     with pytest.raises(FileNotFoundError) as error:
         fetch.fetch(tmp_path / "bundle", tmp_path / "cache", offline=True)
-    info = PINS["artifacts"]["whistle.cact"]
+    info = PINS["artifacts"]["silero_vad.onnx"]
     assert info["url"] in str(error.value) and info["sha256"] in str(error.value)
     assert not (tmp_path / "cache").exists() and not (tmp_path / "bundle").exists()
 
 
 def test_offline_build_rejects_a_corrupt_cached_artifact(tmp_path):
-    (tmp_path / "whistle.cact").write_bytes(b"not the pinned weights")
-    with pytest.raises(ValueError, match="SHA256 mismatch: whistle.cact"):
+    (tmp_path / "silero_vad.onnx").write_bytes(b"not the pinned vad")
+    with pytest.raises(ValueError, match="SHA256 mismatch: silero_vad.onnx"):
         fetch.fill_cache(tmp_path, offline=True)
 
 

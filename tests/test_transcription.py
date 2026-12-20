@@ -1254,10 +1254,10 @@ def test_whistle_fallback_drops_cohere_job_style(tmp_path):
     try:
         assert queue.enqueue(directory)
         finished.wait(1)
-        assert running[0]["model"] == "whistle"
-        assert "jobStyle" not in running[0]
+        assert not running  # Whistle is retired; never silently falls back to Whistle.
         saved = read_metadata(directory)
-        assert saved["transcript"]["status"] == "done"
-        assert "transcriptStyle" not in saved["recordingDetails"]["writingDown"]
+        assert saved["transcript"]["status"] == "none"
+        assert saved["transcript"]["model"] is None
+        assert "jobStyle" not in saved["transcript"]
     finally:
         queue.close()

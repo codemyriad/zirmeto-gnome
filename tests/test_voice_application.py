@@ -488,7 +488,9 @@ def test_record_only_keeps_every_capture_stop_path_audio_only(application_class,
 
     # 4. The last hidden window retiring after capture saved: no queued intent is persisted.
     persisted = []
-    monkeypatch.setattr(capture_guard, "queue_saved_for_later", lambda target: persisted.append(str(target)) or True)
+    monkeypatch.setattr(
+        capture_guard, "queue_saved_for_later", lambda target, **_kw: persisted.append(str(target)) or True
+    )
     monkeypatch.setattr(capture_guard, "capture_targets", lambda _app: ([], False))
     monkeypatch.setattr(capture_guard, "remember_capture_paths", lambda _app: None)
     monkeypatch.setattr(capture_guard, "finish_close", lambda *_a, **_kw: None)
@@ -504,6 +506,7 @@ def test_record_only_keeps_every_capture_stop_path_audio_only(application_class,
         build_refresh=None,
         get_windows=lambda: [],
         release=loop.quit,
+        speech_models=SimpleNamespace(snapshot=lambda: {"selected": "parakeet-ultra-0.6b-int8-v2"}),
         transcription_enabled=True,
         transcription_mode=mode,
         write_down=write_down,

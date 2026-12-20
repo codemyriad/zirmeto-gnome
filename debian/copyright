@@ -42,21 +42,6 @@ Files: data/io.codemyriad.Zirmeto.metainfo.xml.in
 Copyright: 2026 Codemyriad OÜ
 License: CC0-1.0
 
-Files: whistle/whistle.cact
-       whistle/libneedle3.so
-       whistle/wrapper.whl
-Copyright: Cactus Compute
-License: Apache-2.0
-Comment: Not in the source tree: the offline writing-down artifacts are
- fetched at build time from the URLs pinned, with their sha256, in
- whistle/pins.json, checked, and installed unmodified (never stripped) in
- /usr/share/zirmeto/whistle. whistle.cact holds the Whistle speech
- recognition weights; libneedle3.so is the Needle 3.3.0 engine, taken from
- its pinned wheel; wrapper.whl is the cactus-needle 3.2.0 Python wrapper.
- Sources: https://huggingface.co/Cactus-Compute/whistle,
- https://huggingface.co/Cactus-Compute/needle3 and
- https://github.com/cactus-compute/needle. See whistle/NOTICE.md.
-
 Files: whistle/silero_vad.onnx
 Copyright: 2020-present Silero Team
 License: MIT

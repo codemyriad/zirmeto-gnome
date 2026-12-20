@@ -16,13 +16,8 @@ Source0:        %{name}-%{version}.tar.xz
 # (keep these URLs equal to it; tests/test_packaging_pins.py checks). The
 # build never downloads: meson runs whistle/fetch.py --offline, which checks
 # every sha256 and stops on a mismatch.
-# Whistle weights (Apache-2.0)
-Source1:        https://huggingface.co/Cactus-Compute/whistle/resolve/ca5287601bef25af26dcf2e1b2bdc0843a7c19e5/whistle.cact
-# Needle 3.3.0 engine wheel, for libneedle3.so (Apache-2.0)
-Source2:        https://huggingface.co/Cactus-Compute/needle3/resolve/93e88ede867e4311c39151285e74df513e4b835b/python/cactus_needle-3.3.0-py3-none-manylinux2014_x86_64.whl
-# cactus-needle 3.2.0 Python wrapper (Apache-2.0)
-Source3:        https://files.pythonhosted.org/packages/e7/13/5f3a1c20b6643e83cd3f55c866217a0d539c343aaaf7de5253ce08ac16bf/cactus_needle-3.2.0-py3-none-any.whl
-# Silero VAD (MIT)
+# Shared voice activity detector (Silero VAD, MIT); no speech model weights
+# are bundled in the package (D-1662 / D-1667).
 Source4:        https://raw.githubusercontent.com/snakers4/silero-vad/63d4a2a7bfce8cd9bb39ed8fa0afcb5236d73e01/src/silero_vad/data/silero_vad.onnx
 # ONNX Runtime 1.31.0 (MIT), the PyPI wheel for this distribution's Python,
 # installed unpacked in %%{_libdir}/%%{name}/python instead of depending on
@@ -166,18 +161,16 @@ word to play from there, see participants, search the transcript, read the
 summary, verify that the audio matches its transcript, and export the
 transcript as text or WebVTT subtitles.
 
-It writes recorded meetings down on this computer, without a network
-connection: the package includes the Whistle speech recognition weights and
-Needle engine (Apache-2.0), the Silero voice activity detector (MIT) and,
-for the recognition process only, ONNX Runtime (MIT), and runs them with
-NumPy on the CPU. Nothing is downloaded and no telemetry is sent.
+It writes recorded meetings down on this computer after a one-time, consented
+model download stored in your user data directory and reused across package
+updates: no speech model weights are bundled in this package. The package
+includes the Silero voice activity detector (MIT) and private local inference
+runtimes (Apache-2.0 / MIT). Nothing is downloaded without your consent and no
+telemetry is sent.
 
 %prep
 %autosetup -p1
 mkdir -p .whistle-cache
-cp -p %{SOURCE1} .whistle-cache/whistle.cact
-cp -p %{SOURCE2} .whistle-cache/engine.whl
-cp -p %{SOURCE3} .whistle-cache/wrapper.whl
 cp -p %{SOURCE4} .whistle-cache/silero_vad.onnx
 %{!?SOURCE5:echo "No pinned ONNX Runtime wheel for Python %{python3_version}; see whistle/pins.json" >&2; exit 1}
 cp -p %{SOURCE5} .whistle-cache/

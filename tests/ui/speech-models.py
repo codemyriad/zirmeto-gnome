@@ -120,19 +120,10 @@ try:
             dialog = app.settings_dialog = SettingsDialog(app)
             dialog.present(window)
             dialog.set_visible_page_name("transcription")
-            assert not dialog.parakeet_radio.get_sensitive() and dialog.whistle_radio.get_active()
+            assert not dialog.parakeet_radio.get_sensitive() and not dialog.whistle.get_visible()
             assert dialog.parakeet_status.get_label() == "444 MB download"
             assert dialog.parakeet_action.get_label() == "Download" and not server.requests
-            until(lambda: dialog.parakeet_suggestion.get_visible())
-            app.speech_models.capable = lambda: False
-            app.speech_models.refresh_suggestion()
-            until(
-                lambda: not dialog.parakeet_suggestion.get_visible(),
-                "Settings did not remove the ineligible Parakeet suggestion",
-            )
-            app.speech_models.capable = lambda: True
-            app.speech_models.refresh_suggestion()
-            until(lambda: dialog.parakeet_suggestion.get_visible())
+            assert not dialog.parakeet_suggestion.get_visible()
             capture(window, "-suggestion")
             assert not window.parakeet_suggestion.get_visible()
             assert not app.recording_settings.get_boolean("whistle-transcribed")
@@ -183,37 +174,19 @@ try:
             try:
                 assert queue.enqueue(session.directory)
                 finished.wait(1, exactly=True)
-                until(lambda: window.parakeet_suggestion.get_visible())
-                assert app.recording_settings.get_boolean("whistle-transcribed")
-                assert app.recording_settings.get_boolean("parakeet-suggestion-shown")
-                # D-1060: a styled card inside the Library sidebar, below its header
-                # bar, never a top bar that pushes the window's header bars down.
-                suggestion = window.parakeet_suggestion
-                assert suggestion.has_css_class("suggestion-card")
-                assert suggestion.get_ancestor(Adw.NavigationSplitView) is window.split
-                assert suggestion.download is not None and suggestion.download.get_visible()
-                # In Settings the Parakeet Ultra row keeps the only Download button.
-                assert dialog.parakeet_suggestion.has_css_class("suggestion-card")
-                assert dialog.parakeet_suggestion.download is None
+                until(lambda: app.recording_settings.get_boolean("whistle-transcribed"))
+                assert not window.parakeet_suggestion.get_visible()
+                assert not dialog.parakeet_suggestion.get_visible()
                 window.monitor.refresh()
                 until(lambda: window.root_box.get_visible_child_name() == "library" and window.snapshot.meetings)
                 window.open_meeting(window.snapshot.meetings[0])
                 dialog.force_close()
-                until(lambda: dialog.closed and suggestion.get_mapped() and suggestion.get_height() > 0)
-                shell = window.get_content()
-                ok, header = window.sidebar_header.compute_bounds(shell)
-                assert ok and header.get_y() < 1, header.get_y()
-                ok, card = suggestion.compute_bounds(shell)
-                assert ok and card.get_y() >= header.get_y() + header.get_height(), (card.get_y(), header.get_height())
+                until(lambda: dialog.closed)
                 capture(window, "-library-suggestion")
                 dialog = app.settings_dialog = SettingsDialog(app)
                 dialog.present(window)
                 dialog.set_visible_page_name("transcription")
-                assert dialog.parakeet_suggestion.get_visible()
-                window.parakeet_suggestion.dismiss.emit("clicked")
-                until(lambda: not dialog.parakeet_suggestion.get_visible())
-                assert not window.parakeet_suggestion.get_visible()
-                assert app.recording_settings.get_boolean("parakeet-suggestion-dismissed")
+                assert not dialog.parakeet_suggestion.get_visible()
             finally:
                 queue.close()
             capture(window, "-available")
@@ -239,12 +212,9 @@ try:
             assert notices.count("New meetings now use Parakeet Ultra.") == 1
             app._models_changed()
             assert notices.count("New meetings now use Parakeet Ultra.") == 1
-            dialog.whistle_radio.set_active(True)
-            assert app.recording_settings.get_string("speech-model-preference") == "whistle"
-            dialog.parakeet_radio.set_active(True)
             assert app.recording_settings.get_string("speech-model") == MODEL_ID
             assert dialog.parakeet_status.get_label() == "In use for new meetings"
-            assert not dialog.whistle_status.get_visible()
+            assert not dialog.whistle.get_visible()
             capture(window, "-selected")
             # D117: Remove… is low-prominence and two steps; Cancel and Esc keep the files.
             files = tmp / "models" / MODEL_ID / REVISION
@@ -259,7 +229,7 @@ try:
             until(lambda: dialog.removal is not None and dialog.removal.get_mapped())
             capture(window, "-confirm-remove")
             answer(dialog, until, files, "Parakeet Ultra", cancel_with="Remove")
-            assert app.recording_settings.get_string("speech-model") == "whistle"
+            assert app.recording_settings.get_string("speech-model") == ""
             until(
                 lambda: (
                     not app.speech_models.snapshot()["busy"]
@@ -267,8 +237,11 @@ try:
                     and dialog.parakeet_action.get_label() == "Download"
                 )
             )
-            assert dialog.whistle_radio.get_active() and not dialog.parakeet_radio.get_sensitive()
-            assert dialog.model_line.get_label() == "Parakeet Ultra was removed. New meetings use Whistle."
+            assert not dialog.parakeet_radio.get_sensitive() and not dialog.whistle.get_visible()
+            assert (
+                dialog.model_line.get_label()
+                == "Parakeet Ultra was removed. Download a speech model to transcribe new meetings."
+            )
             assert not (tmp / "models" / MODEL_ID / REVISION).exists()
             assert not dialog.parakeet_action.has_css_class("flat")  # Download is a regular button again.
             capture(window, "-removed")

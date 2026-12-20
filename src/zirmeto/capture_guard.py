@@ -515,8 +515,12 @@ def _queue_saved(app, path):
 
     models = getattr(app, "speech_models", None)
     if not models:
-        return queue_saved_for_later(path)
+        return False
     selected = models.snapshot()["selected"]
+    if not selected:
+        # D-1662 / D-1667: no speech model downloaded yet; leave saved meeting at
+        # status="none" so it never shows a permanent transcribing spinner on exit/restart.
+        return False
     if selected == cohere_model.MODEL_ID:
         return queue_saved_for_later(path, style=app.recording_settings.get_string("transcript-style"))
     return queue_saved_for_later(path, queued_model=selected)
@@ -530,8 +534,8 @@ def queue_saved_for_later(path, *, style=None, queued_model="whistle"):
     from .library_location import owned_directory
     from .meeting_store import read_metadata, update_metadata
 
-    if not path:
-        return
+    if not path or (not style and not queued_model):
+        return False
     try:
         directory = owned_directory(Path(path))
     except ValueError:
