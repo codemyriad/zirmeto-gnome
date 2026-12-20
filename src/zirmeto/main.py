@@ -2521,6 +2521,11 @@ class ZirmetoApplication(Adw.Application):
         dialog.present(window)
         return dialog
 
+    def open_transcription_preferences(self):
+        self.on_preferences()
+        if self.settings_dialog is not None and not self.settings_dialog.closed:
+            self.settings_dialog.set_visible_page_name("transcription")
+
     def on_preferences(self, *_args):
         from .settings_dialog import SettingsDialog
 

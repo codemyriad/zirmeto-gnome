@@ -288,6 +288,28 @@
       }
     },
     {
+      "id": "models.defaultSetup.chooseInSettings",
+      "en": "Open Transcription settings",
+      "l10n": {
+        "it": { "text": "Apri impostazioni di trascrizione" },
+        "fr": { "text": "Ouvrir les paramètres de transcription" },
+        "es": { "text": "Abrir ajustes de transcripción" },
+        "pt-BR": { "text": "Abrir configurações de transcrição" },
+        "pt-PT": { "text": "Abrir definições de transcrição" }
+      }
+    },
+    {
+      "id": "models.defaultSetup.parakeetFallbackSummary",
+      "en": "Cohere Transcribe 2 Nano is unavailable on this build. Download Parakeet Ultra in Transcription settings to transcribe new meetings.",
+      "l10n": {
+        "it": { "text": "Cohere Transcribe 2 Nano non è disponibile in questa build. Scarica Parakeet Ultra nelle impostazioni di trascrizione per trascrivere le nuove riunioni." },
+        "fr": { "text": "Cohere Transcribe 2 Nano n’est pas disponible dans cette version. Téléchargez Parakeet Ultra dans les paramètres de transcription pour transcrire les nouvelles réunions." },
+        "es": { "text": "Cohere Transcribe 2 Nano no está disponible en esta compilación. Descarga Parakeet Ultra en los ajustes de transcripción para transcribir reuniones nuevas." },
+        "pt-BR": { "text": "O Cohere Transcribe 2 Nano não está disponível nesta compilação. Baixe o Parakeet Ultra nas configurações de transcrição para transcrever novas reuniões." },
+        "pt-PT": { "text": "O Cohere Transcribe 2 Nano não está disponível nesta compilação. Transfira o Parakeet Ultra nas definições de transcrição para transcrever novas reuniões." }
+      }
+    },
+    {
       "id": "models.defaultSetup.noAutoRouting",
       "en": "Zirmeto does not switch speech models automatically by language.",
       "l10n": {

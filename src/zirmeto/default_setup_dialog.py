@@ -15,6 +15,7 @@ class DefaultSetupDialog(Adw.Dialog):
         super().__init__(title=text("models.defaultSetup.title"), content_width=520)
         self.app = app
         self.closed = False
+        self._routed_to_preferences = False
 
         content = Gtk.Box(
             orientation=Gtk.Orientation.VERTICAL,
@@ -154,13 +155,24 @@ class DefaultSetupDialog(Adw.Dialog):
             self.primary.set_visible(True)
             self.primary.set_label(text("models.defaultSetup.useCohere"))
             self.primary.set_sensitive(not plan.busy)
-        elif plan.all_ready or (not plan.needs_setup and not plan.has_error):
+        elif plan.all_ready:
             self.summary_label.set_label(text("models.defaultSetup.ready"))
             self.progress.set_visible(False)
             self.status_label.set_visible(False)
             self.not_now.set_visible(False)
             self.primary.set_visible(True)
             self.primary.set_label(text("common.done"))
+            self.primary.set_sensitive(True)
+        elif not plan.needs_setup and not plan.has_error:
+            # Cohere unavailable and no recognizer active (e.g. Sherpa-only build):
+            # route to Preferences › Transcription to download Parakeet Ultra.
+            self.summary_label.set_label(text("models.defaultSetup.parakeetFallbackSummary"))
+            self.progress.set_visible(False)
+            self.status_label.set_visible(False)
+            self.not_now.set_visible(True)
+            self.not_now.set_label(text("common.notNow"))
+            self.primary.set_visible(True)
+            self.primary.set_label(text("models.defaultSetup.chooseInSettings"))
             self.primary.set_sensitive(True)
         else:
             self.summary_label.set_label(
@@ -187,7 +199,14 @@ class DefaultSetupDialog(Adw.Dialog):
 
     def _on_primary(self, *_):
         plan = self._plan()
+        if plan.all_ready:
+            self.close()
+            return
         if not plan.needs_setup and not plan.has_error and not plan.needs_activation:
+            self._routed_to_preferences = True
+            open_prefs = getattr(self.app, "open_transcription_preferences", None)
+            if open_prefs is not None:
+                open_prefs()
             self.close()
             return
         self.app.start_default_setup()
@@ -206,8 +225,9 @@ class DefaultSetupDialog(Adw.Dialog):
 
     def _on_closed(self, *_):
         self.closed = True
-        dismiss = getattr(self.app, "dismiss_default_setup", None)
-        if dismiss is not None:
-            dismiss()
+        if not self._routed_to_preferences:
+            dismiss = getattr(self.app, "dismiss_default_setup", None)
+            if dismiss is not None:
+                dismiss()
         if getattr(self.app, "default_setup_dialog", None) is self:
             self.app.default_setup_dialog = None

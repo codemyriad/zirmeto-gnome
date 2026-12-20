@@ -984,7 +984,144 @@ def test_needs_activation_requires_available_downloaded_cohere():
     plan = build_default_setup_plan(speech, diar, voices)
     assert plan.needs_setup is False
     assert plan.needs_activation is False
+    assert plan.all_ready is False
+    assert plan.speech_selected is False
     assert DefaultSetupController().begin(speech, diar, voices) is False
+
+
+def test_sherpa_only_dialog_routes_to_parakeet_preferences_and_transcribes_pending(tmp_path):
+    import pytest
+
+    pytest.importorskip("gi")
+    from types import SimpleNamespace
+
+    from durable import Finished
+    from test_library import capture
+
+    from zirmeto.default_setup_dialog import DefaultSetupDialog
+    from zirmeto.main import ZirmetoApplication
+    from zirmeto.meeting_store import read_metadata
+    from zirmeto.transcription import TranscriptionQueue
+
+    root = tmp_path / "library"
+    root.mkdir()
+    directory = capture(root).directory
+
+    class FakeParakeetClient:
+        def start(self):
+            pass
+
+        def close(self):
+            pass
+
+        def is_alive(self):
+            return True
+
+        def process_tracks(self, tracks, notify):
+            notify(dict(type="planned", etaMinutes=0))
+            notify(
+                dict(
+                    type="progress",
+                    trackId=tracks[0]["id"],
+                    trackOrder=0,
+                    language="en",
+                    etaMinutes=0,
+                    words=[dict(startMs=0, endMs=500, text="parakeet-ok")],
+                )
+            )
+            return dict(diagnostics=[])
+
+    class FakeSherpaSpeech(_FakeModel):
+        def ready(self):
+            return bool(self._state["selected"])
+
+        def choice_for_job(self, **_kwargs):
+            return self._state["selected"]
+
+        def start_parakeet(self, _bundle, *, register, **_kwargs):
+            client = FakeParakeetClient()
+            register(client)
+            client.start()
+            return client
+
+    speech = FakeSherpaSpeech(_speech_state(cohere_avail=False, cohere_dl=False, pk_avail=True, pk_dl=False))
+    diar = _FakeModel(_opt_state(dl=True, ready=True))
+    voices = _FakeModel(_opt_state(dl=True, ready=True))
+    finished = Finished()
+    queue = TranscriptionQueue(lambda _: None, finished, root=root, bundle=tmp_path, models=speech)
+    opened_prefs = []
+
+    class FakeApp:
+        _quitting = False
+        _capture_exiting = False
+        speech_models = speech
+        diarization_models = diar
+        voice_models = voices
+        recording_settings = None
+        meeting_trash = SimpleNamespace(hides=lambda _d: False)
+        transcriber = queue
+        default_setup = DefaultSetupController()
+        default_setup_dialog = None
+        settings_dialog = None
+        voice_backfill = None
+        voice_setup = SimpleNamespace(advance=lambda *_a: None)
+        _transcription_holds = 0
+        _transcription_stops = set()
+
+        def __init__(self):
+            self._pending_transcribe_after_setup = [directory]
+            self._setup_prompt_dismissed = False
+
+        def hold(self):
+            pass
+
+        def _ensure_transcriber(self):
+            pass
+
+        def _model_notices(self):
+            pass
+
+        def _refresh_speaker_dialogs(self):
+            pass
+
+        def open_transcription_preferences(self):
+            opened_prefs.append(True)
+
+        _speech_model_ready = ZirmetoApplication._speech_model_ready
+        default_setup_plan = ZirmetoApplication.default_setup_plan
+        write_down = ZirmetoApplication.write_down
+        dismiss_default_setup = ZirmetoApplication.dismiss_default_setup
+        _advance_voice_setup = ZirmetoApplication._advance_voice_setup
+        _models_changed = ZirmetoApplication._models_changed
+
+    app = FakeApp()
+    try:
+        closed = []
+        dialog_stub = SimpleNamespace(
+            app=app,
+            closed=False,
+            _routed_to_preferences=False,
+            _plan=app.default_setup_plan,
+            close=lambda: closed.append(True),
+            refresh=lambda: None,
+        )
+        DefaultSetupDialog._on_primary(dialog_stub)
+        assert opened_prefs == [True]
+        assert closed == [True]
+        assert dialog_stub._routed_to_preferences is True
+        # Closing after routing to Preferences must keep the pending recording queued.
+        DefaultSetupDialog._on_closed(dialog_stub)
+        assert app._pending_transcribe_after_setup == [directory]
+
+        # Once Parakeet finishes downloading in Preferences, _models_changed() transcribes it.
+        speech._state.update(downloaded=True, selected=parakeet_model.MODEL_ID)
+        app._models_changed()
+        finished.wait(1, exactly=True)
+        saved = read_metadata(directory)
+        assert saved["transcript"]["status"] == "done"
+        assert saved["transcript"]["model"] == parakeet_model.MODEL_TAG
+    finally:
+        queue.close()
 
 
 def test_settings_default_setup_action_activates_directly_without_dialog():
