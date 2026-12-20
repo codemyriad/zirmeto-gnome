@@ -120,7 +120,7 @@ try:
             dialog = app.settings_dialog = SettingsDialog(app)
             dialog.present(window)
             dialog.set_visible_page_name("transcription")
-            assert not dialog.parakeet_radio.get_sensitive() and dialog.whistle_radio.get_active()
+            assert not dialog.parakeet_radio.get_sensitive() and not dialog.whistle.get_visible()
             assert dialog.parakeet_status.get_label() == "444 MB download"
             assert dialog.parakeet_action.get_label() == "Download" and not server.requests
             until(lambda: dialog.parakeet_suggestion.get_visible())
@@ -239,12 +239,9 @@ try:
             assert notices.count("New meetings now use Parakeet Ultra.") == 1
             app._models_changed()
             assert notices.count("New meetings now use Parakeet Ultra.") == 1
-            dialog.whistle_radio.set_active(True)
-            assert app.recording_settings.get_string("speech-model-preference") == "whistle"
-            dialog.parakeet_radio.set_active(True)
             assert app.recording_settings.get_string("speech-model") == MODEL_ID
             assert dialog.parakeet_status.get_label() == "In use for new meetings"
-            assert not dialog.whistle_status.get_visible()
+            assert not dialog.whistle.get_visible()
             capture(window, "-selected")
             # D117: Remove… is low-prominence and two steps; Cancel and Esc keep the files.
             files = tmp / "models" / MODEL_ID / REVISION
@@ -259,7 +256,7 @@ try:
             until(lambda: dialog.removal is not None and dialog.removal.get_mapped())
             capture(window, "-confirm-remove")
             answer(dialog, until, files, "Parakeet Ultra", cancel_with="Remove")
-            assert app.recording_settings.get_string("speech-model") == "whistle"
+            assert app.recording_settings.get_string("speech-model") == ""
             until(
                 lambda: (
                     not app.speech_models.snapshot()["busy"]
@@ -267,7 +264,7 @@ try:
                     and dialog.parakeet_action.get_label() == "Download"
                 )
             )
-            assert dialog.whistle_radio.get_active() and not dialog.parakeet_radio.get_sensitive()
+            assert not dialog.parakeet_radio.get_sensitive() and not dialog.whistle.get_visible()
             assert dialog.model_line.get_label() == "Parakeet Ultra was removed. New meetings use Whistle."
             assert not (tmp / "models" / MODEL_ID / REVISION).exists()
             assert not dialog.parakeet_action.has_css_class("flat")  # Download is a regular button again.

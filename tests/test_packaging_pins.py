@@ -40,7 +40,12 @@ def test_every_pinned_url_and_sha256_is_in_the_package_sources(path):
 def test_no_speech_weights_are_bundled_in_any_package():
     """D-1662 / D-1667: keep Cohere and retired Whistle weights out of every Linux package."""
     forbidden = ("whistle.cact", "engine.whl", "wrapper.whl", "cohere-transcribe", ".gguf")
-    for path in (ROOT / "whistle/pins.json", ROOT / "build-aux/rpm/zirmeto.spec", ROOT / "build-aux/arch/PKGBUILD", *FLATPAK):
+    for path in (
+        ROOT / "whistle/pins.json",
+        ROOT / "build-aux/rpm/zirmeto.spec",
+        ROOT / "build-aux/arch/PKGBUILD",
+        *FLATPAK,
+    ):
         text = path.read_text()
         for token in forbidden:
             assert token not in text, f"{path.name} must not bundle {token}"

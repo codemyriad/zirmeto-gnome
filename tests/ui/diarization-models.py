@@ -153,7 +153,7 @@ try:
                 dialog.nemotron_status.get_label().startswith("On · ")
                 and dialog.nemotron_action.get_label() == "Remove…"
             )
-            assert app.recording_settings.get_string("speech-model") == "whistle"
+            assert app.recording_settings.get_string("speech-model") == ""
             assert (tmp / "models" / nemotron_model.MODEL_ID / nemotron_model.REVISION).is_dir()
             app.diarization_models._change(ready=False, error=True, runtime_error=True)
             until(lambda: dialog.nemotron_action.get_label() == "Try again")

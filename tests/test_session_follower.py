@@ -1544,6 +1544,7 @@ def test_speech_models_select_notifies_changed_and_preempts_live_follower(tmp_pa
     # Parakeet is already inspected & downloaded and no notice is showing.
     speech_models._inspect_started = True
     speech_models._inspected.set()
+    speech_models._selected = "whistle"
     speech_models._state["downloaded"] = True
     speech_models._state["busy"] = False
     speech_models._state["notice"] = None

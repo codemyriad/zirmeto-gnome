@@ -1248,7 +1248,9 @@ class TranscriptionQueue:
                         client_model = model
                         break
                 if client is None:
-                    if self.models is not None or not self._follow_still_valid(directory, stop_event, generation):
+                    if (self.models is not None and selected != "whistle") or not self._follow_still_valid(
+                        directory, stop_event, generation
+                    ):
                         return
                     with self.lock:
                         if not self._follow_still_valid(directory, stop_event, generation):
@@ -1928,7 +1930,7 @@ class TranscriptionQueue:
                         self.client_model = model
                         break
             if self.client is None:
-                if self.models is not None:
+                if self.models is not None and selected != "whistle":
                     # Selected model became unavailable before load; leave recording intact for setup/retry.
                     update_metadata(
                         directory,

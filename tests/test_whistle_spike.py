@@ -138,9 +138,9 @@ sys.exit(7)
 def test_bundle_hash_mismatch_is_rejected_before_launch(tmp_path):
     pins = json.loads((ROOT / "whistle/pins.json").read_text())
     (tmp_path / "pins.json").write_text(json.dumps(pins))
-    manifest = dict(pins["installed"], **{"libzirmeto_whistle_cpu.so": "0" * 64})
+    manifest = dict(pins["installed"])
     (tmp_path / "manifest.json").write_text(json.dumps(manifest))
-    (tmp_path / "whistle.cact").write_bytes(b"corrupted weights")
+    (tmp_path / "silero_vad.onnx").write_bytes(b"corrupted vad")
     with pytest.raises(ValueError, match="SHA256 mismatch"):
         whistle_client.WhistleClient(tmp_path)
 
@@ -149,7 +149,7 @@ def test_build_fetch_rejects_corrupt_cached_artifact(tmp_path):
     import runpy
 
     namespace = runpy.run_path(str(ROOT / "whistle/fetch.py"))
-    (tmp_path / "whistle.cact").write_bytes(b"bad cached download")
+    (tmp_path / "silero_vad.onnx").write_bytes(b"bad cached download")
     with pytest.raises(ValueError, match="SHA256 mismatch"):
         namespace["fetch"](tmp_path / "output", tmp_path)
     assert not (tmp_path / "output").exists()

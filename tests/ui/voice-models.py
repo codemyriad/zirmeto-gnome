@@ -173,7 +173,7 @@ try:
                 )
             )
             assert dialog.voice_status.get_label().startswith("On · ") and dialog.voice_action.get_label() == "Remove…"
-            assert app.recording_settings.get_string("speech-model") == "whistle"
+            assert app.recording_settings.get_string("speech-model") == ""
             assert (tmp / "models" / campplus_model.MODEL_ID / campplus_model.REVISION).is_dir()
             app.voice_models._change(ready=False, error=True, runtime_error=True)
             dispatch_until(lambda: dialog.voice_action.get_label() == "Try again")
