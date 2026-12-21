@@ -157,3 +157,43 @@ c++ -std=c++17 -I"$src/src" -I"$src/include" -I"$src/ggml/include" \
   -Ltranscribe/bundle -l:libggml-base.so.1 -o "$src/check-auto"
 LD_LIBRARY_PATH=transcribe/bundle "$src/check-auto" "$MODEL"
 ```
+
+## Shared CPU baseline (D-1683)
+
+Use the installed x86-64 package and set `MODEL` to an already downloaded
+Nano Q4_K_M GGUF. Fetch only the public samples on the host. The benchmark
+checks both WAV hashes and the weight pin before loading the native session.
+
+```sh
+build-aux/transcribe-cache.sh
+mkdir -p .bench
+tar -xzf .transcribe-cache/transcribe.cpp.tar.gz -C .bench --strip-components=2 \
+  --wildcards '*/samples/fleurs-en.wav' '*/samples/jfk.wav'
+PYTHONPATH=/usr/share/zirmeto python3 tools/cohere-final/benchmark.py \
+  --shared .bench --model "$MODEL" > gnome-cpu.json
+```
+
+To repeat the driver-free Ubuntu sandbox run, extract the Ubuntu 26.04 deb
+with `dpkg-deb -x "$DEB" .bench/pkg`. Set `IMAGE` to a matching Ubuntu
+test image with Python and NumPy (we used `cassini-gnome-roy-test:ubuntu26.04`).
+Docker supplies no GPU devices by default. Keep the network disabled.
+
+```sh
+docker run --rm --network none --read-only --cap-drop ALL --user 65534:65534 \
+  -v "$PWD/.bench/pkg/usr/share/zirmeto:/usr/share/zirmeto:ro" \
+  -v "$PWD/.bench/pkg/usr/lib/x86_64-linux-gnu/zirmeto:/usr/lib/x86_64-linux-gnu/zirmeto:ro" \
+  -v "$PWD/.bench:/bench:ro" -v "$MODEL:/nano.gguf:ro" \
+  -v "$PWD/tools/cohere-final:/tools:ro" -e PYTHONPATH=/usr/share/zirmeto \
+  "$IMAGE" python3 /tools/benchmark.py --shared /bench --model /nano.gguf > gnome-cpu.json
+```
+
+The standalone process uses the packaged worker's recognizer and job settings.
+It requests four threads, reports the capped session count and identifies the
+executable ggml CPU module in `/proc/self/maps`. The runtime revision comes
+from the package pin and the runtime digest covers the private libraries.
+Loading includes session creation after weight verification. Each clip gets
+one warm-up and three measured calls (increase with `--runs`) through word
+retrieval, excluding VAD, IPC and finalization. Auto language, Verbatim and
+word timestamps are fixed. Any change in language, text or timed words from
+the warm-up fails the run without printing transcripts. `throughputX` divides
+total audio milliseconds by the sum of clip medians.
