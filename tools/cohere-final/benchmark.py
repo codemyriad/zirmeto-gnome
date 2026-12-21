@@ -6,8 +6,11 @@ import argparse
 import hashlib
 import json
 import os
+import platform
 import resource
 import shutil
+import statistics
+import sys
 import tempfile
 import time
 import wave
@@ -21,7 +24,7 @@ from zirmeto.model_download import ModelStore, user_agent
 from zirmeto.model_manifest import NOTICE, RECEIPT
 from zirmeto.speech_models import SpeechModels
 from zirmeto.speech_threads import background_worker_priority, cohere_threads
-from zirmeto.transcribe_runtime import runtime_identity
+from zirmeto.transcribe_runtime import TRANSCRIBE_CPP_COMMIT, library_path, runtime_identity
 
 
 def elapsed(start):
@@ -40,10 +43,113 @@ def fingerprint(value):
 def read_pcm(path):
     import numpy as np
 
-    with wave.open(str(path), "rb") as wav:
+    with wave.open(os.fspath(path) if isinstance(path, Path) else path, "rb") as wav:
         if (wav.getnchannels(), wav.getsampwidth(), wav.getframerate()) != (1, 2, 16000):
             raise ValueError("Expected 16 kHz mono PCM16")
         return np.frombuffer(wav.readframes(wav.getnframes()), dtype="<i2").astype(np.float32) / 32768
+
+
+# Public samples from handy-computer/transcribe.cpp, independent of future runtime bumps.
+FIXTURE_REVISION = "fcdf11ce393741db1bf7a84c9d3b6d74c6684866"
+FIXTURES = {
+    "fleurs-en.wav": "7835bd6ffb54ce38a2a9bcde3905ba424faed94d50a474f21a9cbe9209b869df",
+    "jfk.wav": "59dfb9a4acb36fe2a2affc14bacbee2920ff435cb13cc314a08c13f66ba7860e",
+}
+
+
+def public_pcm(directory, name):
+    path = directory / name
+    with regular_input(path) as stream:
+        if hashlib.file_digest(stream, "sha256").hexdigest() != FIXTURES[name]:
+            raise ValueError(f"Unexpected public fixture: {name}")
+        stream.seek(0)
+        return read_pcm(stream)
+
+
+def measure_clip(model, name, samples, runs):
+    reference = model.transcribe(samples, language=None, word_timestamps=True)
+    if not reference["text"] or not any(w["end"] > w["start"] for w in reference["words"]):
+        raise ValueError(f"Missing text or timed words for {name}")
+    times = []
+    for _ in range(runs):
+        start = time.monotonic()
+        result = model.transcribe(samples, language=None, word_timestamps=True)
+        times.append(elapsed(start))
+        if result != reference:
+            raise ValueError(f"Unstable language, text or timed words for {name}")
+    return dict(
+        fixture=name,
+        audioMs=len(samples) / 16,
+        passesMs=times,
+        medianMs=statistics.median(times),
+        words=len(reference["words"]),
+        stable=True,
+    )
+
+
+def measure_clips(model, clips, runs):
+    rows = [measure_clip(model, name, samples, runs) for name, samples in clips.items()]
+    throughput = sum(row["audioMs"] for row in rows) / sum(row["medianMs"] for row in rows)
+    return dict(clips=rows, throughputX=throughput)
+
+
+def cpu_module(maps):
+    modules = set()
+    for line in maps.splitlines():
+        fields = line.split(maxsplit=5)
+        if len(fields) == 6 and "x" in fields[1]:
+            path = Path(fields[5])
+            if path.match("libggml-cpu-*.so"):
+                modules.add(path)
+    if len(modules) != 1:
+        raise RuntimeError("Expected exactly one mapped ggml CPU module")
+    return modules.pop()
+
+
+def shared(args):
+
+    from zirmeto.cohere_worker import PRIVACY, block_network, configure_job
+
+    os.environ.update(PRIVACY)
+    for key in ("ZIRMETO_TRANSCRIBE_LIB", "ZIRMETO_TRANSCRIBE_BUNDLE"):
+        os.environ.pop(key, None)
+    background_worker_priority()
+    sys.addaudithook(block_network)
+    clips = {name: public_pcm(args.shared, name) for name in FIXTURES}
+    cohere_model.verify_model(args.model)
+    start = time.monotonic()
+    with closing(CohereTranscribe(args.model, verify=False, n_threads=4)) as model:
+        load_ms = elapsed(start)
+        configure_job(model, {"transcriptStyle": "verbatim"}, {})
+        report = measure_clips(model, clips, args.runs)
+        module = cpu_module(Path("/proc/self/maps").read_text())
+        if module.parent != library_path().resolve().parent:
+            raise RuntimeError("CPU module outside the inference bundle")
+        cpu = next(
+            line.split(":", 1)[1].strip()
+            for line in Path("/proc/cpuinfo").read_text().splitlines()
+            if line.startswith("model name")
+        )
+        return dict(
+            mode="shared",
+            fixtureRevision=FIXTURE_REVISION,
+            model=cohere_model.MODEL_TAG,
+            runtime=runtime_identity(),
+            runtimeRevision=TRANSCRIBE_CPP_COMMIT,
+            version=model.version,
+            backend="cpu",
+            cpuModule=module.name,
+            cpu=cpu,
+            architecture=platform.machine(),
+            os=platform.freedesktop_os_release()["PRETTY_NAME"],
+            threads=model.n_threads,
+            language="auto",
+            style=model.transcript_style,
+            wordTimestamps=True,
+            loadMs=load_ms,
+            warmupsPerClip=1,
+            **report,
+        )
 
 
 def direct(args, report):
@@ -153,16 +259,25 @@ def worker(args, report, root):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("audio", nargs="+", type=Path)
+    parser.add_argument("audio", nargs="*", type=Path)
+    parser.add_argument("--shared", type=Path, help="Directory with the two pinned public WAVs")
     parser.add_argument("--model", type=Path, default=cohere_model.model_path())
     parser.add_argument("--bundle", type=Path, help="Measure the full worker with this Whistle/Silero bundle")
     parser.add_argument("--runs", type=int, default=3)
-    parser.add_argument("--style", choices=("clean", "verbatim"), default="clean")
+    parser.add_argument("--style", choices=("clean", "verbatim"))
     args = parser.parse_args()
     if args.runs < 1:
         parser.error("--runs must be positive")
     os.environ["ORT_DISABLE_TELEMETRY"] = "1"
     os.environ.pop("GGML_BACKEND_PATH", None)
+    if args.shared:
+        if args.audio or args.bundle or args.style == "clean" or args.runs < 3:
+            parser.error("--shared requires Verbatim, at least three runs and no other audio or bundle")
+        print(json.dumps(shared(args), indent=2))
+        return
+    if not args.audio:
+        parser.error("provide audio or --shared")
+    args.style = args.style or "clean"
     report = dict(
         model=cohere_model.REVISION,
         runtime=runtime_identity(),
