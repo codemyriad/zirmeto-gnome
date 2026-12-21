@@ -5,7 +5,7 @@ diff --git a/CMakeLists.txt b/CMakeLists.txt
 
  add_subdirectory(src)
 
-+# The Apple apps build one slice per invocation. Leave the Intel slice alone.
++# Each Apple slice is built separately. Only Arm64 uses the dot product object.
 +if(APPLE AND CMAKE_OSX_ARCHITECTURES STREQUAL "arm64" AND CMAKE_C_COMPILER_ID MATCHES "Clang")
 +  set(ZI_TRANSCRIBE_SOURCE "${CMAKE_CURRENT_SOURCE_DIR}")
 +  include("${CMAKE_CURRENT_SOURCE_DIR}/zirmeto-inference/cmake/Arm64.cmake")
