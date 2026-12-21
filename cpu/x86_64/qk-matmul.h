@@ -9,7 +9,9 @@
 namespace zirmeto {
 
 static_assert(TILED_MICRO == 16 && TILED_TILE_K == 256, "unsupported ggml tile");
-static_assert(alignof(tiled_tile_src1) >= 32, "unaligned activation tile");
+static_assert(alignof(tiled_tile_src1) >= 64 && offsetof(tiled_tile_src1, bsums) % 64 == 0 &&
+              offsetof(tiled_tile_src1, d) % 64 == 0,
+              "unaligned activation tile");
 
 // A 16-frame band contains num_k consecutive slabs. Within one slab transpose
 // each set of 32 values into four slices of eight bytes. The four vectors per
@@ -56,8 +58,66 @@ static inline void pack_q8(const block_q8_K * const * rows, int n_rows, tiled_ti
     }
 }
 
+// Skylake Xeons have AVX-512BW without VNNI. Keep the surrounding backend
+// on AVX2 and widen just this integer-heavy loop. A vector spans two of
+// pack_q8's groups, with the same per-frame sums and final FMA sequence.
+__attribute__((target("avx512f,avx512bw")))
+static void mul_qk_512(const tiled_tile_src0 & weights, const tiled_tile_src1 & frames,
+                       int i0, int j0, int num_k, int slab, float * buf, int buf_stride, int n_rows) {
+    const auto * a = reinterpret_cast<const __m512i *>(frames.q + (j0 * num_k + slab * 16) * 256);
+    const int stride = num_k == 1 ? TILED_TILE_ROWS : TILED_MICRO;
+    const int end = i0 + 16 < n_rows ? i0 + 16 : n_rows;
+    for (int i = i0; i < end; ++i) {
+        const int block = i * num_k + slab;
+        const auto * scales = weights.scales + block * 8;
+        const auto * mins = weights.mins + block * 8;
+        __m512i dots[2] = {};
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC unroll 2
+#endif
+        for (int s = 0; s < 8; ++s) {
+            const auto scale = _mm512_set1_epi16(scales[s]);
+            const auto * w = weights.q + block * 256 + s * 32;
+            const auto w0 = _mm512_broadcastq_epi64(_mm_loadu_si64(w));
+            const auto w1 = _mm512_broadcastq_epi64(_mm_loadu_si64(w + 8));
+            const auto w2 = _mm512_broadcastq_epi64(_mm_loadu_si64(w + 16));
+            const auto w3 = _mm512_broadcastq_epi64(_mm_loadu_si64(w + 24));
+            for (int t = 0; t < 2; ++t) {
+                const auto * x = a + s * 8 + t;
+                const auto lo = _mm512_add_epi16(_mm512_maddubs_epi16(w0, x[0]), _mm512_maddubs_epi16(w1, x[2]));
+                const auto hi = _mm512_add_epi16(_mm512_maddubs_epi16(w2, x[4]), _mm512_maddubs_epi16(w3, x[6]));
+                dots[t] = _mm512_add_epi32(dots[t], _mm512_madd_epi16(_mm512_add_epi16(lo, hi), scale));
+            }
+        }
+        // Each frame has two adjacent partial sums. Select the even and odd
+        // lanes in frame order before adding, just like the AVX2 hadd below.
+        const auto even = _mm512_setr_epi32(0, 2, 8, 10, 4, 6, 12, 14, 16, 18, 24, 26, 20, 22, 28, 30);
+        const auto odd = _mm512_add_epi32(even, _mm512_set1_epi32(1));
+        const auto dot = _mm512_add_epi32(_mm512_permutex2var_epi32(dots[0], even, dots[1]),
+                                          _mm512_permutex2var_epi32(dots[0], odd, dots[1]));
+        auto correction = _mm512_setzero_si512();
+        for (int s = 0; s < 8; s += 2) {
+            const auto * sums = frames.bsums + (slab * 16 + s / 2) * stride + j0;
+            const auto pair = _mm512_set1_epi32(mins[s] | (uint32_t(mins[s + 1]) << 16));
+            correction = _mm512_add_epi32(correction,
+                    _mm512_madd_epi16(_mm512_load_si512(sums), pair));
+        }
+        const auto d = _mm512_set1_ps(weights.d[slab * 16 + i]);
+        const auto dmin = _mm512_set1_ps(weights.dmin[slab * 16 + i]);
+        const auto value = _mm512_fnmadd_ps(dmin, _mm512_cvtepi32_ps(correction),
+                                              _mm512_mul_ps(d, _mm512_cvtepi32_ps(dot)));
+        const auto gain = _mm512_load_ps(frames.d + slab * 16 + j0);
+        auto * out = buf + i * buf_stride + j0;
+        _mm512_storeu_ps(out, _mm512_fmadd_ps(value, gain, _mm512_loadu_ps(out)));
+    }
+}
+
 static inline void mul_qk(const tiled_tile_src0 & weights, const tiled_tile_src1 & frames,
                           int i0, int j0, int num_k, int slab, float * buf, int buf_stride, int n_rows) {
+    if (__builtin_cpu_supports("avx512f") && __builtin_cpu_supports("avx512bw")) {
+        mul_qk_512(weights, frames, i0, j0, num_k, slab, buf, buf_stride, n_rows);
+        return;
+    }
     const auto * a = reinterpret_cast<const __m256i *>(frames.q + (j0 * num_k + slab * 16) * 256);
     const int stride = num_k == 1 ? TILED_TILE_ROWS : TILED_MICRO;
     // The weight unpacker only initializes real rows, including at a ragged edge.
@@ -67,7 +127,9 @@ static inline void mul_qk(const tiled_tile_src0 & weights, const tiled_tile_src1
         const auto * scales = weights.scales + block * 8;
         const auto * mins = weights.mins + block * 8;
         __m256i dots[4] = {};
+#if defined(__GNUC__) && !defined(__clang__)
 #pragma GCC unroll 2
+#endif
         for (int s = 0; s < 8; ++s) {
             const auto scale = _mm256_set1_epi16(scales[s]);
             const auto * w = weights.q + block * 256 + s * 32;
