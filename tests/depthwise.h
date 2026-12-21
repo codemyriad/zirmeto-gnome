@@ -2,6 +2,7 @@
 #pragma once
 
 #include "ggml-cpu.h"
+#include <math.h>
 #include <string.h>
 
 // Use half-representable weights so the generic F16 path computes the
@@ -29,8 +30,14 @@ static bool depthwise_equal(ggml_backend_t cpu, int width, int height) {
     struct ggml_cgraph *graph = ggml_new_graph(ctx);
     ggml_build_forward_expand(graph, ref);
     ggml_build_forward_expand(graph, result);
-    bool ok = ggml_backend_graph_compute(cpu, graph) == GGML_STATUS_SUCCESS &&
-              memcmp(ref->data, result->data, ggml_nbytes(result)) == 0;
+    bool ok = ggml_backend_graph_compute(cpu, graph) == GGML_STATUS_SUCCESS;
+    // Differently-vectorized loops (zi_depthwise vs generic F16 reference) can
+    // contract different FMA subsets (e.g. GCC 16 SLP epilogue), so allow tight FMA tolerance.
+    const float *a = (const float *)ref->data;
+    const float *b = (const float *)result->data;
+    for (int64_t i = 0; ok && i < ggml_nelements(result); ++i) {
+        ok = isfinite(a[i]) && isfinite(b[i]) && fabsf(a[i] - b[i]) <= 1e-5f * (1.0f + fabsf(a[i]));
+    }
     ggml_free(ctx);
     return ok;
 }

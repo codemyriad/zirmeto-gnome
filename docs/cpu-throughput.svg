@@ -1,0 +1,49 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="840" height="486" viewBox="0 0 840 486" role="img" aria-labelledby="title desc">
+  <title id="title">Cohere Transcribe 2 Nano CPU throughput</title>
+  <desc id="desc">Seconds of audio transcribed per second of processing, including word alignment. Two threads on Intel Mac and Intel Linux. Four threads on Arm and AMD Linux. Exact clip times appear below.</desc>
+  <rect width="840" height="486" rx="14" fill="#f6f8fb"/>
+  <g font-family="Inter, -apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" fill="#17283c">
+    <text x="26" y="39" font-size="24" font-weight="700">Audio seconds per second of processing</text>
+    <text x="26" y="66" font-size="16" fill="#475b70">Higher is faster   ·   1× is real time</text>
+    <path d="M280 107V207 M280 260V458" stroke="#d7e0ea"/>
+    <text x="280" y="94" font-size="15" fill="#475b70" text-anchor="middle">0×</text>
+    <path d="M430 107V207 M430 260V458" stroke="#d7e0ea"/>
+    <text x="430" y="94" font-size="15" fill="#475b70" text-anchor="middle">10×</text>
+    <path d="M580 107V207 M580 260V458" stroke="#d7e0ea"/>
+    <text x="580" y="94" font-size="15" fill="#475b70" text-anchor="middle">20×</text>
+    <path d="M730 107V207 M730 260V458" stroke="#d7e0ea"/>
+    <text x="730" y="94" font-size="15" fill="#475b70" text-anchor="middle">30×</text>
+    <text x="26" y="96" font-size="15" font-weight="700" letter-spacing="1.5" fill="#2254a1">2 THREADS</text>
+    <text x="26" y="247" font-size="15" font-weight="700" letter-spacing="1.5" fill="#006d63">4 THREADS</text>
+    <g transform="translate(0 131)">
+      <text x="26" y="6" font-size="16">Mac mini · Intel i5-4308U</text>
+      <rect x="280" y="-12" width="122.1" height="24" rx="4" fill="#306ac4"/>
+      <text x="414.1" y="6" font-size="18" font-weight="700">8.1×</text>
+    </g>
+    <g transform="translate(0 181)">
+      <text x="26" y="6" font-size="16">Intel Xeon · Skylake</text>
+      <rect x="280" y="-12" width="122.8" height="24" rx="4" fill="#306ac4"/>
+      <text x="414.8" y="6" font-size="18" font-weight="700">8.2×</text>
+    </g>
+    <g transform="translate(0 282)">
+      <text x="26" y="6" font-size="16">Arm Neoverse · N1</text>
+      <rect x="280" y="-12" width="188.5" height="24" rx="4" fill="#008375"/>
+      <text x="480.5" y="6" font-size="18" font-weight="700">12.6×</text>
+    </g>
+    <g transform="translate(0 332)">
+      <text x="26" y="6" font-size="16">EPYC Rome · Nuremberg</text>
+      <rect x="280" y="-12" width="280.9" height="24" rx="4" fill="#008375"/>
+      <text x="572.9" y="6" font-size="18" font-weight="700">18.7×</text>
+    </g>
+    <g transform="translate(0 382)">
+      <text x="26" y="6" font-size="16">EPYC Rome · Falkenstein</text>
+      <rect x="280" y="-12" width="365.4" height="24" rx="4" fill="#008375"/>
+      <text x="657.4" y="6" font-size="18" font-weight="700">24.4×</text>
+    </g>
+    <g transform="translate(0 432)">
+      <text x="26" y="6" font-size="16">AMD EPYC Genoa</text>
+      <rect x="280" y="-12" width="435.6" height="24" rx="4" fill="#008375"/>
+      <text x="727.6" y="6" font-size="18" font-weight="700">29.0×</text>
+    </g>
+  </g>
+</svg>
