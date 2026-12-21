@@ -1,11 +1,19 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Exercise the private CPU plugin with generated tensors and no speech model.
+// Exercise the Linux CPU plugin or the static Intel Mac backend with generated tensors and no speech model.
 #include "ggml-cpu.h"
+#include "depthwise.h"
+#include "f32-matmul.h"
+#ifdef ZI_TEST_Q8_K
+#include "q8-k.h"
+#endif
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#ifndef ZI_APPLE_INTEL
 #include <dlfcn.h>
+#include <filesystem>
+#endif
 #include <vector>
 
 static ggml_backend_t cpu;
@@ -35,7 +43,8 @@ static void matrix(ggml_type type, int k, int rows, int frames, int experts = 1)
                           : ggml_new_tensor_3d(ctx, GGML_TYPE_F32, k, 1, frames);
     std::vector<float> weights(k * rows * experts);
     fill(weights.data(), weights.size());
-    ggml_get_type_traits(type)->from_float_ref(weights.data(), x->data, weights.size());
+    check(ggml_quantize_chunk(type, weights.data(), x->data, 0, rows * experts, k, nullptr) == ggml_nbytes(x),
+          "quantize weights");
     fill(static_cast<float *>(y->data), k * frames);
     std::memset(y->data, 0, k * sizeof(float));
     ggml_tensor *result;
@@ -83,6 +92,13 @@ static void convolution(ggml_custom_op_t op, bool masked) {
         static_cast<float *>(weights->data)[i] = 1.0f;
     }
     static_cast<float *>(bias->data)[0] = -0.0f;
+    // Distinguish the AVX2 tail FMA from AVX-512's rounded ninth
+    // product. The exact product is 1 - 2^-46, which rounds to 1.
+    auto second = static_cast<float *>(columns->data) + 9;
+    for (int i = 0; i < 9; ++i) second[i] = 0.0f;
+    second[0] = -1.0f;
+    second[8] = 1.0f + 0x1p-23f;
+    static_cast<float *>(weights->data)[8] = 1.0f - 0x1p-23f;
     auto mask = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, height);
     for (int t = 0; t < height; ++t) static_cast<float *>(mask->data)[t] = t < height - 3;
     auto ref = ggml_mul_mat(ctx, columns, weights);
@@ -103,13 +119,20 @@ static void convolution(ggml_custom_op_t op, bool masked) {
 }
 
 int main(int argc, char **argv) {
+#ifdef ZI_APPLE_INTEL
+    check(argc == 1, "static CPU check takes no arguments");
+    reg = ggml_backend_cpu_reg();
+    cpu = ggml_backend_cpu_init();
+#else
     check(argc == 2, "library path");
     void *lib = dlopen(argv[1], RTLD_NOW | RTLD_LOCAL);
     check(lib, "dlopen");
-    auto init = reinterpret_cast<int (*)()>(dlsym(lib, "transcribe_init_backends_default"));
-    check(init && init() == 0, "CPU discovery");
+    // The standalone GNOME check has only ggml headers. Use ggml's typed
+    // loader here. tests/nc.c exercises the transcribe initialization API.
+    ggml_backend_load_all_from_path(std::filesystem::absolute(argv[1]).parent_path().c_str());
     reg = ggml_backend_reg_by_name("CPU");
     cpu = ggml_backend_init_by_type(GGML_BACKEND_DEVICE_TYPE_CPU, nullptr);
+#endif
     check(reg && cpu, "CPU backend");
     auto proc = [](const char *name) { return ggml_backend_reg_get_proc_address(reg, name); };
     threads = reinterpret_cast<decltype(threads)>(proc("ggml_backend_set_n_threads"));
@@ -132,7 +155,17 @@ int main(int argc, char **argv) {
             matrix(type, 512, 75, 43, 2);
         }
     }
+    threads(cpu, 4);
+#ifdef ZI_TEST_Q8_K
+    check(check_q8_k(cpu), "Q8_K activation bytes");
+#endif
+    check(check_f32_rows(cpu, reference), "F32 matrix parity");
+    check(check_depthwise(cpu), "depthwise parity");
+    check(check_im2col(cpu), "im2col parity");
     auto conv0 = reinterpret_cast<ggml_custom_op_t>(proc("zirmeto_conv0"));
+#ifdef ZI_APPLE_INTEL
+    check(conv0, "missing Intel conv0");
+#endif
     if (conv0) {
         convolution(conv0, false);
         convolution(conv0, true);

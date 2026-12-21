@@ -4,7 +4,9 @@
 #include <arm_neon.h>
 
 void zi_conv0(struct ggml_tensor *dst, int ith, int nth, void *userdata) {
+#ifdef __clang__
 #pragma clang fp contract(off)
+#endif
     (void)userdata;
     const float *cols = dst->src[0]->data;
     const float *weights = dst->src[1]->data;
@@ -32,7 +34,9 @@ void zi_conv0(struct ggml_tensor *dst, int ith, int nth, void *userdata) {
                 // NDK r28's ggml_vec_dot_f32(k=9) sums eight rounded products
                 // in order, then uses a fused multiply-add for the scalar tail.
                 float32x4_t acc[4][2] = {0};
+#ifdef __clang__
 #pragma clang loop unroll(full)
+#endif
                 for (int k = 0; k < 9; ++k) {
                     for (int half = 0; half < 2; ++half) {
                         const float32x4_t x = vld1q_f32(cols + k * n + j + half * 4);

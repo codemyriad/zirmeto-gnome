@@ -17,6 +17,17 @@ KERNEL_SOURCES = (
     "cpu/arm64/zirmeto-dotprod.h",
     "tests/arm64.c",
 )
+INTEL_SOURCES = (
+    "cmake/AppleIntel.cmake",
+    "cpu/f32-matmul.h",
+    "cpu/q8-k.h",
+    "cpu/x86_64/conv0.cpp",
+    "cpu/x86_64/qk-matmul.h",
+    "tests/depthwise.h",
+    "tests/f32-matmul.h",
+    "tests/q8-k.h",
+    "tests/x86_64.cpp",
+)
 
 
 def add_file(name):
@@ -26,13 +37,13 @@ def add_file(name):
     return f"diff --git a/{target} b/{target}\nnew file mode 100644\n" + "".join(diff)
 
 
-def patches():
+def patches(intel=False):
     directory = ROOT / "patches"
     arm = "".join(
         (directory / name).read_text()
         for name in ("apple-arm64.patch", "cpu.patch", "arm64.patch")
     )
-    return {
+    files = {
         "transcribe-metal.patch": (
             (directory / "transcribe-metal.patch").read_text()
             + add_file("tests/apple_metal.m")
@@ -44,6 +55,13 @@ def patches():
             arm + "".join(map(add_file, KERNEL_SOURCES))
         ).encode(),
     }
+    if intel:
+        files["transcribe-x86_64.patch"] = (
+            (directory / "apple-x86_64.patch").read_bytes()
+            + (directory / "x86_64.patch").read_bytes()
+            + "".join(map(add_file, INTEL_SOURCES)).encode()
+        )
+    return files
 
 
 def export(repo, check):
@@ -53,7 +71,16 @@ def export(repo, check):
     revision = pins.get("engineRevision") or pins["source"]["commit"]
     if revision != UPSTREAM:
         raise ValueError(f"{repo}: expected transcribe.cpp {UPSTREAM}")
-    files = patches()
+    # Only a Mac build which explicitly requests the Haswell subtype consumes
+    # these kernels. An x86_64 simulator or the generic Mac slice does not.
+    intel = "engineRevision" not in pins and "x86_64h" in pins.get("architectures", [])
+    if intel and "x86_64" not in pins["architectures"]:
+        raise ValueError(f"{repo}: Intel kernels require an x86_64 fallback")
+    files = patches(intel=intel)
+    if not intel and any(
+        p["name"] == "transcribe-x86_64.patch" for p in pins["patches"]
+    ):
+        raise ValueError(f"{repo}: pinned Intel kernels require the Mac x86_64h slice")
     # Leave app-owned patches (including alignment) intact.
     pins["patches"] = [entry for entry in pins["patches"] if entry["name"] not in files]
     for name, data in files.items():

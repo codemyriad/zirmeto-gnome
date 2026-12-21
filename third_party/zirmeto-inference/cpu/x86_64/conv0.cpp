@@ -2,9 +2,9 @@
 #include <cmath>
 
 // Cohere's single-channel 3x3 pre-encoder. Each row of cols is one tap for
-// all output positions. Vectorize over positions, keeping tinyBLAS<8>'s
-// tail FMA and horizontal reduction order within each dot product. Fuse the
-// bias and the optional padding mask to avoid two large temporary tensors.
+// all output positions. Vectorize over positions, keeping the active tinyBLAS
+// reduction order within each dot product. Fuse the bias and optional
+// padding mask to avoid two large temporary tensors.
 extern "C" void zi_conv0(ggml_tensor * dst, int ith, int nth, void *) {
     const auto * cols    = static_cast<const float *>(dst->src[0]->data);
     const auto * weights = static_cast<const float *>(dst->src[1]->data);
@@ -22,10 +22,16 @@ extern "C" void zi_conv0(ggml_tensor * dst, int ith, int nth, void *) {
         const float b = bias[ch];
         float * GGML_RESTRICT out = static_cast<float *>(dst->data) + n * ch;
         for (int64_t j = 0; j < n; ++j) {
-            // tinyBLAS initializes all eight lanes to +0 before the first
+            // tinyBLAS initializes all lanes to +0 before the first
             // FMA. Plain multiplication can leave -0 in an all-zero column.
             const auto tap = [&](int k) { return std::fma(cols[k*n+j], w[k], 0.0f); };
+#if defined(__AVX512F__)
+            // tinyBLAS<16> zero-pads one vector. Lane 8 is rounded
+            // independently before the high and low halves are added.
+            const float p0 = tap(8) + tap(0);
+#else
             const float p0 = std::fma(cols[8*n+j], w[8], tap(0));
+#endif
             const float a0 = tap(4) + p0;
             const float a1 = tap(5) + tap(1);
             const float a2 = tap(6) + tap(2);

@@ -1,5 +1,10 @@
 // Compare the actual ggml dispatch table and the portable NEON kernels, without model weights.
 #include "ggml-cpu.h"
+#ifdef ZI_LINUX_DEPTHWISE_TEST
+#include "depthwise.h"
+#include "f32-matmul.h"
+#include "q8-k.h"
+#endif
 #include "ggml-cpu/quants.h"
 #include <stdio.h>
 #include <string.h>
@@ -41,7 +46,7 @@ static int check(enum ggml_type type, ggml_vec_dot_t baseline, ggml_vec_dot_t ac
             x[i] = round < 5 ? 0.0f : sample();
             y[i] = round < 10 ? (i & 1 ? -1.0f : 1.0f) : sample();
         }
-        ggml_get_type_traits(type)->from_float_ref(x, &weights, n);
+        if (ggml_quantize_chunk(type, x, &weights, 0, 1, n, NULL) != ggml_row_size(type, n)) return 1;
         ggml_get_type_traits_cpu(GGML_TYPE_Q8_K)->from_float(y, activations, n);
         float reference, actual;
         baseline(n, &reference, 0, &weights, 0, activations, 0, 1);
@@ -67,7 +72,7 @@ static int matrix(enum ggml_type type, ggml_vec_dot_t baseline, int k, int rows,
     float data[3072];
     for (int r = 0; r < rows; ++r) {
         for (int i = 0; i < k; ++i) data[i] = r == 0 ? 0.0f : sample();
-        ggml_get_type_traits(type)->from_float_ref(data, (char *) x->data + r * x->nb[1], k);
+        if (ggml_quantize_chunk(type, data, (char *) x->data + r * x->nb[1], 0, 1, k, NULL) != x->nb[1]) return 1;
     }
     for (int f = 0; f < frames; ++f) {
         float * frame = (float *) ((char *) y->data + f * y->nb[1]);
@@ -148,6 +153,17 @@ static int convolution(int t, int channels, int masked, int threads) {
 
 int main(void) {
     ggml_cpu_init();
+#ifdef ZI_LINUX_DEPTHWISE_TEST
+    ggml_backend_t cpu = ggml_backend_cpu_init();
+    ggml_backend_cpu_set_n_threads(cpu, 4);
+    bool ok = check_q8_k(cpu) && check_depthwise(cpu) && check_im2col(cpu) &&
+              check_f32_rows(cpu, ggml_backend_cpu_set_use_ref);
+    ggml_backend_free(cpu);
+    if (!ok) {
+        fprintf(stderr, "Q8_K, convolution or F32 matrix parity failed\n");
+        return 1;
+    }
+#endif
 #ifdef __APPLE__
     int value = 0;
     size_t size = sizeof(value);
