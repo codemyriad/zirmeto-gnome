@@ -25,7 +25,7 @@ mapfile -t paths < <(cut -c67- sources.sha256)
 (( ${#paths[@]} > 0 )) || exit 1
 # Add new inputs explicitly, for example paths+=(cpu/new-kernel.h).
 for path in "${paths[@]}"; do
-  [[ "$path" =` ^[a-zA-Z0-9_][a-zA-Z0-9_/-]*[.](c|cpp|h|cmake|patch|py|sh|txt)$ ]] || exit 1
+  [[ "$path" =~ ^[a-zA-Z0-9_][a-zA-Z0-9_/-]*[.](c|cpp|h|cmake|patch|py|sh|txt)$ ]] || exit 1
 done
 stage=$(mktemp -d)
 git -C "$INFERENCE" archive "$REVISION" -- "${paths[@]}" | tar -xf - -C "$stage"
