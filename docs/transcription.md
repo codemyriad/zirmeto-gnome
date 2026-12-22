@@ -293,6 +293,14 @@ quit the running app completely and launch `ZIRMETO_COHERE_BACKEND=vulkan zirmet
 Unset the variable to return to CPU. The default stays on CPU because
 driver startup can outweigh the gain on short recordings.
 
+Vulkan startup includes a two-second check of the first words and their
+timings from a public recording of the 1961 US inaugural address. The
+worker runs the check offline before it accepts a recording. The sample
+never enters the transcript, progress updates or recognition cache. Custom
+Vulkan bundles need the same `jfk-2s.pcm` as the packaged runtime. Use
+`build-aux/build-transcribe-cpp.sh` to generate it from the pinned source.
+A missing or invalid sample or an incorrect result triggers a CPU retry.
+
 The isolated worker reports the actual backend and numeric fallback status
 in its ready message. A missing module keeps the CPU path. The shared
 adapter retries recoverable GPU failures on CPU. If the driver crashes or stops

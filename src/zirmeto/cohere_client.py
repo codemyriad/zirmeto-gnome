@@ -1,8 +1,12 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """One Cohere Transcribe 2 Nano child per queue job, using the bounded shared worker transport."""
 
+import logging
+
 from .transcribe_runtime import requested_backend
 from .whistle_client import SpeechModelClient
+
+LOG = logging.getLogger(__name__)
 
 
 class CohereClient(SpeechModelClient):
@@ -19,6 +23,7 @@ class CohereClient(SpeechModelClient):
                 raise
             # A driver can terminate the child before the native adapter can recover.
             # No job has been sent yet. Never replay partially published events.
+            LOG.warning("Cohere GPU startup failed. Retrying once on CPU.")
             self._cpu_only = True
             return super().start()
 

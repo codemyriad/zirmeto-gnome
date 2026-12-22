@@ -53,6 +53,17 @@ mkdir -p "$OUT_DIR"
 install -m 755 "$WORK_DIR/build/lib"/{libzirmeto_inference.so,libtranscribe.so,libggml.so.1,libggml-base.so.1,libggml-cpu-*.so} "$OUT_DIR/"
 if [[ $vulkan == ON ]]; then
   install -m 755 "$WORK_DIR/build/lib/libggml-vulkan.so" "$OUT_DIR/"
+  # Public JFK clip in the pinned source archive. Only Vulkan needs a startup sample.
+  python3 - "$WORK_DIR/src/samples/jfk.wav" "$OUT_DIR/jfk-2s.pcm" <<'PYTHON'
+import sys
+import wave
+from pathlib import Path
+
+with wave.open(sys.argv[1], "rb") as wav:
+    Path(sys.argv[2]).write_bytes(wav.readframes(32000))
+PYTHON
+  printf '%s  %s\n' 3888ae92c9c592212752ff0a9922fee6a225e07b7e0cbb5971577cdfd3d955b2 "$OUT_DIR/jfk-2s.pcm" | sha256sum --check
+  chmod 644 "$OUT_DIR/jfk-2s.pcm"
 fi
 install -m 644 "$WORK_DIR/src/LICENSE" "$OUT_DIR/LICENSE.transcribe.cpp"
 install -m 644 "$WORK_DIR/src/ggml/LICENSE" "$OUT_DIR/LICENSE.ggml"
