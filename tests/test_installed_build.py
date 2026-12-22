@@ -101,6 +101,9 @@ def test_private_modules_keep_the_previous_schema_readable_and_verify_upgrades(t
     variants = {f"libggml-cpu-{cpu}.so" for cpu in ("sandybridge", "haswell", "alderlake", "cascadelake")}
     for name in baseline | variants | {"libggml-vulkan.so"}:
         (modules / name).write_bytes(b"kernel")
+    # Shader modules exceed the normal 16 MiB payload limit.
+    with (modules / "libggml-vulkan.so").open("wb") as stream:
+        stream.truncate(17 * 1024 * 1024)
     spectro = build / "src/libzirmeto-spectro.so"
     spectro.write_bytes(b"spectro")
     installed = build / "lib/zirmeto"

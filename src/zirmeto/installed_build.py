@@ -108,13 +108,13 @@ def read(path):
         return decode(stream.read(LIMIT + 1))
 
 
-def file_digest(path):
+def file_digest(path, *, max_bytes=16 * 1024 * 1024):
     digest = hashlib.sha256()
     size = 0
     with _open_regular(path) as stream:
         while data := stream.read(65536):
             size += len(data)
-            if size > 16 * 1024 * 1024:
+            if size > max_bytes:
                 raise OSError("Application identity file exceeds limit")
             digest.update(data)
     return digest.hexdigest()
@@ -128,7 +128,12 @@ def verified(value, root, launcher):
             and file_digest(launcher) == value["launcher"]
             and all(file_digest(Path(root) / name) == digest for name, digest in value["files"].items())
             and all(
-                file_digest(Path(launcher).parent.parent / name) == digest
+                # Vulkan embeds compiled SPIR-V shaders (~42 MiB on x86-64).
+                file_digest(
+                    Path(launcher).parent.parent / name,
+                    max_bytes=(96 if name in value.get("nativeGpuModules", {}) else 16) * 1024 * 1024,
+                )
+                == digest
                 for name, digest in _native_files(value).items()
             )
         )
