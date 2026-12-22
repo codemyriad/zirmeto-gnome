@@ -2271,6 +2271,7 @@ class MeetingPage(Adw.NavigationPage):
         layout = getattr(meeting.turns, "layout", meeting.turns) if self._exact else meeting.turns
         if meeting.lifecycle in ("recording", "saving"):
             layout = ()
+        recording_focused = self.recording is not None and self.recording.contains_focus()
         self._sync_status(meeting, layout)
         if getattr(self, "summary_panel", None):
             self.summary_panel.refresh()
@@ -2319,6 +2320,8 @@ class MeetingPage(Adw.NavigationPage):
             button.set_sensitive(can_play)
         self.seek.set_sensitive(can_play)
         self.player_overlay.set_visible(bool(not self.recording and meeting.has_audio))
+        if recording_focused and self.recording is None:
+            self._focus_reading_surface()
         self._can_play = can_play
         self._can_listen = can_play and not is_transcribing
         self.find_row.set_visible(self._streaming or bool(meeting.words) or bool(self._find_query))

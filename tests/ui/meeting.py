@@ -116,6 +116,26 @@ def check_status_width(page, meeting):
         page.refresh_transcription_progress()
 
 
+def check_recording_focus(window, draft, sync_snapshot):
+    """Keep Space away from header actions when the recording controls go away."""
+    page = window.meeting_page
+    sync_snapshot(draft)
+    until(lambda: page.list.ready and not page.bound)
+    recording = page.recording
+    assert recording.stop.grab_focus()
+    sync_snapshot(replace(draft, lifecycle="saving"))
+    assert not recording.stop.get_sensitive()
+    assert page._focus_in(page.scroller), window.get_focus()
+
+    # Sources remains available while saving, then the strip is removed.
+    assert recording.sources_button.grab_focus()
+    recording.update_status()
+    assert page._focus_in(recording.sources_button)
+    sync_snapshot(replace(draft, lifecycle="saved", has_audio=True))
+    assert page.recording is None
+    assert window.get_focus() is page.play, window.get_focus()
+
+
 def check_live_handoff(window, meeting, sync_snapshot):
     """D130: follow a real scroll anchor and query through Stop and publication."""
     from zirmeto.live_transcript import LiveSegment
@@ -136,6 +156,7 @@ def check_live_handoff(window, meeting, sync_snapshot):
         turns=(),
         preview_turns=(),
     )
+    check_recording_focus(window, draft, sync_snapshot)
     count, target = 360, 174
     # Switching directly from another long, still-transcribing meeting
     # must start at this recording's tail, even when both lists have scrolled.
@@ -154,7 +175,15 @@ def check_live_handoff(window, meeting, sync_snapshot):
     until(lambda: transcript.ready and count - 1 in page.bound)
     assert window.meeting_page is page and page.recording
     assert not page.player_overlay.get_visible() and not window.lookup_action("name-speakers").get_enabled()
-    page.recording.stop.grab_focus()
+
+    # A browser Stop can disable Mark before the first saving snapshot arrives.
+    assert page.recording.mark_button.grab_focus()
+    with patch.object(window.get_application(), "_browser_stops", {str(draft.directory)}):
+        page.recording.update_status()
+        assert not page.recording.mark_button.get_sensitive()
+        assert page._focus_in(transcript), window.get_focus()
+    page.recording.update_status()
+    assert page.recording.stop.grab_focus()
     find_by_keyboard(window)
     subprocess.run(["xdotool", "type", "--clearmodifiers", "Check here"], check=True, timeout=5)
     until(lambda: page.find_entry.get_text() == "Check here")

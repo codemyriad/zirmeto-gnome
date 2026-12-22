@@ -303,8 +303,11 @@ with tempfile.TemporaryDirectory() as tmp:
         app.comfort.tick()
     assert page.check.get_visible() and page.mic_warning.get_visible()
     assert page.others_caption.get_label() == "Listening inside your browser · 4 voices"
-    app.comfort.states[live.key].update(line="errors.diskLow.line", minutes=29)
+    assert page.check.grab_focus()
+    app.comfort.states[live.key].update(silent=False, line="errors.diskLow.line", minutes=29)
     page.update_status()
+    assert not page.check.get_visible()
+    assert window.meeting_page._focus_in(window.meeting_page.scroller), window.get_focus()
     assert page.lines.get_visible()
     # A muted system fallback shows the exact catalog warning on the page
     # and the live pill. Browser-only capture never inherits the sink's mute.

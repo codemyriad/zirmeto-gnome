@@ -272,6 +272,14 @@ class RecordingControls(Gtk.Box):
             self.sources_dialog.update(meeting)
         self.update_status()
 
+    def contains_focus(self):
+        # GTK can still report focus on the hidden Check sound button until the next frame.
+        focus = self.window.get_focus()
+        if focus is None or not focus.get_mapped():
+            return False
+        # The dock is a separate overlay, outside the status strip.
+        return self.page._focus_in(self) or self.page._focus_in(self.dock)
+
     def update_status(self):
         status = self.app.comfort.status(self.meeting)
         sources = self.app.comfort.sources(self.meeting)
@@ -306,6 +314,7 @@ class RecordingControls(Gtk.Box):
             self.stop.update_property([Gtk.AccessibleProperty.LABEL], [stop_label])
         (self.dot.add_css_class if is_stopping else self.dot.remove_css_class)("saving")
         can_act = self.meeting.lifecycle == "recording" and not is_stopping
+        had_focus = self.contains_focus()
         self.stop.set_sensitive(can_act)
         self.page.rename_button.set_sensitive(can_act and self.meeting.metadata_editable)
         self.mark_button.set_sensitive(can_act and self.meeting.metadata_editable)
@@ -348,6 +357,8 @@ class RecordingControls(Gtk.Box):
                 self.lines.append(InlineLine("recording.sourceProblem"))
             # One line per refused side (R79 §3); the fallback line as before.
             self.window.append_refusal_lines(self.lines, refused, signature[2], self.meeting)
+        if had_focus and not self.contains_focus():
+            self.page._focus_reading_surface()
 
     def close(self):
         self._closed = True
