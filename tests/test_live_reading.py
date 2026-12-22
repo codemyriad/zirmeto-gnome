@@ -2,6 +2,8 @@
 """D130: the uncapped recording projection, independent of GTK and the capture clock."""
 
 import time
+import timeit
+from statistics import median
 from types import SimpleNamespace
 
 from zirmeto.i18n import using_language
@@ -125,18 +127,24 @@ def test_eleven_hours_are_searchable_with_near_linear_worker_cost():
         queue = source()
         for i in range(count):
             add(queue, i * 4000, f"Turn {i} has ten words about the upcoming budget review.")
-        start = time.thread_time()
+
+        def read_and_find():
+            reading, _ = LiveReading().read(queue, DIRECTORY, "en")
+            hits, _, highlights = find_in_reading(reading.turns, "budget review", MEETING)
+            assert len(reading.turns) == len(hits) == len(highlights) == count
+            assert hits[0].start_ms == 0 and hits[-1].start_ms == (count - 1) * 4000
+
+        # A full-suite run can charge one sample for collecting objects left by
+        # thousands of other tests. timeit suspends cyclic GC only during each
+        # sample. Each pass still projects and searches the entire history.
+        samples = timeit.repeat(read_and_find, timer=time.thread_time, number=1, repeat=3)
         reading, _ = LiveReading().read(queue, DIRECTORY, "en")
-        hits, _, highlights = find_in_reading(reading.turns, "budget review", MEETING)
-        elapsed = time.thread_time() - start
-        assert len(reading.turns) == len(hits) == len(highlights) == count
-        assert hits[0].start_ms == 0 and hits[-1].start_ms == (count - 1) * 4000
         add(queue, count * 4000, "Newest")
         updated, common = reading.read(queue, DIRECTORY, "en")
         assert common == count and updated.turns[-2] is reading.turns[-1]
-        return elapsed
+        return samples
 
-    # Double the history. Allow GC and allocator variation while catching quadratic scans.
+    # Doubling the history should cost about 2x. A quadratic scan costs 4x.
     small = project(5000)
     large = project(10000)
-    assert large < 3.5 * small + 0.05, (small, large)
+    assert median(large) < 3.5 * median(small), (small, large)
