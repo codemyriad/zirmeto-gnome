@@ -83,6 +83,20 @@ def recognition_cache_model(selected, bundle):
     return recognition_cache.whistle_identity(bundle)
 
 
+def _expected_worker_identities(selected, bundle):
+    # Compute both keys before taking the queue lock. A retry in a fresh
+    # CPU-only process must still match the current on-disk bundle.
+    if selected == cohere_model.MODEL_ID:
+        from .transcribe_runtime import runtime_identities
+
+        requested, cpu = runtime_identities()
+        return (
+            recognition_cache.cohere_identity(cohere_model.MODEL_TAG, requested),
+            recognition_cache.cohere_identity(cohere_model.MODEL_TAG, cpu),
+        )
+    return recognition_cache_model(selected, bundle), None
+
+
 def _worker_reported_identity(client) -> str | None:
     """The modelIdentity reported in the worker's `ready` handshake, when valid."""
     ready = getattr(client, "ready", None)
@@ -820,7 +834,16 @@ class TranscriptionQueue:
         return bool(aliases) and any(alias in members for alias in aliases)
 
     @staticmethod
-    def _identity_matches_expected(client, expected: str | None) -> bool:
+    def _identity_matches_expected(client, identities: tuple[str | None, str | None]) -> bool:
+        expected, cpu = identities
+        ready = getattr(client, "ready", None)
+        if (
+            cpu is not None
+            and isinstance(ready, dict)
+            and ready.get("backend") == "cpu"
+            and (getattr(client, "_cpu_only", False) or ready.get("fallbackStatus"))
+        ):
+            expected = cpu
         reported = _worker_reported_identity(client)
         return not (reported is not None and expected is not None and reported != expected)
 
@@ -976,7 +999,7 @@ class TranscriptionQueue:
                 thread.join(timeout=2.0)
 
     def _claim_warm_client(self, selected: str, directory: Path):
-        expected_identity = recognition_cache_model(selected, self.bundle)
+        expected_identities = _expected_worker_identities(selected, self.bundle)
         with self.lock:
             warm = self._warm_client
             warm_model = self._warm_client_model
@@ -990,7 +1013,7 @@ class TranscriptionQueue:
         if (
             warm_model == selected
             and getattr(warm, "is_alive", lambda: False)()
-            and self._identity_matches_expected(warm, expected_identity)
+            and self._identity_matches_expected(warm, expected_identities)
         ):
             return warm
         with contextlib.suppress(Exception):
@@ -1202,7 +1225,7 @@ class TranscriptionQueue:
             selected = self.models.choice_for_job(**startup) if self.models else "whistle"
             if not selected or not self._follow_still_valid(directory, stop_event, generation):
                 return
-            expected_identity = recognition_cache_model(selected, self.bundle)
+            expected_identities = _expected_worker_identities(selected, self.bundle)
             # Enforce the one-child invariant: claim any idle/warm client under lock,
             # transferring a compatible live worker or reaping incompatible ones off GTK.
             to_close = []
@@ -1222,7 +1245,7 @@ class TranscriptionQueue:
                         client is None
                         and candidate_model == selected
                         and self._client_can_follow(candidate)
-                        and self._identity_matches_expected(candidate, expected_identity)
+                        and self._identity_matches_expected(candidate, expected_identities)
                     ):
                         self._follow_client = candidate
                         self._follow_client_model = candidate_model
@@ -1933,7 +1956,7 @@ class TranscriptionQueue:
                 or selected == MODEL_ID
                 or selected == cohere_model.MODEL_ID
                 and not self.client.is_alive()
-                or not self._identity_matches_expected(self.client, recognition_cache_model(selected, self.bundle))
+                or not self._identity_matches_expected(self.client, _expected_worker_identities(selected, self.bundle))
             ):
                 self.client.close()
                 self.client = None

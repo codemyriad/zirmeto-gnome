@@ -39,11 +39,12 @@ def main(bundle, model_path, runtime_path):
         from zirmeto.recognition_cache import cohere_identity
         from zirmeto.session_follower import StdinLineReader, run_follow_loop
         from zirmeto.speech_pipeline import process_tracks
-        from zirmeto.transcribe_runtime import runtime_identity
+        from zirmeto.transcribe_runtime import runtime_identities
         from zirmeto.worker_diarization import WarmDiarizer
 
-        model_identity = cohere_identity(MODEL_TAG, runtime_identity(runtime_path))
+        requested, cpu = runtime_identities(runtime_path)
         model = pending.result()
+        model_identity = cohere_identity(MODEL_TAG, cpu if model.backend == "cpu" else requested)
     reader = StdinLineReader(sys.stdin)
     prefix_store = {}
     diarization_store = {}

@@ -216,3 +216,50 @@ def test_driver_startup_failure_restarts_once_on_cpu(tmp_path, monkeypatch):
     with pytest.raises(RuntimeError, match="exited"):
         client.start()
     assert calls == ["cpu"]
+
+
+@pytest.mark.parametrize("crashed", [True, False])
+def test_cpu_retry_survives_warm_handoff_and_reuse_until_bundle_changes(tmp_path, monkeypatch, crashed):
+    from zirmeto import cohere_model, recognition_cache
+    from zirmeto.cohere_client import CohereClient, SpeechModelClient
+    from zirmeto.transcription import TranscriptionQueue, _expected_worker_identities
+
+    monkeypatch.delenv("ZIRMETO_TRANSCRIBE_LIB", raising=False)
+    monkeypatch.setenv("ZIRMETO_TRANSCRIBE_BUNDLE", str(tmp_path))
+    monkeypatch.setenv("ZIRMETO_COHERE_BACKEND", "vulkan")
+    for lib in ("libzirmeto_inference.so", "libggml-vulkan.so", "libtranscribe.so"):
+        (tmp_path / lib).write_bytes(b"first")
+    requested, cpu = transcribe_runtime.runtime_identities()
+    assert requested != cpu
+    starts = []
+
+    def start(self):
+        backend = self.worker_environment()["ZIRMETO_COHERE_BACKEND"]
+        starts.append(backend)
+        if crashed and backend == "vulkan":
+            raise RuntimeError("driver exited")
+        self.ready = dict(
+            backend="cpu",
+            fallbackStatus=0 if crashed else 8,
+            modelIdentity=recognition_cache.cohere_identity(cohere_model.MODEL_TAG, cpu),
+        )
+        return self
+
+    monkeypatch.setattr(SpeechModelClient, "start", start)
+    client = CohereClient(tmp_path, tmp_path, tmp_path).start()
+    monkeypatch.setattr(client, "is_alive", lambda: True)
+    queue = TranscriptionQueue(lambda: None, lambda: None, bundle=tmp_path)
+    selected = cohere_model.MODEL_ID
+    try:
+        queue._warm_client, queue._warm_client_model = client, selected
+        assert queue._claim_warm_client(selected, tmp_path) is client
+        assert queue._identity_matches_expected(client, _expected_worker_identities(selected, tmp_path))
+        assert starts == (["vulkan", "cpu"] if crashed else ["vulkan"])
+        client.ready["modelIdentity"] = recognition_cache.cohere_identity(cohere_model.MODEL_TAG, requested)
+        assert not queue._identity_matches_expected(client, _expected_worker_identities(selected, tmp_path))
+        client.ready["modelIdentity"] = recognition_cache.cohere_identity(cohere_model.MODEL_TAG, cpu)
+        (tmp_path / "libtranscribe.so").write_bytes(b"replacement")
+        assert not queue._identity_matches_expected(client, _expected_worker_identities(selected, tmp_path))
+    finally:
+        queue.close()
+        client.close()

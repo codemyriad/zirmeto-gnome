@@ -66,7 +66,11 @@ def requested_backend(runtime=None):
 
 
 def runtime_identity(runtime=None):
-    """Hash the entry point, transcribe.cpp and backend modules used for raw recognition."""
+    return runtime_identities(runtime)[0]
+
+
+def runtime_identities(runtime=None):
+    """Hash once for both the requested backend and a possible CPU retry."""
     lib = library_path(runtime)
     try:
         backend = lib.with_name(LIBRARY_NAME) if is_inference_library(lib) else lib
@@ -82,9 +86,11 @@ def runtime_identity(runtime=None):
             with regular_input(path) as stream:
                 digest.update(os.fsencode(path.name) + b"\0")
                 digest.update(hashlib.file_digest(stream, "sha256").digest())
+        cpu = digest.hexdigest()
         backend_name = requested_backend(runtime)
         if backend_name != "cpu":
             digest.update(b"\0backend=" + backend_name.encode("ascii"))
-        return digest.hexdigest()
+        return digest.hexdigest(), cpu
     except (OSError, ValueError):
-        return f"transcribe.cpp-{TRANSCRIBE_CPP_VERSION}-{TRANSCRIBE_CPP_COMMIT[:12]}"
+        fallback = f"transcribe.cpp-{TRANSCRIBE_CPP_VERSION}-{TRANSCRIBE_CPP_COMMIT[:12]}"
+        return fallback, fallback
