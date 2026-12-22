@@ -29,11 +29,17 @@ ONNX Runtime before loading it. They never preload Whistle's native shim
 or read its recognizer weights. For Whistle itself, the parent still checks
 the entire bundle before setting `LD_PRELOAD` and the child verifies it again.
 
-On machines with more than four physical cores, Cohere can use up to eight
-workers. Each extra worker needs a distinct physical core and room in the
-logical CPU budget after leaving two logical CPUs free. The worker respects
-process affinity and the cgroup CPU quota. If the physical topology is
-unavailable, it keeps the original four-thread ceiling.
+Cohere uses up to four workers on small machines and up to eight on larger
+ones. Workers wait for each other between steps. If one worker has to wait
+for a busy core, the others can spend CPU time waiting for it.
+
+The budget respects process affinity and the cgroup CPU quota. If there are
+at least two usable hardware threads per visible physical core, Cohere can
+use one worker per core. Otherwise it leaves room for two physical cores
+when growing beyond four workers. For example, on six cores with eight
+usable hardware threads it chooses four workers. With all twelve hardware
+threads available it chooses six. If the physical topology is unavailable,
+it keeps the original four-worker ceiling.
 
 On AVX2 CPUs with FMA, the Haswell and Alder Lake modules process 16 frames
 together for Q4_K and Q5_K matrix products. Baseline x86-64, Sandy Bridge

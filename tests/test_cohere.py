@@ -243,9 +243,46 @@ def test_cohere_counts_only_physical_cores_in_the_worker_cpuset(tmp_path, monkey
     assert speech_threads.physical_cores(tmp_path) == 1
 
 
+def test_cohere_reserves_cores_under_partial_smt_and_quota(tmp_path, monkeypatch):
+    for cpu in range(12):
+        topo = tmp_path / f"cpu{cpu}" / "topology"
+        topo.mkdir(parents=True)
+        (topo / "core_id").write_text(str(cpu % 6))
+        (topo / "physical_package_id").write_text("0")
+    count_cores = speech_threads.physical_cores
+    monkeypatch.setattr(speech_threads, "physical_cores", lambda: count_cores(tmp_path))
+    monkeypatch.setattr(speech_threads.os, "cpu_count", lambda: 12)
+    monkeypatch.setattr(speech_threads, "_cgroup_cpu_limit", lambda: None)
+    monkeypatch.setattr(speech_threads, "_affinity", lambda: set(range(8)))
+    assert speech_threads.cohere_threads() == 4
+    assert speech_threads.recognition_threads() == 6
+    monkeypatch.setattr(speech_threads, "_affinity", lambda: set(range(12)))
+    assert speech_threads.cohere_threads() == 6
+    monkeypatch.setattr(speech_threads, "_cgroup_cpu_limit", lambda: 8)
+    assert speech_threads.cohere_threads() == 4
+    monkeypatch.setattr(speech_threads, "_cgroup_cpu_limit", lambda: 3)
+    assert speech_threads.cohere_threads() == 3
+
+
 @pytest.mark.parametrize(
     "cores,logical,expected",
-    [(1, 2, 1), (2, 4, 2), (4, 8, 4), (5, 5, 4), (6, 6, 4), (6, 12, 6), (8, 8, 6), (8, 16, 8), (64, 64, 8)],
+    [
+        (1, 2, 1),
+        (2, 4, 2),
+        (4, 8, 4),
+        (5, 5, 4),
+        (5, 8, 4),
+        (5, 10, 5),
+        (6, 6, 4),
+        (6, 8, 4),
+        (6, 11, 4),
+        (6, 12, 6),
+        (8, 8, 6),
+        (8, 10, 6),
+        (8, 16, 8),
+        (10, 12, 8),
+        (64, 64, 8),
+    ],
 )
 def test_cohere_threads_reserve_headroom_on_larger_cpus(monkeypatch, cores, logical, expected):
     monkeypatch.setattr(speech_threads, "physical_cores", lambda: cores)
