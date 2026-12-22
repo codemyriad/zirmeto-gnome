@@ -1,14 +1,18 @@
 # Zirmeto Inference sources
 
 This is a source snapshot from `codemyriad/zirmeto-inference` at
-`be2db4483b80d664f690cc9534739af635091bbc`.
+`ff910fdb9b050b2f626ceac2ca7a8ef231ed7c95`.
 The offline speech engine builds from these files and the pinned
 transcribe.cpp archive. App builds need no access to the shared
 repository.
 
 The packaged worker targets Linux x86-64 with optional Vulkan. It
-uses the x86-64 patch. The build installs libraries and license files. Other
-platforms have their own integrations and patches.
+applies the x86-64 patch followed by the compact word timing patch.
+The build checks compact word times against the full timing calculation
+with the patched aligner. The synthetic inputs need no model. None of
+the test programs are installed. The two OpenCL test sources and their
+header keep the standalone CMake tests buildable.
+They do not require an OpenCL driver or enable that backend in the app.
 
 ## Refreshing the source
 

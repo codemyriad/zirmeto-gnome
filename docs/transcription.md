@@ -286,6 +286,19 @@ decorative meters are hidden from accessibility and transport icons are named.
 Sequential received-audio rereads also send heartbeats while skipping long quiet
 spans, so useful decode progress cannot look like a silent worker timeout.
 
+## Word times on CPU
+
+For each speech segment, Nano first recognizes the words. Its CPU timing
+pass then computes scores only for the labels in those words and the
+blank between them. The same alignment algorithm still chooses the word
+boundaries. It can round a close decision differently. GPU recognition
+keeps the original timing path. A job that falls back to CPU can use
+compact timing.
+
+The package build applies `patches/ctc.patch` after the x86-64 changes
+and enables `ZI_COMPACT_CTC`. The library digest is part of the segment
+cache key. Previously saved transcripts remain readable.
+
 ## GPU acceleration for Cohere on Linux
 
 The x86-64 Debian and Ubuntu builds include a Vulkan module. To try it,

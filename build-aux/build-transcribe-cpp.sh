@@ -36,18 +36,28 @@ else
 fi
 INFERENCE="$ROOT/third_party/zirmeto-inference"
 for file in "$ROOT/build-aux/transcribe-auto-cjk.patch" \
-            "$INFERENCE"/patches/{transcribe-cpu-pool,cpu-encoder-cancel,cpu,x86_64}.patch; do
+            "$INFERENCE"/patches/{transcribe-cpu-pool,cpu-encoder-cancel,cpu,x86_64,ctc}.patch; do
   patch --batch --fuzz=0 -p1 -d "$WORK_DIR/src" < "$file"
 done
 
 vulkan=${3:-OFF}
 cmake -S "$INFERENCE" -B "$WORK_DIR/build" -G Ninja \
-  -DZI_TRANSCRIBE_SOURCE="$WORK_DIR/src" \
-  -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF -DZI_VULKAN="$vulkan" \
+  -DZI_TRANSCRIBE_SOURCE="$WORK_DIR/src" -DZI_COMPACT_CTC=ON \
+  -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DZI_VULKAN="$vulkan" \
   -DCMAKE_SHARED_LINKER_FLAGS="${LDFLAGS:-} -Wl,--strip-all" \
   -DCMAKE_MODULE_LINKER_FLAGS="${LDFLAGS:-} -Wl,--strip-all"
 
-cmake --build "$WORK_DIR/build" --parallel "${CMAKE_BUILD_PARALLEL_LEVEL:-4}"
+# Only build the packaged libraries and the alignment check.
+targets=(zirmeto_inference transcribe ggml ggml-base
+         ggml-cpu-{x64,sandybridge,haswell,alderlake,cascadelake} zi-ctc)
+if [[ $vulkan == ON ]]; then
+  targets+=(ggml-vulkan)
+fi
+cmake --build "$WORK_DIR/build" --parallel "${CMAKE_BUILD_PARALLEL_LEVEL:-4}" --target "${targets[@]}"
+
+# Check the actual patched aligner before staging any libraries. The test
+# needs no model file, network access or GPU.
+(cd "$WORK_DIR/build" && ctest -R '^compact-ctc$' --no-tests=error --output-on-failure)
 
 mkdir -p "$OUT_DIR"
 install -m 755 "$WORK_DIR/build/lib"/{libzirmeto_inference.so,libtranscribe.so,libggml.so.1,libggml-base.so.1,libggml-cpu-*.so} "$OUT_DIR/"
