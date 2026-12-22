@@ -22,7 +22,8 @@ import gi  # noqa: E402
 gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
 gi.require_version("Gst", "1.0")
-from gi.repository import Adw, Gdk, Gio, GLib, GObject, Gst, Gtk  # noqa: E402
+gi.require_version("GdkX11", "4.0")
+from gi.repository import Adw, Gdk, GdkX11, Gio, GLib, GObject, Gst, Gtk  # noqa: E402
 
 build = Path(os.environ["ZIRMETO_TEST_BUILD"])
 Gio.resources_register(Gio.Resource.load(str(build / "src/zirmeto.gresource")))
@@ -77,6 +78,17 @@ def until(check):
     assert check(), "Meeting GUI condition timed out"
 
 
+def find_by_keyboard(window):
+    """Exercise the actual accelerator. The Library also has a search action."""
+    page = window.meeting_page
+    window.get_display().sync()
+    xid = str(GdkX11.X11Surface.get_xid(window.get_surface()))
+    subprocess.run(["xdotool", "windowfocus", "--sync", xid], check=True, timeout=5)
+    subprocess.run(["xdotool", "key", "--clearmodifiers", "ctrl+f"], check=True, timeout=5)
+    until(lambda: page._focus_in(page.find_entry) or window.search_page is not None)
+    assert window.search_page is None and window.meeting_page is page
+
+
 def check_live_handoff(window, meeting, sync_snapshot):
     """D130: follow a real scroll anchor and query through Stop and publication."""
     from zirmeto.live_transcript import LiveSegment
@@ -115,8 +127,10 @@ def check_live_handoff(window, meeting, sync_snapshot):
     until(lambda: transcript.ready and count - 1 in page.bound)
     assert window.meeting_page is page and page.recording
     assert not page.player_overlay.get_visible() and not window.lookup_action("name-speakers").get_enabled()
-    assert window.activate_action("win.find-in-meeting", None)
-    page.find_entry.set_text("Check here")
+    page.recording.stop.grab_focus()
+    find_by_keyboard(window)
+    subprocess.run(["xdotool", "type", "--clearmodifiers", "Check here"], check=True, timeout=5)
+    until(lambda: page.find_entry.get_text() == "Check here")
     until(lambda: page._find_matches and target in page.bound and page._header_scrolled)
     adj.set_value(transcript.prefix[target] + 8)
     until(lambda: transcript.visible_rows.start == target)
@@ -136,6 +150,9 @@ def check_live_handoff(window, meeting, sync_snapshot):
         assert page._find_matches[0].row_index == target and page.bound[target][1].get_text() == "Check here"
     assert page.recording is None and page.player_overlay.get_visible()
     assert page.transcribing_row.get_mapped() and page.mark_button.get_visible()
+    page.mark_button.grab_focus()
+    find_by_keyboard(window)
+    assert page.find_entry.get_selection_bounds() == (0, len("Check here"))
     assert page.seek_to(5500) and page.player.position == 5500
 
     # Final timings regroup each pair into one speaker turn and place the
@@ -167,6 +184,9 @@ def check_live_handoff(window, meeting, sync_snapshot):
     assert 0 < mapped < target and transcript.visible_rows.start == mapped, (mapped, transcript.visible_rows)
     assert page._find_matches[0].row_index == mapped and page.follow_live_button.get_visible()
     assert 'underline="single"' in page.bound[mapped][1].get_label()
+    assert page.bound[mapped][1].get_selectable()
+    page.mark_button.grab_focus()
+    find_by_keyboard(window)
     assert window.lookup_action("name-speakers").get_enabled()
     assert page._live is None and page.transcribing_row.get_visible()
     sync_snapshot(replace(running, transcript="done"))
@@ -324,7 +344,7 @@ with tempfile.TemporaryDirectory() as temporary:
     # WP3 Find in this meeting: Ctrl+F focuses, highlights active + passive hits, steps and clears.
     assert page.find_row.get_visible() and page.find_shortcut_badge.get_visible()
     assert page.find_shortcut_badge.get_label() == "Ctrl+F"
-    window.activate_action("win.find-in-meeting", None)
+    find_by_keyboard(window)
     until(lambda: page.find_bar.has_css_class("focused") and not page.find_shortcut_badge.get_visible())
     page.find_entry.set_text("migration")
     until(lambda: page.find_count_label.get_visible() and page.find_count_label.get_label() == "1 of 2")

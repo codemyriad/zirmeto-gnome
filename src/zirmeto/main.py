@@ -206,7 +206,8 @@ class ZirmetoApplication(Adw.Application):
         self.set_accels_for_action("win.skip-forward", ["Right"])
         self.set_accels_for_action("win.back-library", ["<alt>Left"])
         self.set_accels_for_action("win.rename", ["F2"])
-        self.set_accels_for_action("win.search", ["<primary>f"])
+        # One accelerator routes to the open meeting or, otherwise, Library search.
+        self.set_accels_for_action("win.find-in-meeting", ["<primary>f"])
         self.set_accels_for_action("win.export", ["<primary><shift>e"])
         self.set_accels_for_action("win.mark-moment", ["<primary><shift>m"])  # D116
 

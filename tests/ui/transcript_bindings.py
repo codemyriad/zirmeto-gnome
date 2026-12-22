@@ -74,6 +74,7 @@ def meeting_bindings():
         _active_word_index=0,
         _can_listen=True,
         _exact=False,
+        _streaming=False,
         narrow=False,
         _highlighted_rows=frozenset(),
         _header_signature=None,
@@ -175,19 +176,25 @@ def library_bindings():
         player=SimpleNamespace(stop=Mock(), playing=False),
         listen=SimpleNamespace(stop=Mock()),
         _refresh_export=Mock(),
+        _update_live=Mock(),
         _recording_line=lambda *_: None,
-        _show_right_meeting=lambda value: shown.append(value.key),
+        _show_right_meeting=shown.append,
         _close_right_meeting=lambda: closed.append(True),
     )
 
     LibraryWindow._selected(window, None, SimpleNamespace(meeting=meeting))
-    assert window.selected is meeting and shown == [meeting.key] and not closed
+    assert window.selected is meeting and shown == [meeting] and not closed
     LibraryWindow._selected(window, None, None)
     assert window.selected is None and closed == [True]
     live = replace(meeting, lifecycle="recording")
+    app._pending_recording = str(live.directory)
     LibraryWindow._selected(window, None, SimpleNamespace(meeting=live))
-    assert window.selected is live and len(closed) == 2 and shown == [meeting.key]
-    print("PASS synchronous Library GTK bindings: saved detail mount, empty deselection, and live guard", flush=True)
+    assert window.selected is live and len(closed) == 2 and shown == [meeting]
+    app._pending_recording = None
+    LibraryWindow._selected(window, None, SimpleNamespace(meeting=live))
+    assert shown == [meeting, live] and len(closed) == 2
+    window._update_live.assert_called_once()
+    print("PASS synchronous Library GTK bindings: saved and live detail, empty deselection, startup guard", flush=True)
 
 
 def check_transcript_bindings():

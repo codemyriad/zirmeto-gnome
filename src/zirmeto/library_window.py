@@ -258,17 +258,6 @@ class LibraryWindow(Adw.ApplicationWindow):
         rate = Gio.SimpleAction.new_stateful("rate", GLib.VariantType.new("s"), GLib.Variant("s", "1"))
         rate.connect("change-state", self._change_rate)
         self.add_action(rate)
-        find_shortcut = Gtk.ShortcutController(
-            scope=Gtk.ShortcutScope.MANAGED,
-            propagation_phase=Gtk.PropagationPhase.CAPTURE,
-        )
-        find_shortcut.add_shortcut(
-            Gtk.Shortcut.new(
-                Gtk.KeyvalTrigger.new(Gdk.KEY_f, Gdk.ModifierType.CONTROL_MASK),
-                Gtk.CallbackAction.new(lambda *_: self._find_in_meeting()),
-            )
-        )
-        self.add_controller(find_shortcut)
         target = Gtk.DropTarget.new(Gdk.FileList, Gdk.DragAction.COPY)
         target.set_preload(True)
         target.connect("enter", self._drag_enter)

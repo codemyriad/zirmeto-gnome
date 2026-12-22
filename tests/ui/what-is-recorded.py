@@ -222,10 +222,9 @@ with tempfile.TemporaryDirectory() as temporary:
 
     # The row can even be scanned before the recorder is active: the scan
     # shows an ordinary meeting. The one-second activity tick replays that
-    # stale snapshot after the start is reported. It must not open that row
-    # as a meeting page (the GNOME 50 indicator gate saw this, #172): the
-    # Recording page opens from a live scan. Hold the recorder's preparation
-    # until the Library has scanned the stale row; no timing guess.
+    # stale snapshot after the start is reported. The page must wait for a
+    # live scan before opening (#172). Hold preparation until the stale scan,
+    # then hold newer scans until the activity tick has replayed that row.
     held, prepared = {}, NativeRecorder._prepared
     delivered = window.monitor.callback
 
@@ -237,6 +236,7 @@ with tempfile.TemporaryDirectory() as temporary:
     def scanned(*args):
         delivered(*args)
         if "args" in held and stale(held["args"][1].result()[0].directory):
+            window.monitor.callback = lambda snapshot: held.update(latest=snapshot)
             prepared(*held.pop("args"))
 
     def gated(recorder, future, test):
@@ -256,11 +256,17 @@ with tempfile.TemporaryDirectory() as temporary:
                 # The activity tick's replay of the snapshot it already has.
                 window._updated(window._source_snapshot or window.snapshot)
                 page = window.meeting_page
-                replayed.append(page is None or page.meeting.directory != early.session.directory)
+                replayed.append(
+                    stale(early.session.directory)
+                    and (page is None or page.meeting.directory != early.session.directory)
+                )
 
             early.connect("started", started)
             until(lambda: bool(replayed))
         assert replayed == [True], "A stale, non-live row never opens as a meeting page"
+        window.monitor.callback = delivered
+        if "latest" in held:
+            delivered(held.pop("latest"))
         until(
             lambda: (
                 window.recording_controls is not None
