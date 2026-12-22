@@ -4,12 +4,30 @@
 import ctypes as C
 import hashlib
 import os
+import subprocess
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
 
 from zirmeto import cohere, cohere_abi, transcribe_runtime
+
+
+def test_inference_snapshot_contains_only_reviewed_sources():
+    root = Path(__file__).resolve().parents[1] / "third_party" / "zirmeto-inference"
+    listed = set()
+    for line in (root / "sources.sha256").read_text().splitlines():
+        expected, name = line.split("  ")
+        path = root / name
+        assert path.resolve().is_relative_to(root) and not path.is_symlink()
+        assert path.suffix in {".c", ".cpp", ".h", ".cmake", ".patch", ".txt"}
+        assert hashlib.sha256(path.read_bytes()).hexdigest() == expected
+        listed.add(name)
+    assert {"CMakeLists.txt", "inference.c", "patches/x86_64.patch", "tests/x86_64.cpp"} <= listed
+    if (root.parents[1] / ".git").exists():
+        tracked = subprocess.check_output(["git", "ls-files"], cwd=root, text=True)
+        assert set(tracked.splitlines()) == listed | {"README.md", "sources.sha256"}
 
 
 @pytest.fixture
