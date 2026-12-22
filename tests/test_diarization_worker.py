@@ -25,7 +25,8 @@ def native(monkeypatch):
     calls = []
 
     class Native:
-        def __init__(self, *_args):
+        def __init__(self, model, runtime, threads):
+            assert threads == 3
             calls.append("construct")
 
         def infer(self, samples, _notify):
@@ -39,6 +40,7 @@ def native(monkeypatch):
         def close(self):
             calls.append("close")
 
+    monkeypatch.setattr(worker, "final_diarization_threads", lambda: 3)
     monkeypatch.setitem(sys.modules, "zirmeto.nemotron", types.SimpleNamespace(Nemotron=Native))
     return calls
 

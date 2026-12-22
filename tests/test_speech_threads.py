@@ -16,6 +16,16 @@ from zirmeto import parakeet, speech_threads, whistle_client
 
 
 @pytest.mark.parametrize(
+    "physical,available,expected",
+    [(1, 1, 1), (2, 4, 2), (3, 6, 3), (4, 4, 2), (4, 8, 4), (5, 5, 3), (6, 8, 4), (32, 64, 4)],
+)
+def test_final_diarization_reserves_headroom_and_caps_at_four(monkeypatch, physical, available, expected):
+    monkeypatch.setattr(speech_threads, "physical_cores", lambda: physical)
+    monkeypatch.setattr(speech_threads, "available_cpus", lambda: available)
+    assert speech_threads.final_diarization_threads() == expected
+
+
+@pytest.mark.parametrize(
     "cores,expected", [(None, 2), (1, 2), (2, 2), (3, 2), (4, 2), (5, 3), (8, 6), (10, 8), (64, 8)]
 )
 def test_policy_uses_usable_cpu_budget_with_minimum_and_cap(monkeypatch, cores, expected):

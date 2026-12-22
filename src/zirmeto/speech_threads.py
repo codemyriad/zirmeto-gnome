@@ -95,6 +95,11 @@ def physical_cores(cpu_root=Path("/sys/devices/system/cpu")):
     return min(4, max(1, limit // 2))
 
 
+def final_diarization_threads():
+    """Bound CPU work when a finished recording needs a new speaker model."""
+    return min(4, physical_cores(), recognition_threads())
+
+
 def cohere_threads():
     """Keep ggml's spin barriers within the worker's physical cores."""
     cores = physical_cores()

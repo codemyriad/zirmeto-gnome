@@ -15,7 +15,7 @@ from .whistle_worker import PRIVACY
 
 
 class Nemotron:
-    def __init__(self, model, runtime):
+    def __init__(self, model, runtime, threads=2):
         if any(os.environ.get(key) != value for key, value in PRIVACY.items()):
             raise RuntimeError("Speech privacy flags must be set before loading Nemotron")
         self._model_sig = verify_model(model)
@@ -49,7 +49,7 @@ class Nemotron:
         self.config = config = Config()
         self.model_bytes = os.fsencode(Path(model).resolve(strict=True) / "model.int8.onnx")
         config.segmentation.pyannote.model = self.model_bytes
-        config.segmentation.num_threads = 2
+        config.segmentation.num_threads = threads
         config.segmentation.provider = b"cpu"
         config.min_duration_on, config.min_duration_off = 0.3, 0.5
         self.handle = api.SherpaOnnxCreateOfflineSpeakerDiarization(C.byref(config))

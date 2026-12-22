@@ -13,6 +13,7 @@ from .diarization import group_tracks
 from .nemotron_model import MODEL_TAG, model_signature_matches
 from .received import regular_input
 from .sherpa_runtime import runtime_signature_matches
+from .speech_threads import final_diarization_threads
 
 PARAMS = dict(minDurationOn=0.3, minDurationOff=0.5)
 FORMAT = "cassini.speaker-turns.v1"
@@ -343,7 +344,11 @@ def run(tracks, options, notify, *, statvfs=None, diarization_store=None, warm_d
                             if model is None:
                                 from .nemotron import Nemotron
 
-                                model = Nemotron(options["modelPath"], options["runtimePath"])
+                                # Only a fresh session can change thread count. Reuse an
+                                # already warm live session without reloading the model.
+                                model = Nemotron(
+                                    options["modelPath"], options["runtimePath"], final_diarization_threads()
+                                )
                             import numpy as np
 
                             # Mapping stays owned by this block, and all C pointers
