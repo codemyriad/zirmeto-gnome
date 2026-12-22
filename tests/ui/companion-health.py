@@ -107,6 +107,27 @@ assert dialog.done.get_sensitive() and not dialog.health_rows and not dialog.hea
 observe([peer(version="0.2.18")])
 assert dialog.done.get_sensitive(), "Version wording cannot gate recording capability or self-check"
 assert text("setup.companion.outdated", version="0.2.18") in labels(dialog.health_box)
+# An unpacked manifest can advance while Chrome keeps the old worker. Reload
+# the existing extension once idle. Loading a new copy could discard grants.
+controller.bundled_version = "0.2.53"
+cached = dict(peer(version="0.2.53"), automaticVerified=False)
+observe([cached])
+messages = labels(dialog.health_box)
+assert dialog.health_scroller.get_visible() and dialog.done.get_sensitive()
+assert any("chrome://extensions/" in label and "Reload" in label for label in messages)
+assert text("setup.companion.setUpAgain") not in messages
+assert text("setup.companion.autoUnverified") not in messages
+assert not dialog.local_add.get_visible() and not dialog.health_rows
+observe([dict(cached, capabilities=[])])
+assert text("setup.companion.setUpAgain") not in labels(dialog.health_box)
+assert not dialog.done.get_sensitive(), "Reload guidance cannot replace the capability check"
+observe([dict(cached, browser="Edge", id="edge-profile"), peer(version="0.2.53")])
+assert any("edge://extensions/" in label for label in labels(dialog.health_box))
+assert not any("chrome://extensions/" in label for label in labels(dialog.health_box))
+observe([peer(version="0.2.53", caps=["multi-stream-v1", "calls-v2"])])
+assert not dialog.health_scroller.get_visible() and not labels(dialog.health_box)
+assert dialog.local_add.get_visible()
+controller.bundled_version = "0.2.20"
 unavailable = dict(tabId=7, state="unavailable", hookSeen=False, relayAlive=False)
 observe([peer(value=health("unavailable", [unavailable]))])
 assert dialog.done.get_sensitive() and not dialog.health_rows, "calls-v2 health never asks for a tab reload"
@@ -132,6 +153,4 @@ assert not dialog.done.get_sensitive() and not dialog.health_rows and not dialog
 dialog.discard()
 controller.close()
 window.close()
-print(
-    "PASS companion health: connected + files, every profile, diagnostic version, idle silence, no reload guidance, light/dark"
-)
+print("PASS companion health: files, per-profile extension reload, no tab reload guidance, light/dark")

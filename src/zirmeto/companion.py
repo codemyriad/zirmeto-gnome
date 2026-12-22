@@ -134,8 +134,9 @@ def open_add(browser, *, launch=subprocess.Popen):
     return open_url(browser, ADD_URL, launch=launch)
 
 
-def extensions_address(browser):
-    scheme = {"Edge": "edge", "Brave": "brave"}.get(browser.name, "chrome")
+def extensions_address(browser: Browser | str):
+    name = browser if isinstance(browser, str) else browser.name
+    scheme = {"Edge": "edge", "Brave": "brave"}.get(name, "chrome")
     return f"{scheme}://extensions/"
 
 

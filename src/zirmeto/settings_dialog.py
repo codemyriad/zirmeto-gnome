@@ -1163,6 +1163,11 @@ class SettingsDialog(Adw.PreferencesDialog):
         self.browser_remove.connect("clicked", self._remove_companion)
         self.browser.add_suffix(self.browser_remove)
         group.add(self.browser)
+        # Connected users normally never revisit the setup dialog.
+        self.browser_reload = Gtk.Label(
+            wrap=True, xalign=0, selectable=True, visible=False, css_classes=["dim-label", "preferences-caption"]
+        )
+        group.add(self.browser_reload)
         # Shown after Remove…: the one-line how-to, then where the copied address goes (D39.1).
         self.remove_help = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4, visible=False)
         self.remove_help.append(caption(REMOVE_HOW_TO))
@@ -1187,7 +1192,7 @@ class SettingsDialog(Adw.PreferencesDialog):
         return None, connected, connected, names
 
     def render_browser(self):
-        from .browser_connection import add_text, state_text
+        from .browser_connection import add_text, extension_reload_hint, state_text
         from .companion_bundle import store_listing_public
 
         state, connected, set_up, names = self._companion()
@@ -1202,6 +1207,13 @@ class SettingsDialog(Adw.PreferencesDialog):
         else:
             title = state_text(state)
         self.browser.set_title(title)
+        hints = []
+        if connected and state:
+            for peer in state.get("peers", ()):
+                if hint := extension_reload_hint(peer, state.get("bundledVersion")):
+                    hints.append(hint)
+        self.browser_reload.set_label("\n".join(dict.fromkeys(hints)))
+        self.browser_reload.set_visible(bool(hints))
         set_dot(self.browser_dot, connected)
         self.browser_setup.set_visible(bool(state and state["phase"] == "failed"))
         # D-1162 (L-90): "Not set up" always has its action on the row, a neutral button. Without a

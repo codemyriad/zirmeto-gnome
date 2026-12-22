@@ -4,6 +4,7 @@ data/io.codemyriad.Zirmeto.metainfo.xml.in
 data/io.codemyriad.Zirmeto.gschema.xml
 src/shortcuts-dialog.ui
 src/zirmeto/main.py
+src/zirmeto/browser_connection.py
 src/zirmeto/meeting_text.py
 src/zirmeto/export_dialog.py
 src/zirmeto/library_window.py

@@ -203,3 +203,12 @@ msgstr "Gravação recuperada"
 
 msgid "Probably crosstalk"
 msgstr "Provável sobreposição de vozes"
+
+#. {address} is the browser’s Extensions page. Reload is the action on the existing extension.
+#, python-brace-format
+msgid ""
+"To finish updating, wait until calls end and recordings are saved. "
+"Open {address} and click Reload on the Zirmeto extension."
+msgstr ""
+"Para concluir a atualização, aguarde até que as chamadas terminem e as gravações sejam salvas. "
+"Abra {address} e clique em Recarregar na extensão do Zirmeto."

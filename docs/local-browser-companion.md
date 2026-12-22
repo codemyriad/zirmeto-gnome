@@ -43,9 +43,11 @@ preferences, policies or extension databases.
    entry and folder. Removing the extension or using **Load unpacked** again
    can lose grants or change the folder.
 4. Confirm the expected version and check **Preferences → Browser companion**
-   in Zirmeto. If the browser is disconnected or automatic detection is still
-   unverified, keep the update unconfirmed. Reopen meeting tabs only after
-   Reload. Use a private test call before relying on the update.
+   in Zirmeto. A connected browser can still show a Reload instruction if
+   Chrome is using cached code. The instruction should disappear after Reload.
+   Keep the update unconfirmed if the instruction persists, the browser
+   disconnects or automatic detection remains unverified. Reopen meeting tabs
+   only after Reload. Use a private test call before relying on the update.
 
 For a release check, open **Inspect views → service worker** on that same
 extension card. Read `chrome.runtime.id` and `chrome.runtime.getManifest().version`

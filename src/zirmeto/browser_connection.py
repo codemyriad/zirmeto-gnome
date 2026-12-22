@@ -10,9 +10,22 @@ import threading
 from concurrent.futures import Future
 
 from . import companion
+from .browser_health import needs_extension_reload
+from .i18n import gettext as _
 from .strings import text
 
 LOG = logging.getLogger(__name__)
+
+
+def extension_reload_hint(peer, bundled):
+    if not needs_extension_reload(peer, bundled):
+        return ""
+    # Translators: {address} is the browser's Extensions page. Reload is the
+    # action on the existing unpacked extension, not on a meeting tab.
+    return _(
+        "To finish updating, wait until calls end and recordings are saved. "
+        "Open {address} and click Reload on the Zirmeto extension."
+    ).format(address=companion.extensions_address(peer.get("browser") or "Chrome"))
 
 
 def state_text(state):

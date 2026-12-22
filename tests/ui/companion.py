@@ -352,6 +352,26 @@ with tempfile.TemporaryDirectory() as temporary, contextlib.ExitStack() as clean
         assert dialog.connect_caption.get_label() == "Connected to Chrome"
         assert settings.browser.get_title() == "Connected to Chrome"
         assert not settings.browser_setup.get_visible() and not settings.browser_add.get_visible()
+        # A fresh manifest with the old worker is still connected. The idle
+        # update guidance belongs in Preferences as well as in setup.
+        hello = dict(
+            type="hello",
+            version=1,
+            extensionVersion=app.browser_connection.bundled_version,
+            installType="development",
+            filesOk=True,
+        )
+        send_packet(stream, dict(hello, capabilities=["multi-stream-v1"]))
+        send_packet(stream, dict(type="status", recording=False))
+        until(settings.browser_reload.get_visible)
+        hint = settings.browser_reload.get_label()
+        assert "chrome://extensions/" in hint and "Reload" in hint and hint in visible_labels(dialog)
+        assert not settings.browser_add.get_visible() and not settings.browser_setup.get_visible()
+        send_packet(stream, dict(hello, capabilities=["multi-stream-v1", "calls-v2"]))
+        send_packet(stream, dict(type="configured", capabilities=["calls-v2"]))
+        send_packet(stream, dict(type="status", recording=False))
+        until(lambda: not settings.browser_reload.get_visible() and not dialog.health_scroller.get_visible())
+        assert dialog.done.get_sensitive()
         # Existing connected users can explicitly load the app's stable copy,
         # including when the public-store build flag is off.
         companion_bundle.store_listing_public = lambda: False
