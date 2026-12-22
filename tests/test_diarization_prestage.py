@@ -645,6 +645,7 @@ def test_scratch_budget_shortfall_and_low_memory_skip_cleanly_without_disturbing
         mem_available=lambda: 2 * 1024**3,
     )
     assert DeterministicNemotron.constructs == constructs_before + 1
+    assert warm.model.threads == 2
     warm.model_sig = (("model.int8.onnx", 1, 10, 20),)
     with pytest.MonkeyPatch.context() as mp:
         mp.setattr(nemotron_model, "model_signature_matches", lambda *_a: False)

@@ -14,9 +14,13 @@ and speaker names intact.
 
 For new write-down jobs, both speech engines run diarization after recognition
 in their speech child. The configuration is zero-initialized except for the
-Nemotron model path, CPU provider, two threads and minimum on/off durations of
-0.3/0.5 seconds. There is no extra VAD or clustering stage. The C layouts are
-checked against the pinned header by the existing compiled ABI test.
+Nemotron model path, CPU provider, thread count and minimum on/off durations of
+0.3/0.5 seconds. A new session for a finished recording uses up to four CPU
+threads, capped by the available physical cores and the recognition worker's
+CPU budget. A session opened during recording keeps its two threads when
+reused for the final transcript. There is no extra VAD or clustering
+stage. The existing compiled ABI test checks the C layouts against the pinned
+header.
 
 D11 groups are preserved. System sound, browser mixed-audio sources, locally
 transcribed received audio and a sole microphone group are eligible. A browser remote group is eligible only when it is the sole remote group and

@@ -118,9 +118,10 @@ class DeterministicNemotron:
     infers = 0
     closes = 0
 
-    def __init__(self, model_path, runtime_path):
+    def __init__(self, model_path, runtime_path, threads=2):
         if os.environ.get("ZIRMETO_FAKE_NEMOTRON_FAIL_INIT") == "1":
             raise RuntimeError("Simulated Nemotron init failure")
+        self.threads = threads
         type(self).constructs += 1
         self.model_path = str(model_path)
         self.runtime_path = str(runtime_path)
