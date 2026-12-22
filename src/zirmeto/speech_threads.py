@@ -105,9 +105,14 @@ def cohere_threads():
     cores = physical_cores()
     if cores <= 4:
         return cores
-    # Grow past the original four workers only within D92's logical CPU
-    # budget. Never count an SMT sibling as another physical core.
-    return min(cores, max(4, recognition_threads()))
+    # When only some cores have a second usable hardware thread, the
+    # logical budget can let ggml occupy every core. A delayed worker
+    # then leaves its peers spinning at the next barrier. Leave two
+    # cores free above the original four-worker floor in that case.
+    usable = available_cpus()
+    if usable < 2 * cores:
+        return min(8, max(4, min(cores, usable) - 2))
+    return min(8, cores)
 
 
 def background_worker_priority():
