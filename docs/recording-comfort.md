@@ -1,10 +1,17 @@
-# Recording page and recording with Zirmeto hidden
+# Recording on the Meeting page and with Zirmeto hidden
 
-W4-1 implements boards 11/12 and 15/16 with the shared copy catalog. The live
-Recording page opens from the Library row or timer pill and after native capture
-starts. Title edits and each note line are stored in app-owned meeting.json;
-notes retain the first-keystroke time while edited. No session/audio bytes are
-rewritten. Text focus preserves spaces and arrow keys for editing.
+Opening the active Library row, clicking the timer or starting native capture
+opens the same `MeetingPage` used for transcription and playback (D130).
+`RecordingControls` provides the timer, levels and **Sources** menu below the
+header. The silent microphone warning stays visible with the menu closed.
+**Stop** and **Mark a moment** stay in the bottom dock. While this meeting is
+open, the sidebar shows its timer and leaves **Stop** in the dock.
+
+On Stop the page retains its [transcript](exact-transcript.md), scroll position,
+Find field and marked moments. A mark with matching speech scrolls to it during
+capture. Without matching speech only the remove action is available. When the
+player is available, a mark seeks to its timestamp, including during transcription.
+Speaker labels are read-only during capture.
 
 Native microphone/system meters use actual GStreamer levels; browser meters
 read at most one second of complete PCM per validated active track. Remote
@@ -33,21 +40,25 @@ when meeting inventory is absent, and requires the broker's stopped state before
 starting writing down. This changes app/broker IPC only, not the extension or
 shared browser protocol.
 
-Run checks with the established private harnesses:
+Run the relevant checks in the private harnesses.
 
 ```sh
 ZIRMETO_TEST_BUILD="$PWD/_build-shot" build-aux/ux-screenshot.sh tests/ui/recording.py /tmp/recording.png
+ZIRMETO_TEST_BUILD="$PWD/_build-shot" build-aux/ux-screenshot.sh tests/ui/meeting.py /tmp/meeting.png
+ZIRMETO_TEST_BUILD="$PWD/_build-shot" build-aux/ux-screenshot.sh tests/ui/moments.py /tmp/moments.png
 tests/recording/run.sh /usr/bin/python3 tests/recording/comfort.py --build _build-shot
 ZIRMETO_TEST_BUILD="$PWD/_build-shot" tests/recording/run.sh node tests/recording/app-control.mjs
 build-aux/ux-boards.sh _install-shot/bin/zirmeto /tmp/ux-boards
 ```
 
-The first proof exercises portal wire requests (including immediate responses,
-denial, activation and cleanup), actual GNotification payloads/actions, title and
-pinned-note persistence, silent/disk UI, and browser-only hidden capture with a
-newly joined track. The Pulse proof uses real private sound, keyboard events,
-portal activation and notification actions, one disk warning, allowed low-space
-start, reserve stop, and the final keystroke surviving quit. It allows a fresh
+The recording test exercises portal wire requests (including immediate responses,
+denial, activation and cleanup), actual GNotification payloads/actions, title
+edits, a 10,000-segment live transcript, silent/disk UI, and browser-only hidden
+capture with a newly joined track. The Meeting test follows a Find result from
+capture through publication. The moments test checks previews, removal and the
+switch from scrolling to seeking. The Pulse test uses private sound, keyboard
+events, portal activation and notification actions. It checks the disk warning,
+low-space start, reserve stop and the final keystroke surviving quit. It allows a fresh
 window after hidden capture completion. The extension proof retains real
 Chromium/app Record/Stop, automatic recording, notification Stop and saved WAVs.
 
@@ -74,18 +85,18 @@ completion with a delayed writing-down job, Keep recording with two windows,
 reopening two hidden windows, and interrupted native finalization. The browser
 stop unit cases cover a concurrent completed stop and an already-running save.
 
-Live note editing maps body edits independently of the displayed timestamp spans:
-splitting a line timestamps the new line, typing before a timestamp edits that
-note's body, and multi-line deletion/undo retains the intended bodies and times.
-Pending title/note drafts belong to the application editor, so reopening before
-a scanner debounce or receiving an old activity snapshot cannot replace an edit.
-Failed saves retain their dirty fields for retry. Titles use the schema's
-500-character limit in the entry and writer, preserving batched notes.
+The application serializes title and marked-moment edits on the same worker.
+The inline title editor debounces changes during capture and flushes pending
+text before Stop. The application retains the draft until a scan confirms the
+edit, so reopening the page or receiving an older snapshot preserves the title.
+The entry and writer enforce the schema's 500-character limit and preserve
+existing notes in `meeting.json`. Text focus keeps spaces and arrow keys in the
+editor and disables the `Ctrl+Shift+M` shortcut.
 
 Missing desktop sound settings are caught as a launch diagnostic. Native capture
-notifications also work when the Library window is absent. Recording-page Space
-cannot play a previously selected meeting, Export follows pushed-page state,
-and repeated browser Stop buttons are disabled while their save is pending.
+notifications also work when the Library window is absent. During capture,
+Space cannot play a previously selected meeting. Export follows the displayed
+meeting state and browser Stop buttons are disabled while a save is pending.
 The default native capture path was already canonicalized by #35; a regression
 asserts this under a symlinked Library.
 When the only visible window is a legacy player, it cannot take over browser
