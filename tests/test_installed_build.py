@@ -81,7 +81,7 @@ def test_identity_is_deterministic_and_hashes_every_input(tmp_path):
     assert third["buildId"] != first["buildId"]
 
 
-@pytest.mark.parametrize("changed", ["libggml-cpu-haswell.so", "libggml-vulkan.so"])
+@pytest.mark.parametrize("changed", ["libggml-cpu-haswell.so", "libggml-vulkan.so", "jfk-2s.pcm"])
 def test_private_modules_keep_the_previous_schema_readable_and_verify_upgrades(tmp_path, changed):
     from zirmeto.installed_build import verified
 
@@ -99,7 +99,8 @@ def test_private_modules_keep_the_previous_schema_readable_and_verify_upgrades(t
         "LICENSE.ggml",
     }
     variants = {f"libggml-cpu-{cpu}.so" for cpu in ("sandybridge", "haswell", "alderlake", "cascadelake")}
-    for name in baseline | variants | {"libggml-vulkan.so"}:
+    gpu = {"libggml-vulkan.so", "jfk-2s.pcm"}
+    for name in baseline | variants | gpu:
         (modules / name).write_bytes(b"kernel")
     # Shader modules exceed the normal 16 MiB payload limit.
     with (modules / "libggml-vulkan.so").open("wb") as stream:
@@ -119,7 +120,7 @@ def test_private_modules_keep_the_previous_schema_readable_and_verify_upgrades(t
     assert len(first["nativeFiles"]) <= 8
     assert {Path(p).name for p in first["nativeFiles"]} == baseline | {spectro.name}
     assert {Path(p).name for p in first["nativeCpuModules"]} == variants
-    assert {Path(p).name for p in first["nativeGpuModules"]} == {"libggml-vulkan.so"}
+    assert {Path(p).name for p in first["nativeGpuModules"]} == gpu
     fields = {k: v for k, v in first.items() if k != "buildId"}
     assert (
         first["buildId"]

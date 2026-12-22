@@ -25,6 +25,37 @@ def configure_job(model, message, prefix_store):
     model.transcript_style = style
 
 
+def check_vulkan_decode(model, runtime_path):
+    """Exercise the graphics driver before the parent can send any recording."""
+    if model.backend != "vulkan":
+        return
+
+    import hashlib
+    import re
+
+    from zirmeto.file_checks import regular_input
+    from zirmeto.transcribe_runtime import library_path
+
+    # Only ever decode the first two seconds of the public, pinned 16 kHz sample.
+    with regular_input(library_path(runtime_path).with_name("jfk-2s.pcm")) as source:
+        data = source.read(64001)
+    if hashlib.sha256(data).hexdigest() != "3888ae92c9c592212752ff0a9922fee6a225e07b7e0cbb5971577cdfd3d955b2":
+        raise ValueError("Invalid Vulkan test sample")
+
+    import numpy as np
+
+    result = model.transcribe(np.frombuffer(data, dtype="<i2").astype(np.float32) / 32768.0)
+    expected = ["and", "so", "my", "fellow", "americans"]
+    words = result["words"]
+    if re.findall(r"\w+", result["text"].lower()) != expected or len(words) != len(expected):
+        raise ValueError("Vulkan test transcript mismatch")
+    end = 0.0
+    for word, token in zip(words, expected, strict=True):
+        if re.findall(r"\w+", word["word"].lower()) != [token] or not end <= word["start"] < word["end"] <= 2.0:
+            raise ValueError("Vulkan test word or timing mismatch")
+        end = word["end"]
+
+
 def main(bundle, model_path, runtime_path):
     if any(os.environ.get(key) != value for key, value in PRIVACY.items()):
         raise RuntimeError("Speech privacy flags must be set before loading Cohere Transcribe")
@@ -44,6 +75,7 @@ def main(bundle, model_path, runtime_path):
 
         requested, cpu = runtime_identities(runtime_path)
         model = pending.result()
+        check_vulkan_decode(model, runtime_path)
         model_identity = cohere_identity(MODEL_TAG, cpu if model.backend == "cpu" else requested)
     reader = StdinLineReader(sys.stdin)
     prefix_store = {}

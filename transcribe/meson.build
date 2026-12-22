@@ -22,7 +22,7 @@ transcribe_bundle = custom_target('transcribe-cpu',
     'libggml-cpu-x64.so', 'libggml-cpu-sandybridge.so', 'libggml-cpu-haswell.so',
     'libggml-cpu-alderlake.so', 'libggml-cpu-cascadelake.so',
     'LICENSE.transcribe.cpp', 'LICENSE.ggml',
-  ] + (vulkan ? ['libggml-vulkan.so'] : []),
+  ] + (vulkan ? ['libggml-vulkan.so', 'jfk-2s.pcm'] : []),
   command: [find_program('../build-aux/build-transcribe-cpp.sh'), '@OUTDIR@', '@INPUT@', vulkan ? 'ON' : 'OFF'],
   depend_files: files(
     '../build-aux/build-transcribe-cpp.sh', '../build-aux/transcribe-cache.sh', '../build-aux/transcribe-auto-cjk.patch',

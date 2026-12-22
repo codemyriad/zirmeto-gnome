@@ -40,7 +40,8 @@ def generate(source, build, inputs, version, profile, application, native_dir=No
             name = (Path(native_dir) / "transcribe" / path.name).as_posix()
             if path.name.startswith("libggml-cpu-") and path.name != "libggml-cpu-x64.so":
                 variants[name] = digest
-            elif path.name == "libggml-vulkan.so":
+            elif path.name in {"libggml-vulkan.so", "jfk-2s.pcm"}:
+                # The startup sample ships only with the Vulkan module.
                 gpu[name] = digest
             else:
                 native[name] = digest
@@ -56,7 +57,7 @@ def generate(source, build, inputs, version, profile, application, native_dir=No
             raise ValueError(f"Unexpected identity input: {path}")
     if not files or launcher is None:
         raise ValueError("Incomplete application identity inputs")
-    if len(native) > 8 or len(variants) > 8:
+    if max(len(native), len(variants), len(gpu)) > 8:
         raise ValueError("Too many native files for the installed identity")
     value = dict(schema=1, version=version, profile=profile, applicationId=application, launcher=launcher, files=files)
     if native:

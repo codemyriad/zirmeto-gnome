@@ -332,3 +332,70 @@ def test_cpu_retry_survives_warm_handoff_and_reuse_until_bundle_changes(tmp_path
     finally:
         queue.close()
         client.close()
+
+
+def test_cpu_worker_does_no_extra_decode(tmp_path):
+    from zirmeto.cohere_worker import check_vulkan_decode
+
+    cpu = Mock(backend="cpu")
+    check_vulkan_decode(cpu, tmp_path)
+    cpu.transcribe.assert_not_called()
+
+
+def _vulkan_sample(bundle):
+    import wave
+
+    with wave.open(str(Path(__file__).parent / "whistle/jfk.wav"), "rb") as wav:
+        frames = wav.readframes(32000)
+    (bundle / "jfk-2s.pcm").write_bytes(frames)
+    return frames
+
+
+@pytest.mark.parametrize("damage", ["missing", "empty", "wrong", "long", "symlink"])
+def test_worker_rejects_replaced_sample_before_decode(tmp_path, damage):
+    from zirmeto.cohere_worker import check_vulkan_decode
+
+    frames = _vulkan_sample(tmp_path)
+    sample = tmp_path / "jfk-2s.pcm"
+    sample.unlink()
+    if damage == "symlink":
+        (tmp_path / "linked").write_bytes(frames)
+        sample.symlink_to(tmp_path / "linked")
+    elif damage != "missing":
+        sample.write_bytes({"empty": b"", "wrong": bytes(len(frames)), "long": frames + b"!"}[damage])
+    gpu = Mock(backend="vulkan")
+    with pytest.raises((ValueError, OSError)):
+        check_vulkan_decode(gpu, tmp_path)
+    gpu.transcribe.assert_not_called()
+
+
+@pytest.mark.parametrize("fault", [None, "empty", "tokens", "text", "backwards", "late", "nonfinite"])
+def test_worker_checks_vulkan_words_and_timing(tmp_path, fault):
+    from zirmeto.cohere_worker import check_vulkan_decode
+
+    np = pytest.importorskip("numpy")
+    frames = _vulkan_sample(tmp_path)
+    text = "And so, my fellow Americans..."
+    words = [dict(word=w, start=i / 3, end=(i + 1) / 3) for i, w in enumerate(text.split())]
+    gpu = Mock(backend="vulkan")
+    gpu.transcribe.return_value = dict(text=text, words=words)
+    if fault == "empty":
+        words.clear()
+    elif fault == "tokens":
+        words[2]["word"] = "bad"
+    elif fault == "text":
+        gpu.transcribe.return_value["text"] = "wrong"
+    elif fault == "backwards":
+        words[1]["start"] = 0.1
+    elif fault == "late":
+        words[-1]["end"] = 3
+    elif fault == "nonfinite":
+        words[2]["end"] = float("nan")
+    if fault is None:
+        check_vulkan_decode(gpu, tmp_path)
+    else:
+        with pytest.raises(ValueError):
+            check_vulkan_decode(gpu, tmp_path)
+    pcm = gpu.transcribe.call_args.args[0]
+    assert pcm.dtype == np.float32
+    np.testing.assert_array_equal(pcm, np.frombuffer(frames, dtype="<i2").astype(np.float32) / 32768.0)
