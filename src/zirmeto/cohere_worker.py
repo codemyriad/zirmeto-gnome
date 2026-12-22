@@ -57,6 +57,7 @@ def main(bundle, model_path, runtime_path):
             modelIdentity=model_identity,
             version=model.version,
             backend=model.backend,
+            device=model.device,
             fallbackStatus=model.fallback_status,
         )
         while line := reader.readline():

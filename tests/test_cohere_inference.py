@@ -173,14 +173,15 @@ def test_vulkan_selection_and_cpu_recovery(tmp_path, shared, monkeypatch):
         side_effect=lambda path, threads, _, out: shared.zi_open_cohere.side_effect(path, threads, out)
     )
     shared.zi_backend = Mock(side_effect=[b"vulkan", b"cpu"])
+    shared.zi_device = Mock(side_effect=[b"Radeon", b"CPU"])
     shared.zi_fallback_status = Mock(side_effect=[0, 8])
     engine = cohere.CohereTranscribe(tmp_path / "model.gguf", tmp_path, verify=False)
     try:
         assert shared.zi_open_backend.call_args.args[2] == b"vulkan"
         shared.zi_open_cohere.assert_not_called()
-        assert (engine.backend, engine.fallback_status) == ("vulkan", 0)
+        assert (engine.backend, engine.device, engine.fallback_status) == ("vulkan", "Radeon", 0)
         assert engine.transcribe(np.zeros(16000))["text"] == "世界!"
-        assert (engine.backend, engine.fallback_status) == ("cpu", 8)
+        assert (engine.backend, engine.device, engine.fallback_status) == ("cpu", "CPU", 8)
     finally:
         engine.close()
 

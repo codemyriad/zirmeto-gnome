@@ -30,6 +30,7 @@ def configure_inference(api):
         signatures.update(
             zi_open_backend=([C.c_char_p, C.c_int, C.c_char_p, C.POINTER(C.c_void_p)], C.c_int),
             zi_backend=([C.c_void_p], C.c_char_p),
+            zi_device=([C.c_void_p], C.c_char_p),
             zi_fallback_status=([C.c_void_p], C.c_int),
         )
     for name, (argtypes, restype) in signatures.items():

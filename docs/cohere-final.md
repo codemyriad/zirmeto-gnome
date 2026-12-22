@@ -16,7 +16,7 @@ ORT_DISABLE_TELEMETRY=1 PYTHONPATH=src python3 tools/cohere-final/preview.py \
 ## Build and measure offline inference
 
 The x86-64 packages build the pinned [Zirmeto Inference source](../third_party/zirmeto-inference)
-and a private CPU-only transcribe.cpp bundle. The GTK process never loads a native
+and a private transcribe.cpp bundle. Debian and Ubuntu also include the optional Vulkan module. The GTK process never loads a native
 speech engine. The Cohere child selects a CPU module at runtime. Parakeet
 Ultra runs through sherpa-onnx. Each child loads its recognizer while the
 main thread prepares Silero. For both recognizers, the parent and worker check the
@@ -158,7 +158,7 @@ c++ -std=c++17 -I"$src/src" -I"$src/include" -I"$src/ggml/include" \
 LD_LIBRARY_PATH=transcribe/bundle "$src/check-auto" "$MODEL"
 ```
 
-## Shared CPU baseline (D-1683)
+## Shared CPU and GPU benchmarks
 
 Use the installed x86-64 package and set `MODEL` to an already downloaded
 Nano Q4_K_M GGUF. Fetch only the public samples on the host. The benchmark
@@ -172,6 +172,12 @@ tar -xzf .transcribe-cache/transcribe.cpp.tar.gz -C .bench --strip-components=2 
 PYTHONPATH=/usr/share/zirmeto python3 tools/cohere-final/benchmark.py \
   --shared .bench --model "$MODEL" > gnome-cpu.json
 ```
+
+The shared benchmark selects CPU by default, ignoring the app’s backend
+environment setting. On a Vulkan-enabled installation, repeat the same
+command with `--backend vulkan`. Check the reported backend and device.
+If the requested GPU is missing or inference recovers to CPU during the run,
+the command fails without publishing a speed.
 
 To repeat the driver-free Ubuntu sandbox run, extract the Ubuntu 26.04 deb
 with `dpkg-deb -x "$DEB" .bench/pkg`. Set `IMAGE` to a matching Ubuntu

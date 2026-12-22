@@ -117,6 +117,7 @@ class _Inference:
         self.open = api.zi_open_cohere
         self.open_backend = getattr(api, "zi_open_backend", None)
         self.backend = getattr(api, "zi_backend", None)
+        self.device = getattr(api, "zi_device", None)
         self.fallback = getattr(api, "zi_fallback_status", None)
         self.run = api.zi_run_ex
         self.full_text = api.zi_full_text
@@ -232,6 +233,7 @@ class CohereTranscribe:
         self._session = C.c_void_p()
         encoded_path = os.fsencode(Path(gguf).resolve(strict=verify))
         self.backend = "cpu"
+        self.device = ""
         self.fallback_status = 0
         requested = requested_backend(runtime)
         if requested != "cpu" and isinstance(self._native, _Inference) and self._native.open_backend:
@@ -249,6 +251,7 @@ class CohereTranscribe:
     def _update_backend(self):
         if isinstance(self._native, _Inference) and self._native.backend:
             self.backend = (self._native.backend(self._session) or b"unknown").decode("ascii", errors="replace")
+            self.device = (self._native.device(self._session) or b"").decode("utf-8", errors="replace")
             self.fallback_status = int(self._native.fallback(self._session))
 
     def transcribe(self, samples, *, language=None, word_timestamps=True):
