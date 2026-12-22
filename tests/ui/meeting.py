@@ -97,19 +97,29 @@ def check_live_handoff(window, meeting, sync_snapshot):
         turns=(),
         preview_turns=(),
     )
-    count = 360
+    count, target = 360, 174
+    # Switching directly from another long, still-transcribing meeting
+    # must start at this recording's tail, even when both lists have scrolled.
+    other = next(m for m in window.snapshot.meetings if m.key != meeting.key and m.lifecycle == "saved")
+    for i in range(100):
+        queue.live.add([other.directory], LiveSegment(i * 1000, "system", str(i), "system", f"Other {i}.", 900))
+    page.select_meeting(replace(other, words=(), turns=(), listening_turns=(), transcript="running"))
+    until(lambda: transcript.ready and 99 in page.bound and adj.get_value() > 0)
     for i in range(count):
-        words = "Check here" if i == 175 else f"Line {i}."
+        words = "Check here" if i == target else f"Line {i}."
         queue.live.add([meeting.directory], LiveSegment(i * 1000, "system", str(i), "system", words, 900))
+    page.select_meeting(draft)
+    assert page._follow_live and not page.follow_live_button.get_visible()
+    queue.live.clear(other.directory)
     sync_snapshot(draft)
     until(lambda: transcript.ready and count - 1 in page.bound)
     assert window.meeting_page is page and page.recording
     assert not page.player_overlay.get_visible() and not window.lookup_action("name-speakers").get_enabled()
     assert window.activate_action("win.find-in-meeting", None)
     page.find_entry.set_text("Check here")
-    until(lambda: page._find_matches and 175 in page.bound and page._header_scrolled)
-    adj.set_value(transcript.prefix[175] + 8)
-    until(lambda: transcript.visible_rows.start == 175)
+    until(lambda: page._find_matches and target in page.bound and page._header_scrolled)
+    adj.set_value(transcript.prefix[target] + 8)
+    until(lambda: transcript.visible_rows.start == target)
     assert page.follow_live_button.get_visible() and page.recording.stop.get_mapped()
     focus = window.get_focus()
     position = adj.get_value()
@@ -123,14 +133,20 @@ def check_live_handoff(window, meeting, sync_snapshot):
         assert page is window.meeting_page and page.scroller is scroller and page.list is transcript
         assert adj.get_value() == position and page.follow_live_button.get_visible()
         assert page.find_entry.get_text() == "Check here" and window.get_focus() is focus
-        assert page._find_matches[0].row_index == 175 and page.bound[175][1].get_text() == "Check here"
+        assert page._find_matches[0].row_index == target and page.bound[target][1].get_text() == "Check here"
     assert page.recording is None and page.player_overlay.get_visible()
     assert page.transcribing_row.get_mapped() and page.mark_button.get_visible()
     assert page.seek_to(5500) and page.player.position == 5500
 
-    # Final timings regroup every pair of draft rows into one speaker turn.
+    # Final timings regroup each pair into one speaker turn and place the
+    # first word slightly later than the start of the corresponding segment.
     published = tuple(
-        Word("marta" if (i // 2) % 2 else "guest", i * 1000, i * 1000 + 850, "Check here" if i == 175 else f"Line {i}.")
+        Word(
+            "marta" if (i // 2) % 2 else "guest",
+            i * 1000 + 80,
+            i * 1000 + 850,
+            "Check here" if i == target else f"Line {i}.",
+        )
         for i in range(count)
     )
     running = replace(
@@ -143,11 +159,12 @@ def check_live_handoff(window, meeting, sync_snapshot):
     queue.live.clear(meeting.directory)
     page.refresh_live()
     until(lambda: page._live_future is None)
-    assert page.bound[175][1].get_text() == "Check here"
+    assert page.bound[target][1].get_text() == "Check here"
     sync_snapshot(running)
     until(lambda: transcript.ready and page._find_future is None)
-    mapped = page._follow_rows.at(175000)
-    assert 0 < mapped < 175 and transcript.visible_rows.start == mapped, (mapped, transcript.visible_rows)
+    assert page._follow_rows.at(target * 1000) == -1  # still a real gap for playback
+    mapped = page._follow_rows.at(target * 1000 + 80)
+    assert 0 < mapped < target and transcript.visible_rows.start == mapped, (mapped, transcript.visible_rows)
     assert page._find_matches[0].row_index == mapped and page.follow_live_button.get_visible()
     assert 'underline="single"' in page.bound[mapped][1].get_label()
     assert window.lookup_action("name-speakers").get_enabled()

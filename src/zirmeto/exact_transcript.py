@@ -189,7 +189,7 @@ class ExactTranscript(Gtk.Widget, Gtk.Scrollable):
             if row >= self._display_common and not same_start:
                 if self._anchor_at is not None and row < len(self._display_items):
                     # D130: publishing word timings can regroup every live segment.
-                    # Keep the same instant, falling back to the reader's row in a gap.
+                    # Preserve the reading instant even if its row number changed.
                     mapped = self._anchor_at(self._display_items[row].start_ms)
                     row = mapped if mapped >= 0 else min(row, len(self.items) - 1)
                 else:

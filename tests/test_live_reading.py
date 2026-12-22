@@ -7,9 +7,11 @@ from types import SimpleNamespace
 from zirmeto.i18n import using_language
 from zirmeto.live_reading import LiveReading
 from zirmeto.live_transcript import LiveSegment, LiveTranscripts
-from zirmeto.meeting_text import find_in_reading, live_markup, set_match_active
+from zirmeto.meeting_text import FollowRows, find_in_reading, live_markup, set_match_active
+from zirmeto.portable import Word
 from zirmeto.strings import text
 from zirmeto.tokens import speaker_slot
+from zirmeto.transcript import Turn
 
 MEETING = SimpleNamespace(background_speakers=frozenset())
 DIRECTORY = "recording"
@@ -23,6 +25,19 @@ def source():
 def add(queue, start, words, *, track="system", duration=1000):
     segment = LiveSegment(start, track, f"{start}:{track}", track, words, duration)
     assert queue.store.add([DIRECTORY], segment)
+
+
+def test_published_scroll_anchor_uses_nearby_speech_across_gaps_without_changing_playback():
+    # Display order need not match chronology.
+    rows = FollowRows(
+        [
+            Turn(0, "a", [Word("a", 2200, 2800, "Later")], 0, 2200, 2800),
+            Turn(1, "b", [Word("b", 100, 800, "Earlier")], 1, 100, 800),
+        ]
+    )
+    assert [rows.anchor_at(ms) for ms in (0, 100, 800, 900, 2000, 2200, 2800)] == [1, 1, 1, 1, 0, 0, 0]
+    assert all(rows.at(ms) == -1 for ms in (0, 800, 900, 2000, 2800))
+    assert FollowRows(()).anchor_at(50) == -1
 
 
 def test_late_track_and_overlap_use_the_earliest_covering_turn_without_filling_gaps():
@@ -48,11 +63,15 @@ def test_late_track_and_overlap_use_the_earliest_covering_turn_without_filling_g
         None,
     ]
     assert after.at(6000) == -1
+    assert after.anchor_at(3000) == 1
+    assert after.anchor_at(6000) == 2
+    assert after.anchor_at(7000) == 3
     unchanged, common = after.read(queue, DIRECTORY, "en")
     assert unchanged is after and common == 4
     queue.store.clear(DIRECTORY)
     cleared, common = after.read(queue, DIRECTORY, "en")
     assert common == 0 and not cleared.turns and not cleared.labels and not cleared.speakers
+    assert cleared.anchor_at(0) == -1
     add(queue, 0, "New session")
     restarted, common = after.read(queue, DIRECTORY, "en")
     assert common == 0 and len(restarted.turns) == 1 and restarted.turns[0].text == "New session"

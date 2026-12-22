@@ -717,10 +717,12 @@ class MeetingPage(Adw.NavigationPage):
     def select_meeting(self, meeting, *, reset_scroll=False):
         changed_key = meeting.key != self.meeting.key
         if changed_key or reset_scroll:
-            self._follow_live = True
             self._set_header_scrolled(False)
             self._last_vadj_value = 0.0
             self._vadj.set_value(0)
+            # Resetting the previous meeting's adjustment can synchronously
+            # report a scroll away from its tail. Start the new one following.
+            self._follow_live = True
         if changed_key:
             self._drop_preview()
             self._streaming = False
@@ -747,6 +749,8 @@ class MeetingPage(Adw.NavigationPage):
             if self.speakers_dialog and not self.speakers_dialog.closed:
                 self.speakers_dialog.close()
         self.update(meeting)
+        if changed_key or reset_scroll:
+            self._on_extent_changed(self._vadj)
         self._position()
 
     @staticmethod
@@ -2473,7 +2477,7 @@ class MeetingPage(Adw.NavigationPage):
             self._playback_words = getattr(layout, "playback", None) or PlaybackWords(layout)
             self._follow_rows = getattr(layout, "follow", None) or FollowRows(layout)
         if self._exact:
-            self.list.set_turns(layout, common, anchor_at=self._follow_rows.at if preserve else None)
+            self.list.set_turns(layout, common, anchor_at=self._follow_rows.anchor_at if preserve else None)
         elif removed or common < len(layout):
             self.store.splice(common, removed, [TurnItem(turn) for turn in layout[common:]])
         if self._find_query:

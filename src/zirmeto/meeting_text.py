@@ -664,6 +664,23 @@ class FollowRows:
         point = self.points.get(position, -1)
         return min(sounding, point) if sounding >= 0 and point >= 0 else max(sounding, point)
 
+    def anchor_at(self, position):
+        """Map a draft row to nearby speech without treating silence as playback."""
+        from bisect import bisect_right
+
+        row = self.at(position)
+        if row >= 0 or not self.starts:
+            return row
+        # A segment may start in the silence just before its first timed
+        # word. In a gap, the index immediately before it is the last
+        # sounding row and the index after it is the next one.
+        following = bisect_right(self.starts, position)
+        if following == len(self.starts) or (
+            following and position - self.starts[following - 1] < self.starts[following] - position
+        ):
+            return self.indices[following - 2]
+        return self.indices[following]
+
 
 # GTK measures and parses one label at a time. Keep its work independent of
 # the length of a rejoined viewer paragraph.

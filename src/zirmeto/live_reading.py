@@ -7,7 +7,7 @@ Keep speaker labels separate from turns so a voice match changes neither the
 row identity nor a selection. Nothing here is written to the meeting.
 """
 
-from bisect import bisect_right
+from bisect import bisect_left, bisect_right
 from dataclasses import dataclass
 
 from .i18n import using_language
@@ -43,6 +43,11 @@ class LiveReading:
     def at(self, position):
         row = self.row_at(position)
         return row if row is not None else -1
+
+    def anchor_at(self, position):
+        """A late insertion can move even a silent or overlapping row."""
+        index = bisect_left(self.turns, position, key=lambda row: row.start_ms)
+        return min(index, len(self.turns) - 1)
 
     def row_at(self, at_ms):
         """First segment covering a moment, including overlaps, excluding gaps and zero lengths."""
