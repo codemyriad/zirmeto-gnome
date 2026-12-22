@@ -6,9 +6,6 @@ import ctypes.util
 import hashlib
 import json
 import math
-import os
-import shutil
-import subprocess
 import sys
 import wave
 from pathlib import Path
@@ -30,34 +27,6 @@ def test_vectors_match_their_pinned_inputs_and_reference_generated_hashes():
     pins = json.loads((ROOT / "UPSTREAM.json").read_text())
     for name, digest in dict(pins["files"], **pins["inputs"]).items():
         assert hashlib.sha256((ROOT / name).read_bytes()).hexdigest() == digest
-
-
-@pytest.fixture(scope="session")
-def compiled_helper(tmp_path_factory):
-    from zirmeto.spectro_native import load
-
-    if build := os.environ.get("ZIRMETO_TEST_BUILD"):
-        path = Path(build) / "src/libzirmeto-spectro.so"
-        assert path.is_file(), "Meson must build the native indicator helper"
-    else:
-        compiler = shutil.which("cc")
-        assert compiler, "Install a C compiler for the native indicator conformance gate"
-        path = tmp_path_factory.mktemp("spectro-c") / "libzirmeto-spectro.so"
-        subprocess.run(
-            [
-                compiler,
-                "-shared",
-                "-fPIC",
-                "-O3",
-                str(ROOT.parents[1] / "src/native/spectro.c"),
-                "-lm",
-                "-o",
-                str(path),
-            ],
-            check=True,
-            timeout=30,
-        )
-    return load(path)
 
 
 @pytest.mark.parametrize("accelerated", [False, True])

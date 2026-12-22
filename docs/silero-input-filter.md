@@ -7,6 +7,15 @@ Form I, left-to-right arithmetic, zero initial state and a 1e-25 denormal guard.
 Reset clears its four state values per track; segment boundaries do not reset
 them. Silero's 64-sample context contains the filtered samples.
 
+The speech worker passes one contiguous frame at a time to the private
+audio helper. The helper reads the original floats, writes a separate
+float32 buffer and returns the four binary64 state values. The worker
+keeps those values in the same snapshot used for pause and resume. Build
+the filter without fused multiply-add or reassociation so its rounded
+samples and state match the Python implementation. If the helper is
+missing, predates this filter or cannot use the frame layout, the worker
+runs that Python implementation.
+
 The SpeechGate buffers, recogniser input, diarization, voiceprint windows,
 FIR reference and recorded WAVs are unchanged. Only the first JFK segment's
 start moves from 14336 to 13824; its recognition input therefore includes 512
@@ -28,7 +37,8 @@ zero-duration audio retain their separate states.
 Validation:
 
 - `tests/test_silero_input.py`: filtered context, per-track reset, raw-frame
-  immutability, denormal guard and version.
+  immutability, denormal guard, native and Python samples and state across
+  resume, fallback for incompatible buffers and version.
 - `tests/dc/probe.py`: coordinator-owned DC/control WAVs, all asserts a-e with
   actual pinned Silero, including exact input SHA256 and the failing unfiltered
   baseline. It runs inside the existing network-disabled offline container.

@@ -6,6 +6,7 @@ Audio and inference live only in the recognition child. Planning retains ranges;
 recognition rereads at most one bounded segment, including FIR edge context.
 """
 
+import ctypes
 import hashlib
 import json
 import math
@@ -22,6 +23,7 @@ from pathlib import Path
 import numpy as np
 
 from . import placement
+from .spectro_native import native_silero_filter
 
 RATE = 16000
 PREFIX_BLOCK_SAMPLES = 8192  # 16 exact 512-sample Silero/ActivityMeter frames (512 ms)
@@ -243,12 +245,27 @@ class SpeechDetector:
         self.state = state.copy()
         self.context = context.copy()
 
-    def probability(self, frame):
+    def _high_pass(self, frame):
         # D26.1: WebRTC APM's capture high-pass, for Silero only. Preserve
         # binary64 operation order; retain state through every frame in a track.
         # The gate and every recogniser/diarizer/voiceprint still receive raw PCM.
-        x1, x2, y1, y2 = self.hpf
         filtered = np.empty(len(frame), dtype="<f4")
+        native = native_silero_filter()
+        if (
+            native is not None
+            and isinstance(frame, np.ndarray)
+            and frame.ndim == 1
+            and frame.dtype == filtered.dtype
+            and frame.dtype.isnative
+            and frame.flags.c_contiguous
+            and frame.flags.aligned
+        ):
+            state = (ctypes.c_double * 4)(*self.hpf)
+            native(frame.ctypes.data, len(frame), state, filtered.ctypes.data)
+            self.hpf = tuple(state)
+            return filtered
+
+        x1, x2, y1, y2 = self.hpf
         for index, value in enumerate(frame):
             x = float(value)
             y = (
@@ -263,6 +280,10 @@ class SpeechDetector:
             x2, x1, y2, y1 = x1, x, y1, y
             filtered[index] = y
         self.hpf = (x1, x2, y1, y2)
+        return filtered
+
+    def probability(self, frame):
+        filtered = self._high_pass(frame)
         samples = np.concatenate((self.context, filtered.reshape(1, -1)), axis=1)
         output, self.state = self.session.run(
             None, dict(input=samples, state=self.state, sr=np.array(16000, dtype=np.int64))
