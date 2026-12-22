@@ -1346,18 +1346,20 @@ class MeetingPage(Adw.NavigationPage):
         if getattr(row, "_turn_menu", False):
             return
         row._turn_menu = True
+        # The row owns its controllers. Capturing it in their callbacks would
+        # keep every scrolled-out row alive through GTK's signal closures.
         click = Gtk.GestureClick(button=Gdk.BUTTON_SECONDARY)
-        click.connect("pressed", lambda _g, _n, x, y: self._open_turn_menu(row, turn, x, y))
+        click.connect("pressed", lambda gesture, _n, x, y: self._open_turn_menu(gesture.get_widget(), turn, x, y))
         row.add_controller(click)
         press = Gtk.GestureLongPress(touch_only=True)
-        press.connect("pressed", lambda _g, x, y: self._open_turn_menu(row, turn, x, y))
+        press.connect("pressed", lambda gesture, x, y: self._open_turn_menu(gesture.get_widget(), turn, x, y))
         row.add_controller(press)
         keys = Gtk.ShortcutController(scope=Gtk.ShortcutScope.LOCAL)
         for key, modifiers in ((Gdk.KEY_Menu, Gdk.ModifierType(0)), (Gdk.KEY_F10, Gdk.ModifierType.SHIFT_MASK)):
             keys.add_shortcut(
                 Gtk.Shortcut.new(
                     Gtk.KeyvalTrigger.new(key, modifiers),
-                    Gtk.CallbackAction.new(lambda *_: self._open_turn_menu(row, turn, 24, 12) is not None),
+                    Gtk.CallbackAction.new(lambda widget, *_: self._open_turn_menu(widget, turn, 24, 12) is not None),
                 )
             )
         row.add_controller(keys)

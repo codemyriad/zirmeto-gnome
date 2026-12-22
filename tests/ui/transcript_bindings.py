@@ -130,6 +130,31 @@ def meeting_bindings():
     print("PASS synchronous Meeting GTK bindings: continuation, Auto, captions, rename and hints", flush=True)
 
 
+def turn_menu_bindings():
+    """All four menu triggers must work without keeping a discarded GTK row alive."""
+    row = Gtk.Box()
+    reference = row.weak_ref()
+    _, turn = fixture()
+    opened = []
+
+    def open_menu(target, item, x, y):
+        opened.append((target is reference(), item is turn, x, y))
+        return True
+
+    MeetingPage._attach_turn_menu(SimpleNamespace(_open_turn_menu=open_menu), row, turn)
+    for controller in row.observe_controllers():
+        if isinstance(controller, Gtk.GestureClick):
+            controller.emit("pressed", 1, 21, 5)
+        elif isinstance(controller, Gtk.GestureLongPress):
+            controller.emit("pressed", 19, 12)
+        elif isinstance(controller, Gtk.ShortcutController):
+            for shortcut in controller:
+                assert shortcut.get_action().activate(Gtk.ShortcutActionFlags.EXCLUSIVE, row, None)
+    assert sorted(opened) == [(True, True, 19, 12), (True, True, 21, 5), (True, True, 24, 12), (True, True, 24, 12)]
+    del row
+    assert reference() is None, "Turn menu controllers retained the row"
+
+
 def library_bindings():
     meeting, _turn = fixture()
     app = SimpleNamespace(writing_available=False, voice_store=SimpleNamespace(has_match=lambda *_: True))
@@ -169,4 +194,5 @@ def check_transcript_bindings():
     Adw.init()
     with using_language("en"):
         meeting_bindings()
+        turn_menu_bindings()
         library_bindings()

@@ -84,6 +84,42 @@ def test_version_comparison_is_diagnostic_only(reported, bundled, expected):
     assert H.older(reported, bundled) is expected
 
 
+@pytest.mark.parametrize(
+    "reported,bundled,expected",
+    [
+        ("0.2.46", "0.2.46", True),
+        ("0.2.53.0", "0.2.53", True),
+        ("0.2.54", "0.2.53", True),
+        ("0.2.45", "0.2.45", False),
+        ("0.2.40", "0.2.53", False),
+        ("future", "0.2.53", False),
+        (None, "0.2.53", False),
+        ("0.2.53", None, False),
+    ],
+)
+def test_current_manifest_with_an_old_worker_suggests_extension_reload(reported, bundled, expected):
+    raw = peer()
+    raw["diagnostics"].update(extensionVersion=reported, installType="development")
+    (profile,) = H.read_peers([raw])
+    assert H.needs_extension_reload(profile, bundled) is expected
+    assert H.setup_complete((profile,)), "Version diagnostics cannot gate manual recording"
+
+
+def test_extension_reload_is_distinct_from_repair_store_updates_and_negotiation():
+    raw = peer()
+    raw["diagnostics"]["extensionVersion"] = "0.2.53"
+    (profile,) = H.read_peers([raw])
+    assert H.needs_extension_reload(profile, "0.2.53")
+    for change in (
+        dict(automaticVerified=True),
+        dict(capabilities=(*CAPS, "calls-v2")),
+        dict(busyTabs=(7,)),
+        dict(diagnostics=dict(profile["diagnostics"], filesOk=False)),
+        dict(diagnostics=dict(profile["diagnostics"], installType="normal")),
+    ):
+        assert not H.needs_extension_reload(profile | change, "0.2.53")
+
+
 @pytest.mark.parametrize("tabs", [[tab(True)], [tab(-1)], [tab(), tab()], [tab(state="future")], [tab()] * 101])
 def test_malformed_health_is_unknown(tabs):
     assert H.health(status("unavailable", tabs)) is None

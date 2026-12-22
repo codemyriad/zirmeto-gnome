@@ -233,7 +233,7 @@ and request handling.
 
 ### brand and shared copy (D-976)
 
-The popup header shows the D-1559 Pinecone (`icons/icon-32.svg`, 26 px) beside the
+The popup header shows the four-arc Pinecone in ink (D-1567, 26 px) beside the
 Zirmeto wordmark (shared UX L-04, L-15). Every colour is a shared UX brand
 role: `extension/brand-tokens.css` is generated from the vendored
 `ux/brand/tokens.json` by `python3 tools/brand-tokens.py --write`, light on

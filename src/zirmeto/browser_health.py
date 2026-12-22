@@ -67,18 +67,38 @@ def health(value):
     )
 
 
-def older(version, bundled):
-    def parts(value):
-        if not isinstance(value, str) or not 1 <= len(value.split(".")) <= 4:
-            return None
-        fields = value.split(".")
-        if any(not field or not field.isascii() or not field.isdecimal() or len(field) > 20 for field in fields):
-            return None
-        numbers = tuple(int(field) for field in fields)
-        return numbers + (0,) * (4 - len(numbers)) if all(n < 2**64 for n in numbers) else None
+def _version_parts(value):
+    if not isinstance(value, str) or not 1 <= len(value.split(".")) <= 4:
+        return None
+    fields = value.split(".")
+    if any(not field or not field.isascii() or not field.isdecimal() or len(field) > 20 for field in fields):
+        return None
+    numbers = tuple(int(field) for field in fields)
+    return numbers + (0,) * (4 - len(numbers)) if all(n < 2**64 for n in numbers) else None
 
-    a, b = parts(version), parts(bundled)
+
+def older(version, bundled):
+    a, b = _version_parts(version), _version_parts(bundled)
     return a is not None and b is not None and a < b
+
+
+def needs_extension_reload(peer, bundled):
+    # Chrome can expose an updated unpacked manifest to the old worker. Since
+    # 0.2.46 (protocol #133) the worker offers calls-v2 in hello, even before
+    # negotiation completes. A missing offer is a setup hint only.
+    diagnostics = peer["diagnostics"]
+    installed = _version_parts(diagnostics.get("extensionVersion"))
+    expected = _version_parts(bundled)
+    return (
+        installed is not None
+        and expected is not None
+        and installed >= expected >= (0, 2, 46, 0)
+        and diagnostics.get("installType") in (None, "development")
+        and diagnostics.get("filesOk") is not False
+        and "calls-v2" not in peer["capabilities"]
+        and not peer.get("automaticVerified")
+        and not peer.get("busyTabs")
+    )
 
 
 def read_peers(value):

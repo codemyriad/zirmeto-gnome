@@ -54,15 +54,15 @@ def contrast(a, b):
 class Header(html.parser.HTMLParser):
     def __init__(self):
         super().__init__()
-        self.inside, self.h1, self.images, self.text = 0, None, [], {}
+        self.inside, self.h1, self.marks, self.text = 0, None, [], {}
         self.current = None
 
     def handle_starttag(self, tag, attrs):
         attrs = dict(attrs)
         if tag == 'header':
             self.inside += 1
-        if self.inside and tag == 'img':
-            self.images.append(attrs)
+        if self.inside and tag in ('svg', 'img', 'path'):
+            self.marks.append(attrs)
         if tag in ('img', 'input'):
             return  # Void elements cannot own text following them.
         if self.inside and tag == 'h1':
@@ -194,11 +194,14 @@ class Wordmark(unittest.TestCase):
 
     def test_header_is_the_pinecone_and_product_wordmark(self):
         self.assertEqual(self.header.h1, 'Zirmeto')
-        self.assertEqual(len(self.header.images), 1)
-        mark = self.header.images[0]
-        self.assertEqual(mark['src'], 'icons/icon-32.svg')
-        self.assertEqual(mark['alt'], '', 'the wordmark names the product; the mark is decorative')
-        self.assertTrue((EXTENSION / mark['src']).is_file())
+        mark, path = self.header.marks
+        self.assertEqual(mark['aria-hidden'], 'true', 'the wordmark names the product')
+        self.assertEqual(mark['viewbox'], '0 0 16 16')
+        self.assertEqual(mark['stroke'], 'currentColor')
+        self.assertEqual(mark['stroke-width'], '1.5')
+        self.assertEqual(mark['stroke-linecap'], 'round')
+        self.assertEqual(mark['fill'], 'none')
+        self.assertEqual(path['d'].count('A'), 4, 'four arcs at popup size')
 
     def test_wordmark_metrics(self):
         css = style_block(POPUP_HTML)

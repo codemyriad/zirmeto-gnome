@@ -8,7 +8,7 @@ from threading import Event, Thread
 from gi.repository import Adw, GLib, Gtk
 
 from . import companion, companion_bundle
-from .browser_connection import add_text, classify, state_text
+from .browser_connection import add_text, classify, extension_reload_hint, state_text
 from .browser_health import older, setup_complete
 from .cairo_shadows import CairoShadows
 from .library_location import folder_text
@@ -276,16 +276,21 @@ class CompanionSetup(Adw.Dialog):
         self._render_signature = signature
         self.connected = state["phase"] == "connected"
         self.complete = self.connected and setup_complete(state.get("peers", ()))
-        self._render_health(state)
+        reload_needed = self._render_health(state)
         self._guide_visible = bool(
             self.app.browser_companion_available
             and state["browser"] is not None
-            and (self.prefer_local or state["phase"] == "waiting" or (self.guide_folder and not self.complete))
+            and (
+                self.prefer_local
+                or state["phase"] == "waiting"
+                or (self.guide_folder and not self.complete and not reload_needed)
+            )
         )
         self.local_instructions.set_browser(state["browser"])
         self.local_instructions.set_visible(self._guide_visible)
         self.local_add.set_visible(
             not self.prefer_local
+            and not reload_needed
             and (
                 companion_bundle.store_listing_public()
                 or state.get("everConnected", False)
@@ -351,6 +356,7 @@ class CompanionSetup(Adw.Dialog):
         while child := self.health_box.get_first_child():
             self.health_box.remove(child)
         self.health_rows = []
+        reload_needed = False
         for peer in state.get("peers", ()):
             diagnostic = peer["diagnostics"]
             unverified = not peer.get("automaticVerified", False)
@@ -359,11 +365,21 @@ class CompanionSetup(Adw.Dialog):
             if (unverified or again) and peer["browser"]:
                 self.health_box.append(Gtk.Label(label=peer["browser"], xalign=0, css_classes=["heading"]))
             if unverified:
+                hint = extension_reload_hint(peer, state.get("bundledVersion"))
                 self.health_box.append(
                     Gtk.Label(
-                        label=text("setup.companion.autoUnverified"), wrap=True, xalign=0, css_classes=["dim-label"]
+                        label=hint or text("setup.companion.autoUnverified"),
+                        wrap=True,
+                        xalign=0,
+                        selectable=bool(hint),
+                        css_classes=[] if hint else ["dim-label"],
                     )
                 )
+                if hint:
+                    # Preserve the existing entry and its grants. Even if the
+                    # cached worker lacks multi-stream, try Reload before Add.
+                    reload_needed = True
+                    continue
             if diagnostic.get("filesOk") is False:
                 self.health_box.append(Gtk.Label(label=text("setup.companion.filesMissing"), wrap=True, xalign=0))
             if outdated:
@@ -385,6 +401,7 @@ class CompanionSetup(Adw.Dialog):
                 repair.connect("clicked", lambda *_: self._add(local=True))
                 self.health_box.append(repair)
         self.health_scroller.set_visible(self.health_box.get_first_child() is not None)
+        return reload_needed
 
     def discard(self):
         self.force_close()

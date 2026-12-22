@@ -5,6 +5,7 @@ import base64
 import errno
 import hashlib
 import json
+import logging
 import os
 import re
 import stat
@@ -16,6 +17,7 @@ from .companion import EXTENSION_ID, in_flatpak
 
 LIMIT = 8 * 1024 * 1024
 MARKER = "io.codemyriad.zirmeto.browser-companion-v1"
+LEGACY_MARKER = "io.codemyriad.cassini.browser-companion-v1"
 # The same bounded transaction runs natively and through the existing host
 # bridge. Linux flock is used without a timeout flag (also supported by BusyBox).
 # No host Python, profile/policy editing or new Flatpak grant is used.
@@ -24,12 +26,28 @@ umask 077
 operation=$1
 destination=$2
 expected=$3
+marker=$4
+stamp=$5
 parent=${destination%/*}
 previous=$parent/.browser-companion.previous
 lock=$parent/.browser-companion.lock
+managed() {
+    [ -d "$1" ] && [ ! -L "$1" ] && [ -f "$1/$marker" ] && [ ! -L "$1/$marker" ] &&
+        [ "$(head -c 128 -- "$1/$marker")" = "$stamp" ]
+}
+# An unpacked extension stays bound to its original directory. Only refresh
+# a copy that Cassini actually managed. Never create its directory or follow
+# a redirected parent, even when it disappears between inspect and publish.
+if [ "$marker" = .cassini-copy ]; then
+    if [ -L "$parent" ] || ! managed "$destination"; then
+        [ "$operation" = inspect ] && exit 0
+        exit 75
+    fi
+else
+    mkdir -p -- "$parent"
+fi
 [ ! -L "$destination" ] && [ ! -L "$previous" ] && [ ! -L "$lock" ] || exit 78
 [ ! -e "$lock" ] || [ -f "$lock" ] || exit 78
-mkdir -p -- "$parent"
 # Never unlink this file: every contender must lock the same inode. Kernel
 # ownership disappears on exit/crash, with no PID probing or stale-lock reaper
 # that could mistake a newly acquired directory for the previous owner.
@@ -46,13 +64,11 @@ cleanup() {
 }
 trap cleanup 0
 trap 'exit 1' HUP INT TERM
-managed() {
-    [ -d "$1" ] && [ ! -L "$1" ] && [ -f "$1/.zirmeto-copy" ] && [ ! -L "$1/.zirmeto-copy" ] &&
-        [ "$(head -c 128 -- "$1/.zirmeto-copy")" = io.codemyriad.zirmeto.browser-companion-v1 ]
-}
 # Recover an interrupted preparation from the earlier pre-release two-rename
 # layout. New publications below never remove the stable path.
-if [ ! -e "$destination" ] && [ -e "$previous" ]; then
+if [ "$marker" = .cassini-copy ]; then
+    [ ! -L "$parent" ] && managed "$destination" || exit 75
+elif [ ! -e "$destination" ] && [ -e "$previous" ]; then
     managed "$previous" || exit 78
     mv -T -- "$previous" "$destination"
 fi
@@ -84,7 +100,7 @@ while IFS= read -r name; do
     chmod 600 "$stage/$name"
 done
 [ "$name" = DONE ] && [ -f "$stage/manifest.json" ] || exit 78
-printf '%s' io.codemyriad.zirmeto.browser-companion-v1 > "$stage/.zirmeto-copy"
+printf '%s' "$stamp" > "$stage/$marker"
 if [ -e "$destination" ]; then
     # GNU mv uses renameat2(RENAME_EXCHANGE). Both paths are on the same
     # filesystem; --no-copy forbids any future copy/delete fallback. If the
@@ -195,8 +211,9 @@ def bundle_files(directory):
     return files, manifest
 
 
-def _run(operation, destination, expected="missing", payload=None):
+def _run(operation, destination, expected="missing", payload=None, *, legacy=False):
     command = ["/bin/sh", "-c", TRANSACTION, "zirmeto-companion-copy", operation, str(destination), expected]
+    command.extend((".cassini-copy", LEGACY_MARKER) if legacy else (".zirmeto-copy", MARKER))
     if in_flatpak():
         from .flatpak_bridge import deployment, host_command
 
@@ -220,6 +237,7 @@ def _run(operation, destination, expected="missing", payload=None):
 
 def prepare(directory=None, *, destination=None):
     files, bundled = bundle_files(directory or bundle_directory())
+    legacy = None
     if destination is None:
         if in_flatpak():
             from .flatpak_bridge import deployment, host_info
@@ -229,23 +247,37 @@ def prepare(directory=None, *, destination=None):
         else:
             data = Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local/share"))
         destination = data / "zirmeto/browser-companion"
+        legacy = data / "cassini/browser-companion"
     destination = Path(destination)
     if not destination.is_absolute():
         raise ValueError("Companion destination must be absolute")
     payload = (
         b"".join(name.encode() + b"\n" + base64.b64encode(data) + b"\n" for name, data in files.items()) + b"DONE\n"
     )
+    if legacy is not None:
+        try:
+            _update(legacy, bundled, payload, legacy=True)
+        except (OSError, ValueError):
+            # A broken old install must not prevent setup in the new folder.
+            logging.getLogger(__name__).warning("Could not refresh the original browser companion folder")
+    _update(destination, bundled, payload)
+    return destination
+
+
+def _update(destination, bundled, payload, *, legacy=False):
     for _attempt in range(3):
-        previous = _run("inspect", destination)
+        previous = _run("inspect", destination, legacy=legacy)
+        if legacy and not previous:
+            return
         if previous:
             installed = json.loads(previous)
             identity(installed)
             if version(installed) >= version(bundled):
-                return destination
+                return
         expected = hashlib.sha256(previous).hexdigest() if previous else "missing"
         try:
-            _run("publish", destination, expected, payload)
-            return destination
+            _run("publish", destination, expected, payload, legacy=legacy)
+            return
         except OSError as error:
             if getattr(error, "returncode", None) != 75:
                 raise

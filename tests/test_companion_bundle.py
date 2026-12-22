@@ -125,6 +125,95 @@ def test_pinned_companion_upgrades_older_installs_with_all_resources(tmp_path, o
     assert fingerprint(destination) == after
 
 
+def cassini_copy(data, old):
+    target = data / "cassini/browser-companion"
+    shutil.copytree(old, target)
+    (target / ".cassini-copy").write_text("io.codemyriad.cassini.browser-companion-v1")
+    return target
+
+
+@pytest.mark.parametrize("flatpak", [False, True])
+def test_refresh_existing_chrome_folder_even_when_zirmeto_copy_is_current(tmp_path, monkeypatch, flatpak):
+    from zirmeto import flatpak_bridge
+
+    data = tmp_path / "host data"
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "sandbox" if flatpak else data))
+    if flatpak:
+        monkeypatch.setattr(bundle, "in_flatpak", lambda: True)
+        monkeypatch.setattr(flatpak_bridge, "deployment", lambda: None)
+        monkeypatch.setattr(flatpak_bridge, "host_info", lambda: (tmp_path / "config", data, "flatpak", {}))
+        monkeypatch.setattr(flatpak_bridge, "host_command", lambda command, **kwargs: command)
+    old = source(tmp_path, "0.2.40")
+    current = ROOT / "browser-extension"
+    primary = bundle.prepare(current)
+    assert primary == data / "zirmeto/browser-companion"
+    assert not (data / "cassini").exists()
+    before = fingerprint(primary)
+    original = cassini_copy(data, old)
+    marker = (original / ".cassini-copy").read_bytes()
+    assert bundle.prepare(current) == primary
+    assert fingerprint(primary) == before
+    files, published = bundle.bundle_files(current)
+    assert bundle.version(published) > bundle.version({"version": "0.2.40"})
+    assert {name: entry[0] for name, entry in fingerprint(original).items()} == files | {".cassini-copy": marker}
+    after = fingerprint(original)
+    # Equal or older packages must leave both copies byte- and inode-identical.
+    bundle.prepare(current)
+    bundle.prepare(old)
+    assert fingerprint(original) == after
+    assert fingerprint(primary) == before
+    assert not (tmp_path / "sandbox").exists()
+
+
+@pytest.mark.parametrize("case", ["missing", "wrong", "marker-link", "folder-link", "parent-link", "foreign-key"])
+def test_never_take_over_an_unmanaged_cassini_folder(tmp_path, monkeypatch, case):
+    data = tmp_path / "data"
+    monkeypatch.setenv("XDG_DATA_HOME", str(data))
+    original = cassini_copy(data, source(tmp_path, "0.2.40"))
+    marker = original / ".cassini-copy"
+    if case == "missing":
+        marker.unlink()
+    elif case == "wrong":
+        marker.write_text("someone else's copy")
+    elif case == "marker-link":
+        marker.symlink_to(marker.rename(tmp_path / "outside"))
+    elif case in ("folder-link", "parent-link"):
+        folder = original if case == "folder-link" else original.parent
+        folder.symlink_to(folder.rename(tmp_path / "outside"), target_is_directory=True)
+    elif case == "foreign-key":
+        (original / "manifest.json").write_text('{"version":"0.2.40","key":"wrong"}')
+    before = fingerprint(original)
+    assert bundle.prepare() == data / "zirmeto/browser-companion"
+    assert fingerprint(original) == before
+
+
+@pytest.mark.parametrize("change", ["removed", "unmarked", "newer"])
+def test_recheck_original_install_before_publishing(tmp_path, monkeypatch, change):
+    data = tmp_path / "data"
+    monkeypatch.setenv("XDG_DATA_HOME", str(data))
+    original = cassini_copy(data, source(tmp_path, "0.2.40"))
+    newer = source(tmp_path, "0.3.0")
+    run = bundle._run
+    expected = None
+
+    def race(operation, destination, *args, **kwargs):
+        nonlocal expected
+        if destination == original and operation == "publish" and expected is None:
+            if change == "removed":
+                shutil.rmtree(original)
+            elif change == "unmarked":
+                (original / ".cassini-copy").unlink()
+            else:
+                shutil.copytree(newer, original, dirs_exist_ok=True)
+            expected = fingerprint(original)
+        return run(operation, destination, *args, **kwargs)
+
+    monkeypatch.setattr(bundle, "_run", race)
+    assert bundle.prepare() == data / "zirmeto/browser-companion"
+    assert original.exists() == (change != "removed")
+    assert fingerprint(original) == expected
+
+
 def test_pinned_id_and_browser_version_comparison():
     assert bundle.version(dict(version="0.2.2")) == bundle.version(dict(version="0.2.2.0"))
     assert bundle.version(dict(version="0.10.0")) > bundle.version(dict(version="0.2.9"))
@@ -173,12 +262,12 @@ def test_partial_stage_failure_keeps_previous_copy_and_removes_temporary_files(t
     before = fingerprint(target)
     run = bundle._run
 
-    def corrupt(operation, destination, expected="missing", payload=None):
+    def corrupt(operation, destination, expected="missing", payload=None, **kwargs):
         if operation == "publish":
             lines = payload.splitlines()
             lines[1] = b"INVALID!"
             payload = b"\n".join(lines) + b"\n"
-        return run(operation, destination, expected, payload)
+        return run(operation, destination, expected, payload, **kwargs)
 
     monkeypatch.setattr(bundle, "_run", corrupt)
     with pytest.raises(OSError):
@@ -214,8 +303,8 @@ def test_concurrent_versions_cannot_downgrade_the_copy(tmp_path, monkeypatch):
     bundle.prepare(old, destination=target)
     barrier, local, run = threading.Barrier(2), threading.local(), bundle._run
 
-    def synchronize(operation, destination, expected="missing", payload=None):
-        result = run(operation, destination, expected, payload)
+    def synchronize(operation, destination, expected="missing", payload=None, **kwargs):
+        result = run(operation, destination, expected, payload, **kwargs)
         if operation == "inspect" and not getattr(local, "observed", False):
             local.observed = True
             barrier.wait(timeout=5)
