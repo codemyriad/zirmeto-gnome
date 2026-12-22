@@ -235,7 +235,9 @@ class CohereTranscribe:
         self.fallback_status = 0
         requested = requested_backend(runtime)
         if requested != "cpu" and isinstance(self._native, _Inference) and self._native.open_backend:
-            st = int(self._native.open_backend(encoded_path, self.n_threads, requested.encode(), C.byref(self._session)))
+            st = int(
+                self._native.open_backend(encoded_path, self.n_threads, requested.encode(), C.byref(self._session))
+            )
         else:
             st = int(self._native.open(encoded_path, self.n_threads, C.byref(self._session)))
         if st != TRANSCRIBE_OK or not self._session.value:
