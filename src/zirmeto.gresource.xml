@@ -1,9 +1,0 @@
-<?xml version="1.0" encoding="UTF-8"?>
-<gresources>
-  <gresource prefix="/io/codemyriad/Zirmeto">
-    <file preprocess="xml-stripblanks">shortcuts-dialog.ui</file>
-    <file>tokens.css</file>
-    <file>style.css</file>
-    <file alias="icons/scalable/apps/pinecone-symbolic.svg">brand/mark/pinecone-symbolic.svg</file>
-  </gresource>
-</gresources>
