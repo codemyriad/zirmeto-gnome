@@ -327,13 +327,13 @@ with tempfile.TemporaryDirectory() as temporary:
     other.present()
     focus(other)
     until(lambda: not window.is_active())
-    until(lambda: window.recording_page is not None)
-    page = window.recording_page
+    until(lambda: window.recording_controls is not None)
+    page = window.meeting_page.title_editor
     timeout_add = GLib.timeout_add
     with patch.object(
         GLib, "timeout_add", lambda interval, *a, **kw: timeout_add(10000 if interval == 250 else interval, *a, **kw)
     ):
-        page.title_entry.set_text("Global stop title")
+        page.entry.set_text("Global stop title")
     assert page._dirty, "Fixture must retain the last debounced edit until global Stop"
     services.activate()
     identifier = "saved-" + native.session.directory.name

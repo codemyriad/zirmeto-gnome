@@ -53,8 +53,8 @@ with tempfile.TemporaryDirectory() as temporary, contextlib.ExitStack() as clean
 
     def activity_tick(window):
         result = original_tick(window)
-        if window.recording_page:
-            page = window.recording_page
+        if window.recording_controls:
+            page = window.recording_controls
             tick_status.append(
                 (page.timer.get_label(), page.mic_level.get_fraction(), page.others_level.get_fraction())
             )

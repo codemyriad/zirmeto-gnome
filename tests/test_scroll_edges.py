@@ -46,27 +46,28 @@ def test_header_lines_are_drawn_only_in_the_scrolled_state():
 
 def test_scrolled_state_restores_the_line():
     scrolled = {selector.split()[-1] for selector, body in _rules() if ".scrolled" in selector and "border" in body}
-    assert {".library-header.scrolled", ".meeting-topbar.scrolled", ".meeting-full-header.scrolled"} <= scrolled
+    assert {".library-header.scrolled", ".meeting-topbar.scrolled"} <= scrolled
 
 
-@pytest.mark.parametrize("value, expected", [(0.0, False), (24.0, True)])
-def test_recording_page_puts_the_scroll_line_under_its_pinned_title_block(value, expected):
+@pytest.mark.parametrize("scrolled", [False, True])
+def test_shared_header_collapses_without_hiding_the_recording_strip(scrolled):
     gi = pytest.importorskip("gi")
     for name, version in (("Gtk", "4.0"), ("Adw", "1"), ("Gst", "1.0")):
         gi.require_version(name, version)
-    from gi.repository import GLib
-
-    from zirmeto.recording_page import RecordingPage
+    from zirmeto.meeting_page import MeetingPage
 
     page = SimpleNamespace(
-        _closed=False,
-        _scroll_source=7,
-        _vadj=SimpleNamespace(get_value=lambda: value),
+        _header_scrolled=not scrolled,
+        _size_compact_heading=Mock(),
         full_header=Mock(),
+        compact_header_box=Mock(),
+        scroll_fade=Mock(),
         top_bar=Mock(),
+        status_slot=Mock(),
     )
-    assert RecordingPage._apply_scrolled(page) == GLib.SOURCE_REMOVE
-    assert page._scroll_source == 0
-    toggled = page.full_header.add_css_class if expected else page.full_header.remove_css_class
+    MeetingPage._set_header_scrolled(page, scrolled)
+    page.full_header.set_visible.assert_called_once_with(not scrolled)
+    page.compact_header_box.set_visible.assert_called_once_with(scrolled)
+    page.status_slot.set_visible.assert_not_called()
+    toggled = page.top_bar.add_css_class if scrolled else page.top_bar.remove_css_class
     toggled.assert_called_once_with("scrolled")
-    page.top_bar.add_css_class.assert_not_called()

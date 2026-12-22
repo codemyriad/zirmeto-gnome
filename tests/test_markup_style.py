@@ -183,6 +183,9 @@ def test_find_after_equal_content_refresh_targets_displayed_layout_chunk():
         meeting=SimpleNamespace(turns=reparsed_turns),
         _turns=initial_turns.layout,
         _find_query="tok180",
+        _find_future=None,
+        _find_scroll=False,
+        _streaming=False,
         _find_matches=(),
         _find_index=-1,
         _find_row_highlights={},
@@ -191,6 +194,7 @@ def test_find_after_equal_content_refresh_targets_displayed_layout_chunk():
         _scroll_to_find_match=lambda: scrolled.append(page._find_matches[page._find_index].row_index),
         _row_background=lambda _index: False,
     )
+    page._show_find_matches = lambda result: page_class._show_find_matches(page, result)
     page_class._recompute_find_matches(page, scroll=True)
     assert len(page._find_matches) == 1
     assert page._find_matches[0].row_index == 1

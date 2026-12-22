@@ -209,7 +209,7 @@ def test_capture_activity_before_first_scan_does_not_trigger_observers_or_clear_
         _attempted_audio=None,
         _external_meeting=False,
         search_page=None,
-        recording_page=None,
+        recording_controls=None,
         meeting_page=None,
         export_dialog=None,
         zip_export_dialog=None,

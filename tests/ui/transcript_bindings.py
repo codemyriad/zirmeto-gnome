@@ -165,7 +165,7 @@ def library_bindings():
         get_application=lambda: app,
         meeting_page=None,
         search_page=None,
-        recording_page=None,
+        recording_controls=None,
         _external_meeting=False,
         _updating_rows_selection=False,
         split=SimpleNamespace(get_collapsed=lambda: False, set_show_content=Mock()),

@@ -84,6 +84,7 @@ class SpeakerLabel:
     key: str
     text: str
     provisional: bool = False
+    recognised: bool = False
 
 
 def track_label(track: str, kind: str, name: str = "") -> SpeakerLabel:
@@ -107,7 +108,7 @@ def speaker_label(segment, speakers=None) -> SpeakerLabel:
 
             name = speakers.names.get((segment.track, found))
             if name:
-                return SpeakerLabel(f"{segment.track}~{found}", name)
+                return SpeakerLabel(f"{segment.track}~{found}", name, recognised=True)
             return SpeakerLabel(
                 f"{segment.track}~{found}", text("common.speaker.unnamed", n=found + 1), provisional=True
             )

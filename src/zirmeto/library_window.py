@@ -92,7 +92,6 @@ class LibraryWindow(Adw.ApplicationWindow):
         self._preview_key = None
         self._updating_rows_selection = False
         self._updated_meeting = None
-        self._updated_recording = None
         self._activity_day = None
         self._loaded_key = None
         self._loaded_directory = None
@@ -104,8 +103,8 @@ class LibraryWindow(Adw.ApplicationWindow):
         self._observed_phases = None
         self.meeting_page = None
         self.search_page = None
-        self.recording_page = None
         self._external_meeting = False
+        self._external_capture = False
         self.export_dialog = None
         self.zip_export_dialog = None
         self.recording_details_dialog = None
@@ -303,7 +302,7 @@ class LibraryWindow(Adw.ApplicationWindow):
     def show_recording_details(self):
         from .capture_details_dialog import RecordingDetailsDialog
 
-        page = self.recording_page or self.meeting_page
+        page = self.meeting_page
         meeting = page.meeting if page else self.selected
         if meeting is not None:
             if not self.recording_details_dialog or self.recording_details_dialog.closed:
@@ -591,7 +590,7 @@ class LibraryWindow(Adw.ApplicationWindow):
                     meeting
                     and meeting.has_audio
                     and meeting.lifecycle == "saved"
-                    and not self.recording_page
+                    and not self.recording_controls
                     and not self.search_page
                 )
             )
@@ -599,7 +598,7 @@ class LibraryWindow(Adw.ApplicationWindow):
         if zip_action:
             zip_action.set_enabled(
                 bool(
-                    not self.recording_page
+                    not self.recording_controls
                     and not self._external_meeting
                     and self.snapshot is not None
                     and not self.snapshot.unavailable
@@ -612,7 +611,10 @@ class LibraryWindow(Adw.ApplicationWindow):
 
         rename = self.lookup_action("rename")
         if rename:
-            rename.set_enabled(self.rename_allowed(meeting))
+            rename.set_enabled(
+                self.rename_allowed(meeting)
+                or bool(self.recording_controls and self.meeting_page.rename_button.get_sensitive())
+            )
         set_date = self.lookup_action("set-date")
         if set_date:
             set_date.set_enabled(self.rename_allowed(meeting))
@@ -624,7 +626,7 @@ class LibraryWindow(Adw.ApplicationWindow):
                     and meeting
                     and meeting.speakers
                     and meeting.metadata_editable
-                    and not self.recording_page
+                    and not self.recording_controls
                     and not self.search_page
                 )
             )
@@ -634,6 +636,10 @@ class LibraryWindow(Adw.ApplicationWindow):
         trash = self.lookup_action("move-to-trash")
         if trash:
             trash.set_enabled(self.get_application().meeting_trash.allowed(meeting, self) and not self._focused_editors)
+
+    @property
+    def recording_controls(self):
+        return self.meeting_page.recording if self.meeting_page is not None else None
 
     @property
     def play_button(self):
@@ -652,18 +658,9 @@ class LibraryWindow(Adw.ApplicationWindow):
         )
 
     def _find_in_meeting(self):
-        if (
-            self.meeting_page is not None
-            and self.meeting_page.find_row.get_visible()
-            and not self.search_page
-            and not self.recording_page
-        ):
-            return self.meeting_page.focus_find()
-        if (
-            not (self.recording_page and (self._external_meeting or self._text_focused()))
-            and not self._external_meeting
-            and self.root_box.get_visible_child_name() == "library"
-        ):
+        if self.meeting_page and not self.search_page and self.meeting_page.focus_find():
+            return True
+        if not self._external_meeting and self.root_box.get_visible_child_name() == "library":
             self._enter_search(focus=True)
             return True
         return False
@@ -674,7 +671,7 @@ class LibraryWindow(Adw.ApplicationWindow):
             meeting
             and meeting.metadata_editable
             and meeting.lifecycle == "saved"
-            and not self.recording_page
+            and not self.recording_controls
             and not self.search_page
             and not self._external_meeting
             and not app._quitting
@@ -706,6 +703,10 @@ class LibraryWindow(Adw.ApplicationWindow):
 
     def show_rename(self):
         from .rename_dialog import RenameDialog
+
+        if self.recording_controls and not self._text_focused():
+            self.meeting_page.title_editor.start()
+            return
 
         meeting = self.meeting_page.meeting if self.meeting_page else self.selected
         if not self.rename_allowed(meeting) or self._text_focused():
@@ -879,7 +880,6 @@ class LibraryWindow(Adw.ApplicationWindow):
             or self.selected is not None
             or self.search_page
             or self.meeting_page
-            or self.recording_page
             or self._external_meeting
         ):
             return
@@ -997,7 +997,7 @@ class LibraryWindow(Adw.ApplicationWindow):
         return bool(self._focused_editors)
 
     def _trash_key(self, _keys, key, _code, modifiers):
-        if self._text_focused() or self.search_page or self.recording_page or self.get_visible_dialog():
+        if self._text_focused() or self.search_page or self.recording_controls or self.get_visible_dialog():
             return False
         focus = self.get_focus()
         in_list = bool(focus and (focus is self.rows or focus.is_ancestor(self.rows)))
@@ -1068,7 +1068,7 @@ class LibraryWindow(Adw.ApplicationWindow):
             meeting is not None
             and meeting.has_audio
             and meeting.lifecycle == "saved"
-            and not self.recording_page
+            and not self.recording_controls
             and not self.search_page
         ):
             if not self.export_dialog or self.export_dialog.closed:
@@ -1085,7 +1085,7 @@ class LibraryWindow(Adw.ApplicationWindow):
 
         app = self.get_application()
         if (
-            self.recording_page
+            self.recording_controls
             or self._external_meeting
             or not exportable_meetings(self.snapshot, trash=app.meeting_trash if app else None)
         ):
@@ -1661,8 +1661,6 @@ class LibraryWindow(Adw.ApplicationWindow):
         self.detail_stack.add_named(empty_pane, "empty")
         self.meeting_slot = Adw.Bin(vexpand=True, hexpand=True)
         self.detail_stack.add_named(self.meeting_slot, "meeting")
-        self.recording_slot = Adw.Bin(vexpand=True, hexpand=True)
-        self.detail_stack.add_named(self.recording_slot, "recording")
         self.search_detail_slot = Adw.Bin(vexpand=True, hexpand=True)
         self.detail_stack.add_named(self.search_detail_slot, "search")
         self.detail_stack.set_visible_child_name("empty")
@@ -1677,11 +1675,11 @@ class LibraryWindow(Adw.ApplicationWindow):
     def open_pending_recording(self):
         """Open the recording the application just started, once this Library has it live.
 
-        Only a row scanned as recording (or saving) opens it: its Recording
-        page. Sides open after the folder exists (R79 §1), so a scan made
+        Wait for a recording or saving scan. Sides open after the folder
+        exists (R79 §1), so a scan made
         before the recorder was active can show the row as an ordinary
         meeting, and the activity tick replays that snapshot: opening that
-        row would show a meeting page instead. A recording that ends before
+        row would show saved controls instead. A recording that ends before
         any live scan clears its pending path when it finishes.
         """
         app = self.get_application()
@@ -1775,10 +1773,10 @@ class LibraryWindow(Adw.ApplicationWindow):
                 if controls["meeting"]
                 else (
                     next(
-                        (m for m in self.snapshot.meetings if m.key == self.recording_page.meeting.key),
-                        self.recording_page.meeting,
+                        (m for m in self.snapshot.meetings if m.key == self.recording_controls.meeting.key),
+                        self.recording_controls.meeting,
                     )
-                    if self.recording_page is not None and not self._external_meeting
+                    if self.recording_controls is not None and not self._external_meeting
                     else live
                 )
             )
@@ -1811,12 +1809,12 @@ class LibraryWindow(Adw.ApplicationWindow):
             controls["stop"].set_label(text("states.badge.saving" if stopping else "common.stop"))
             controls["stop"].set_sensitive(not stopping and (own_native or browser))
             # D-1162: one Stop, as on Mac. While the Recording screen of this meeting is open, the
-            # sidebar header shows the time only; Stop is the one beside the screen's timer.
+            # sidebar header shows the time only. Stop stays in the meeting dock.
             one_stop = bool(
-                self.recording_page is not None
+                self.recording_controls is not None
                 and controls is getattr(getattr(self, "capture_header", None), "_controls", None)
                 and target is not None
-                and self.recording_page.meeting.key == target.key
+                and self.recording_controls.meeting.key == target.key
             )
             controls["stop"].set_visible(not one_stop)
             (controls["live"].add_css_class if one_stop else controls["live"].remove_css_class)("time-only")
@@ -1824,8 +1822,8 @@ class LibraryWindow(Adw.ApplicationWindow):
             state = app.comfort.status(target) if target else {}
             controls["muted"].set_visible(bool(state.get("output_muted")))
         self._recording_line(native)
-        if self.recording_page:
-            self.recording_page.update_status()
+        if self.recording_controls:
+            self.recording_controls.update_status()
         for key, badge_label in list(self._live_badges.items()):
             meeting = next((m for m in self.snapshot.meetings if m.key == key), None)
             if meeting and meeting.lifecycle == "recording":
@@ -1875,10 +1873,10 @@ class LibraryWindow(Adw.ApplicationWindow):
             for entry in getattr(app, "recording_failures", ())
         )
         shown_in_right_recording = bool(
-            self.recording_page is not None
+            self.recording_controls is not None
             and not self._external_meeting
             and self.selected is not None
-            and self.recording_page.meeting.key == self.selected.key
+            and self.recording_controls.meeting.key == self.selected.key
             and not (
                 hasattr(self, "split")
                 and self.split is not None
@@ -2216,41 +2214,7 @@ class LibraryWindow(Adw.ApplicationWindow):
                 return False
         return not (self.search_page or self._external_meeting)
 
-    def _show_right_recording(self, meeting):
-        from .recording_page import RecordingPage
-
-        LibraryWindow._close_right_meeting(self, keep_content=True)
-        if (
-            self.recording_page is None
-            or self.recording_page.get_parent() is not self.recording_slot
-            or self.recording_page.meeting.key != meeting.key
-        ):
-            if self.recording_page is not None and not self._external_meeting:
-                self.recording_page.close()
-            self.recording_page = RecordingPage(self, meeting)
-            self.recording_slot.set_child(self.recording_page)
-        elif (
-            not getattr(self, "_updating_rows_selection", False)
-            or getattr(self, "_updated_recording", None) is not meeting
-        ):
-            # _updated() has already updated the page with this meeting (D-1437).
-            self.recording_page.update(meeting)
-        self.detail_stack.set_visible_child_name("recording")
-
-    def _close_right_recording(self, *, keep_content=False):
-        if self.recording_page is not None and not self._external_meeting:
-            self.recording_page.close()
-            self.recording_page = None
-        if hasattr(self, "recording_slot"):
-            self.recording_slot.set_child(None)
-        if not keep_content and not self.meeting_page and not self.search_page:
-            if hasattr(self, "detail_stack"):
-                self.detail_stack.set_visible_child_name("empty")
-            if hasattr(self, "split"):
-                self.split.set_show_content(False)
-
     def _show_right_meeting(self, meeting, *, rebind_player=False, reset_scroll=False):
-        LibraryWindow._close_right_recording(self, keep_content=True)
         if self.meeting_page is None or self.meeting_page.get_parent() is not self.meeting_slot:
             if self.meeting_page is not None and not self._external_meeting:
                 self.meeting_page.close()
@@ -2275,7 +2239,7 @@ class LibraryWindow(Adw.ApplicationWindow):
             self.meeting_page = None
         if hasattr(self, "meeting_slot"):
             self.meeting_slot.set_child(None)
-        if not keep_content and not self.recording_page and not self.search_page:
+        if not keep_content and not self.search_page:
             if hasattr(self, "detail_stack"):
                 self.detail_stack.set_visible_child_name("empty")
             if hasattr(self, "split"):
@@ -2346,35 +2310,22 @@ class LibraryWindow(Adw.ApplicationWindow):
         LibraryWindow._follow_audio(self, snapshot)
         if self.search_page:
             self.search_page.update(snapshot)
-        updated_recording = None
-        if self.recording_page:
-            current = next((m for m in snapshot.meetings if m.key == self.recording_page.meeting.key), None)
-            if current and (current.lifecycle in ("recording", "saving") or self.get_application()._quitting):
-                self.recording_page.update(current)
-                updated_recording = current
-            elif current:
-                if self._external_meeting:
-                    self.back_to_library()
-                else:
-                    LibraryWindow._close_right_recording(self, keep_content=True)
-                # The recording just ended: build the meeting page now, preroll its audio
-                # after the first frame (D-1437), while transcription starts.
-                self.open_meeting(current, preroll=False)
-            else:
-                if self._external_meeting:
-                    self.back_to_library()
-                else:
-                    LibraryWindow._close_right_recording(self)
-                    self._stop_playback(clear_selection=True)
         self.open_pending_recording()
         updated_meeting = None
-        if self.meeting_page and not self._external_meeting:
+        if self.meeting_page and (not self._external_meeting or self._external_capture):
             current = next((m for m in snapshot.meetings if m.key == self.meeting_page.meeting.key), None)
             if current is None:
-                LibraryWindow._close_right_meeting(self)
-                self._stop_playback(clear_selection=True)
+                if self._external_meeting:
+                    self.back_to_library()
+                else:
+                    LibraryWindow._close_right_meeting(self)
+                    self._stop_playback(clear_selection=True)
             else:
-                if not current.has_audio:
+                if self.recording_controls and current.lifecycle == "saved" and not self.get_application()._quitting:
+                    # D-1437: defer audio preroll until the first frame after Stop. Keep the
+                    # existing MeetingPage, including Find, title focus and the reading anchor.
+                    self._ensure_player(current, preroll=False)
+                elif not current.has_audio and not self.recording_controls:
                     self._stop_playback()
                 self.meeting_page.update(current)
                 updated_meeting = current
@@ -2465,13 +2416,11 @@ class LibraryWindow(Adw.ApplicationWindow):
                         self.rows.handler_unblock(self._selection_handler)
                 self._updating_rows_selection = True
                 self._updated_meeting = updated_meeting
-                self._updated_recording = updated_recording
                 try:
                     self._selected(self.rows, self.rows.get_selected_row())
                 finally:
                     self._updating_rows_selection = False
                     self._updated_meeting = None
-                    self._updated_recording = None
                 if not awaiting_scan:
                     self._pending = False
                 LibraryWindow._apply_library_filter(self)
@@ -2498,14 +2447,12 @@ class LibraryWindow(Adw.ApplicationWindow):
         self.selected = None
         if snapshot.unavailable:
             if not self._external_meeting and not self.search_page:
-                LibraryWindow._close_right_recording(self)
                 LibraryWindow._close_right_meeting(self)
                 self._stop_playback(clear_selection=True)
             self.root_box.set_visible_child_name("library" if self.search_page else "offline")
             self._list_signature = ("offline",)
         elif not snapshot.meetings and not import_cards:
             if not self._external_meeting and not self.search_page:
-                LibraryWindow._close_right_recording(self)
                 LibraryWindow._close_right_meeting(self)
                 self._stop_playback(clear_selection=True)
             self.root_box.set_visible_child_name("library" if self.search_page else "empty")
@@ -2718,10 +2665,7 @@ class LibraryWindow(Adw.ApplicationWindow):
         if row is None or not hasattr(row, "meeting"):
             self.selected = None
             if not self._external_meeting and not self.search_page:
-                was_recording = bool(self.recording_page)
-                close_rec = getattr(self, "_close_right_recording", None)
-                if close_rec is not None:
-                    close_rec()
+                was_recording = bool(self.recording_controls)
                 self._close_right_meeting()
                 self._stop_playback(clear_selection=True)
                 if was_recording and not self._updating_rows_selection:
@@ -2733,7 +2677,7 @@ class LibraryWindow(Adw.ApplicationWindow):
             return
         meeting = row.meeting
         if not self._external_meeting and not self.search_page:
-            was_recording = bool(self.recording_page)
+            was_recording = bool(self.recording_controls)
             if self._preview_key != meeting.key:
                 self._stop_playback()
             elif not meeting.has_audio:
@@ -2743,9 +2687,6 @@ class LibraryWindow(Adw.ApplicationWindow):
             self._preview_key = meeting.key
             self.selected = meeting
             if LibraryWindow._is_saved_detail_ready(self, meeting):
-                close_rec = getattr(self, "_close_right_recording", None)
-                if close_rec is not None:
-                    close_rec(keep_content=True)
                 ensure_player = getattr(self, "_ensure_player", None)
                 if ensure_player is not None:
                     loaded_before = self._loaded_key
@@ -2768,30 +2709,15 @@ class LibraryWindow(Adw.ApplicationWindow):
                     if update_live is not None:
                         update_live()
             elif (
-                self.recording_page is not None
-                and not self._external_meeting
-                and self.recording_page.meeting.key == meeting.key
+                was_recording
+                and self.meeting_page.meeting.key == meeting.key
                 and meeting.lifecycle in ("recording", "saving")
-            ):
-                show_rec = getattr(self, "_show_right_recording", None)
-                if show_rec is not None:
-                    show_rec(meeting)
+            ) or (not self._updating_rows_selection and LibraryWindow._is_live_detail_ready(self, meeting)):
+                self._show_right_meeting(meeting)
                 if not self._updating_rows_selection:
                     self.split.set_show_content(True)
-            elif (
-                not self._updating_rows_selection
-                and getattr(self, "_show_right_recording", None) is not None
-                and LibraryWindow._is_live_detail_ready(self, meeting)
-            ):
-                self._show_right_recording(meeting)
-                self.split.set_show_content(True)
-                update_live = getattr(self, "_update_live", None)
-                if update_live is not None:
-                    update_live()
+                    self._update_live()
             else:
-                close_rec = getattr(self, "_close_right_recording", None)
-                if close_rec is not None:
-                    close_rec()
                 self._close_right_meeting()
         else:
             self._preview_key = meeting.key
@@ -2814,7 +2740,7 @@ class LibraryWindow(Adw.ApplicationWindow):
             self.meeting_page._error()
 
     def _play_selected(self):
-        if self.recording_page:
+        if self.recording_controls:
             return
         # D-1177: Space on the focused header date opens Set date and time,
         # as Space activates any focused button; the app-wide Space = play/pause
@@ -2841,14 +2767,14 @@ class LibraryWindow(Adw.ApplicationWindow):
         """
         if self._text_focused() or self.get_visible_dialog():
             return False
-        if self.recording_page:
-            return self.recording_page.mark_moment()
+        if self.recording_controls:
+            return self.recording_controls.mark_moment()
         if self.meeting_page and not self.search_page and self.meeting_page.mark_button.get_visible():
             return self.meeting_page.mark_moment_at_playhead("shortcutPlayback")
         return False
 
     def _skip_selected(self, delta_ms):
-        if self.recording_page:
+        if self.recording_controls:
             return
         if self.search_page:
             if self.search_page.hit and self._loaded_key == self.search_page.hit.key:
@@ -2952,11 +2878,7 @@ class LibraryWindow(Adw.ApplicationWindow):
         finally:
             self._closing_search = False
         self.sidebar_stack.set_visible_child_name("library")
-        self.detail_stack.set_visible_child_name(
-            "recording"
-            if self.recording_page and not self._external_meeting
-            else ("meeting" if self.meeting_page else "empty")
-        )
+        self.detail_stack.set_visible_child_name("meeting" if self.meeting_page else "empty")
         self._stop_playback()
         self._queue_sidebar_scrolled()
 
@@ -2972,8 +2894,6 @@ class LibraryWindow(Adw.ApplicationWindow):
         if self._external_meeting:
             self._pop_pushed_pages()
         else:
-            if self.recording_page:
-                self._close_right_recording()
             if self.meeting_page:
                 self._close_right_meeting()
         self._stop_playback()
@@ -2997,10 +2917,6 @@ class LibraryWindow(Adw.ApplicationWindow):
         was_external = self._external_meeting
         if self.search_page:
             self._close_search()
-        if self.recording_page and self._external_meeting:
-            self.recording_page.close()
-            self.recording_page = None
-            self._external_meeting = False
         if self.meeting_page and self._external_meeting:
             self.meeting_page.close()
             self.meeting_page = None
@@ -3013,8 +2929,8 @@ class LibraryWindow(Adw.ApplicationWindow):
 
     def open_meeting(self, meeting, *, external=False, preroll=True):
         if (
-            self.recording_page
-            and self.recording_page.meeting.key == meeting.key
+            self.recording_controls
+            and self.recording_controls.meeting.key == meeting.key
             and self._external_meeting == external
             and meeting.lifecycle in ("recording", "saving")
         ):
@@ -3023,42 +2939,13 @@ class LibraryWindow(Adw.ApplicationWindow):
             return
         if self._external_meeting or self.search_page:
             self._pop_pushed_pages()
-        if meeting.lifecycle in ("recording", "saving"):
-            if external:
-                self._close_right_recording()
-                self._close_right_meeting()
-                self._stop_playback()
-                self._external_meeting = True
-                from .recording_page import RecordingPage
-
-                self.recording_page = RecordingPage(self, meeting)
-                self.navigation.push(self.recording_page)
-                self._update_live()
-                self._refresh_export()
-                return
-            self._stop_playback()
-            self._external_meeting = False
-            self._preview_key = meeting.key
-            self.selected = meeting
-            row = self._row_by_key.get(meeting.key)
-            if row is not None and self.rows.get_selected_row() is not row:
-                self.rows.handler_block(self._selection_handler)
-                self.rows.select_row(row)
-                self.rows.handler_unblock(self._selection_handler)
-            if self.root_box.get_visible_child_name() != "library":
-                self.root_box.set_visible_child_name("library")
-            self._show_right_recording(meeting)
-            self.split.set_show_content(True)
-            self._recording_line(getattr(self.get_application(), "recorder", None))
-            self._update_live()
-            self._refresh_export()
-            return
+        recording = meeting.lifecycle in ("recording", "saving")
         if external:
-            self._close_right_recording()
             self._close_right_meeting()
             self._stop_playback()
             self._external_meeting = True
-            if not self._ensure_player(meeting):
+            self._external_capture = recording
+            if not recording and not self._ensure_player(meeting):
                 desired = Player if meeting.audio_file is not None else FolderPlayer
                 self.listen.stop()
                 self.player.shutdown()
@@ -3082,7 +2969,9 @@ class LibraryWindow(Adw.ApplicationWindow):
             self.rows.handler_unblock(self._selection_handler)
         if self.root_box.get_visible_child_name() != "library":
             self.root_box.set_visible_child_name("library")
-        if not (self._ensure_player(meeting) if preroll else self._ensure_player(meeting, preroll=False)):
+        if not recording and not (
+            self._ensure_player(meeting) if preroll else self._ensure_player(meeting, preroll=False)
+        ):
             desired = Player if meeting.audio_file is not None else FolderPlayer
             self.listen.stop()
             self.player.shutdown()
@@ -3091,6 +2980,8 @@ class LibraryWindow(Adw.ApplicationWindow):
             self._connect_player()
         self._show_right_meeting(meeting, rebind_player=True, reset_scroll=True)
         self.split.set_show_content(True)
+        if recording:
+            self._recording_line(getattr(self.get_application(), "recorder", None))
         self._update_live()
         self._refresh_export()
 
@@ -3129,20 +3020,7 @@ class LibraryWindow(Adw.ApplicationWindow):
                     self._updating_rows_selection = False
             self._refresh_export()
             return
-        if self.recording_page and not self._external_meeting:
-            self.set_title(text("app.name"))
-            self.rows.handler_block(self._selection_handler)
-            self.rows.select_row(None)
-            self.rows.handler_unblock(self._selection_handler)
-            self.selected = None
-            self._close_right_recording()
-            self._stop_playback(clear_selection=True)
-            self.split.set_show_content(False)
-            if self.snapshot is not None and not self.snapshot.meetings and not LibraryWindow._has_import_cards(self):
-                self.root_box.set_visible_child_name("offline" if self.snapshot.unavailable else "empty")
-            self._recording_line(getattr(self.get_application(), "recorder", None))
-            self._refresh_export()
-            return
+        was_recording = bool(self.recording_controls)
         self.set_title(text("app.name"))
         self.rows.handler_block(self._selection_handler)
         self.rows.select_row(None)
@@ -3151,7 +3029,10 @@ class LibraryWindow(Adw.ApplicationWindow):
         self._close_right_meeting()
         self._stop_playback(clear_selection=True)
         self.split.set_show_content(False)
-        self.monitor.refresh()
+        if was_recording:
+            self._update_live()
+        else:
+            self.monitor.refresh()
         self._refresh_export()
 
     def _page_popped(self, _navigation, page):
@@ -3159,16 +3040,13 @@ class LibraryWindow(Adw.ApplicationWindow):
             page.close()
             self.search_page = None
             self._stop_playback()
-        if page is self.recording_page:
-            page.close()
-            self.recording_page = None
         if page is self.meeting_page and self._external_meeting:
             page.close()
             self.meeting_page = None
             self._external_meeting = False
             self._stop_playback()
             self.monitor.refresh()
-        if not self.search_page and not self.recording_page and not self._external_meeting:
+        if not self.search_page and not self._external_meeting:
             self.set_title(text("app.name"))
             if self.root_box.get_visible_child_name() == "library":
                 self._updating_rows_selection = True
@@ -3274,7 +3152,7 @@ class LibraryWindow(Adw.ApplicationWindow):
         try:
             meeting, imported, *added = future.result()
             if imported:
-                if self.meeting_page or self.recording_page or self.search_page:
+                if self.meeting_page or self.search_page:
                     self.back_to_library()
                 if added and added[0]:
                     self._fresh_imports.add(meeting.key)
@@ -3348,9 +3226,6 @@ class LibraryWindow(Adw.ApplicationWindow):
             self.rename_dialog.force_close()
         if self.set_date_dialog and not self.set_date_dialog.closed:
             self.set_date_dialog.force_close()
-        if self.recording_page:
-            self.recording_page.close()
-            self.recording_page = None
         if self.meeting_page:
             self.meeting_page.close()
             self.meeting_page = None

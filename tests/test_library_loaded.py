@@ -281,7 +281,7 @@ def test_stop_updates_live_row_in_place_without_rebuilding_unrelated_5000_rows(t
         _attempted_audio=None,
         _external_meeting=False,
         search_page=None,
-        recording_page=None,
+        recording_controls=None,
         meeting_page=None,
         export_dialog=None,
         zip_export_dialog=None,

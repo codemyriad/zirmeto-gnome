@@ -118,137 +118,142 @@ with tempfile.TemporaryDirectory() as tmp:
     assert app._pending_recording is None, "Matching finish must retire its own pending request"
     app._last_native = None
     window.open_meeting(live)
-    page = window.recording_page
-    assert page and not window.meeting_page and page.timer.get_label() == "00:12:48"
-    assert window.detail_stack.get_visible_child_name() == "recording"
-    assert page.get_parent() is window.recording_slot
+    page = window.recording_controls
+    meeting = window.meeting_page
+    assert page and page.timer.get_label() == "00:12:48"
+    assert window.detail_stack.get_visible_child_name() == "meeting"
+    assert page.get_parent() is meeting.status_slot
     assert window.navigation.get_navigation_stack().get_n_items() == 1
     until(lambda: not window.split.get_collapsed() and window.sidebar_header.get_mapped() and page.get_mapped())
-    assert page.capture is window.capture_header
-    # D-1162: one Stop, as on Mac: the sidebar pill shows the time only; Stop is beside the timer.
+    # D130: one Stop, pinned in the dock. The sidebar pill shows the time.
     until(lambda: not window.live_stop.get_visible())
     assert window.capture_header._controls["live"].has_css_class("time-only")
-    assert not page.back_button.get_visible()
-    assert not hasattr(page, "details_button")
+    assert not meeting.back_button.get_visible()
     assert any(
-        page.more_menu.get_item_attribute_value(i, "label", None).unpack() == "Recording details…"
-        for i in range(page.more_menu.get_n_items())
+        meeting.more_menu.get_item_attribute_value(i, "label", None).unpack() == "Recording details…"
+        for i in range(meeting.more_menu.get_n_items())
     )
-    assert page.subtitle_label.get_label().startswith("Today, ")
+    assert meeting.headline.get_subtitle().startswith("Today, ")
     assert not isinstance(page.mic_row.get_first_child(), Gtk.Image)
     assert not isinstance(page.others_row.get_first_child(), Gtk.Image)
+    assert page.sources_button.get_label() == "Sources"
+    page.sources_button.popup()
+    until(lambda: page.mic_row.get_mapped() and page.change_sources.get_mapped())
     change_box = page.change_sources.get_child()
     assert isinstance(change_box.get_first_child(), Gtk.Image)
     assert isinstance(change_box.get_last_child(), Gtk.Image)
-    assert page.title_stack.get_visible_child_name() == "view"
+    page.sources_button.popdown()
+    assert meeting.title_editor.get_visible_child_name() == "view"
+    assert meeting.star_button.get_visible() and not window.is_starred(live)
+    meeting.star_button.emit("clicked")
+    until(lambda: window.is_starred(live) and meeting.star_button.has_css_class("starred"))
+    window.activate_action("win.toggle-star", None)
+    until(lambda: not window.is_starred(live))
+    assert not meeting.player_overlay.get_visible()
 
-    # D-1283: lines recognised while recording appear under "Transcript so far", in session order,
-    # delivered from the follower thread through one idle batch; hidden until the first line.
+    # D130/D118: the ordinary transcript takes over from Listening, in session order.
     from zirmeto.live_transcript import LiveSegment
 
-    assert not page.live_transcript.get_visible()
+    assert meeting.listening.get_visible() and meeting.listening.get_label() == "Listening…"
+    assert meeting.scroller.get_child() is meeting.list
+    assert window._find_in_meeting()
+    until(lambda: meeting._focus_in(meeting.find_entry))
     live_queue = app._ensure_transcriber()
     live_queue.live.add([live.directory], LiveSegment(9000, "microphone", "c" * 64 + ":16000", "microphone", "Later."))
     live_queue.live_changed(live.directory)
-    until(lambda: page.live_transcript.get_visible())
-    assert page.live_transcript.heading.get_label() == "Transcript so far"
+    until(lambda: not meeting.listening.get_visible() and len(meeting._turns) == 1)
     live_queue.live.add([live.directory], LiveSegment(2000, "system", "d" * 64 + ":16000", "system", "Earlier."))
     live_queue.live_changed(live.directory)
-    until(lambda: len(page.live_transcript.lines) == 2)
-    assert page.live_transcript.lines == [("00:00:02", "Earlier."), ("00:00:09", "Later.")]
-    # D118 (D-1368): Tier 1 names each line from its track at once; Tier 2 turns the mixed
-    # track's line into "Speaker 1", then a saved voice's name, in place: same rows, same height.
-    assert page.live_transcript.speakers == [("Others", False), ("You", False)]
-    while GLib.MainContext.default().iteration(False):
-        pass
-    rows_before = list(page.live_transcript._shown)
-    heights = [row.get_height() for row in rows_before]
+    until(lambda: meeting.list.ready and len(meeting.bound) == 2)
+    assert [meeting.bound[i][1].get_text() for i in (0, 1)] == ["Earlier.", "Later."]
+    assert meeting.bound[1][1].has_css_class("live-tail") and not meeting.bound[0][1].has_css_class("live-tail")
+    words, row = meeting.bound[0][1:]
+    name = row.get_first_child().get_first_child()
+    assert isinstance(name, Gtk.Label) and name.get_label() == "Others"
+    assert meeting.bound[1][2].get_first_child().get_first_child().get_label() == "You"
+    assert words.get_selectable()
+    words.select_region(0, 4)
+    selection = words.get_selection_bounds()
+    assert selection
+    # Provisional and recognised labels must keep both row and selection.
     live_queue.live.add_speaker_turns([live.directory], "system", [[1500, 4000, 0]])
     live_queue.live_changed(live.directory)
-    until(lambda: page.live_transcript.speakers[0][0] == "Speaker 1")
-    assert page.live_transcript._shown[0].speaker_label.has_css_class("live-transcript-speaker-0")
+    until(lambda: name.get_label() == "Speaker 1")
     live_queue.live.name_speakers([live.directory], {("system", 0): ("Alex", "voice_a")})
     live_queue.live_changed(live.directory)
-    until(lambda: page.live_transcript.speakers[0][0] == "Alex")
-    assert page.live_transcript._shown == rows_before
-    assert page.live_transcript.lines == [("00:00:02", "Earlier."), ("00:00:09", "Later.")]
-    assert not page.live_transcript._shown[0].speaker_label.has_css_class("live-transcript-speaker-0")
-    while GLib.MainContext.default().iteration(False):
-        pass
-    assert [row.get_height() for row in rows_before] == heights
+    until(lambda: name.get_label() == "Alex")
+    assert meeting.bound[0][2] is row and words.get_selection_bounds() == selection
     live_queue.live.clear(live.directory)
-    page.refresh_live()
-    assert not page.live_transcript.get_visible() and page.live_transcript.lines == []
+    meeting.refresh_live()
+    until(lambda: meeting.listening.get_visible() and not meeting._turns and meeting.list.ready)
 
-    # Review of #505: a long history (opening an 11-hour recording) builds only the newest
-    # MAX_ROWS rows, never one row per segment that is then dropped.
-    from zirmeto import live_transcript_view
+    # Every old word remains reachable, without building 10,000 rows of GTK widgets.
+    history = 10_000
 
-    built = []
-    original_row = live_transcript_view.LiveTranscriptView._row
+    def add_line(index):
+        live_queue.live.add(
+            [live.directory],
+            LiveSegment(index * 1000, "microphone", f"{index:064x}:16000", "microphone", f"Line {index}.", 800),
+        )
 
-    def counting_row(segment):
-        built.append(segment)
-        return original_row(segment)
+    for index in range(history):
+        add_line(index)
+    meeting.refresh_live()
+    adj = meeting.scroller.get_vadjustment()
 
-    live_transcript_view.LiveTranscriptView._row = staticmethod(counting_row)
-    try:
-        page.live_transcript.clear()
-        history = 10_000
-        for index in range(history):
-            live_queue.live.add(
-                [live.directory],
-                LiveSegment(index * 1000, "microphone", f"{index:064x}:16000", "microphone", f"Line {index}."),
-            )
-        page.refresh_live()
-        limit = live_transcript_view.MAX_ROWS
-        assert len(built) == limit, len(built)
-        assert len(page.live_transcript.lines) == limit
-        assert page.live_transcript.lines[0][1] == f"Line {history - limit}."
-        assert page.live_transcript.lines[-1][1] == f"Line {history - 1}."
-        # A burst of new lines after that also builds at most MAX_ROWS rows.
-        built.clear()
-        for index in range(history, 2 * history):
-            live_queue.live.add(
-                [live.directory],
-                LiveSegment(index * 1000, "microphone", f"{index:064x}:16000", "microphone", f"Line {index}."),
-            )
-        page.refresh_live()
-        assert len(built) == limit, len(built)
-        assert page.live_transcript.lines[-1][1] == f"Line {2 * history - 1}."
-    finally:
-        live_transcript_view.LiveTranscriptView._row = staticmethod(original_row)
+    def at_tail():
+        return adj.get_value() >= adj.get_upper() - adj.get_page_size() - 2
+
+    until(lambda: len(meeting._turns) == history and meeting.list.ready and history - 1 in meeting.bound)
+    assert at_tail() and not meeting.follow_live_button.get_visible()
+    assert len(meeting.bound) < 100 and meeting.bound[history - 1][1].get_text() == "Line 9999."
+    assert window._find_in_meeting()
+    meeting.find_entry.set_text("Line 0")
+    until(lambda: len(meeting._find_matches) == 1 and 0 in meeting.bound)
+    assert meeting._find_matches[0].row_index == 0
+    assert meeting.follow_live_button.get_visible()
+    assert page.stop.get_mapped() and page.mark_button.get_mapped() and page.sources_button.get_mapped()
+    add_line(history)
+    meeting.refresh_live()
+    until(lambda: meeting.list.ready and len(meeting._turns) == history + 1)
+    assert not at_tail() and 0 in meeting.bound
+    meeting.clear_find(focus_transcript=False)
+    meeting.follow_live_button.emit("clicked")
+    until(lambda: at_tail() and history in meeting.bound)
+    adj.set_value(adj.get_value() - 500)
+    assert meeting.follow_live_button.get_visible()
+    meeting.follow_live_button.emit("clicked")
+    assert at_tail() and not meeting.follow_live_button.get_visible()
     live_queue.live.clear(live.directory)
-    page.refresh_live()
-    assert not page.live_transcript.get_visible()
+    meeting.refresh_live()
+    until(lambda: meeting.listening.get_visible() and not meeting._turns and meeting.list.ready)
+    meeting.rename_button.emit("clicked")
+    assert meeting.title_editor.get_visible_child_name() == "edit"
+    meeting.title_editor.finish()
+    assert meeting.title_editor.get_visible_child_name() == "view"
 
-    page.rename_button.emit("clicked")
-    assert page.title_stack.get_visible_child_name() == "edit"
-    page.finish_rename()
-    assert page.title_stack.get_visible_child_name() == "view"
-
-    # Single-clicking a saved row vs live row swaps the right pane inside the split view.
+    # Selecting active and saved meetings reuses the same detail page.
     saved_row = next(r for r in window._row_by_key.values() if r.meeting.lifecycle == "saved")
     live_row = window._row_by_key[live.key]
     window.rows.select_row(saved_row)
-    assert window.recording_page is None and window.meeting_page is not None
-    until(lambda: window.live_stop.get_visible())  # Back to the pill's own Stop.
+    assert window.recording_controls is None and window.meeting_page is meeting
+    until(lambda: window.live_stop.get_visible())
     assert window.detail_stack.get_visible_child_name() == "meeting"
     window.rows.select_row(live_row)
-    page = window.recording_page
-    assert page is not None and window.meeting_page is None
-    assert window.detail_stack.get_visible_child_name() == "recording"
+    page = window.recording_controls
+    assert page is not None and window.meeting_page is meeting
+    assert window.detail_stack.get_visible_child_name() == "meeting"
 
     # Narrow collapsed split-view shows the back button and returns to the list on win.back-library.
     window.set_default_size(690, 720)
-    until(lambda: window.split.get_collapsed() and page.back_button.get_visible())
+    until(lambda: window.split.get_collapsed() and window.meeting_page.back_button.get_visible())
     window.activate_action("win.back-library", None)
-    assert window.recording_page is None and not window.split.get_show_content()
+    assert window.recording_controls is None and not window.split.get_show_content()
     window.set_default_size(1120, 720)
     until(lambda: not window.split.get_collapsed())
     window.open_meeting(live)
-    page = window.recording_page
-    assert page and not page.back_button.get_visible()
+    page = window.recording_controls
+    assert page and not window.meeting_page.back_button.get_visible()
     from unittest.mock import patch
 
     with patch.object(Gio.AppInfo, "create_from_commandline", side_effect=GLib.Error("No control centre")):
@@ -257,37 +262,39 @@ with tempfile.TemporaryDirectory() as tmp:
     assert not window.lookup_action("export").get_enabled()
     window._play_selected()
     assert not window.player.playing
-    page.title_entry.set_text("Renamed while recording")
+    editor = window.meeting_page.title_editor
+    editor.start()
+    editor.entry.set_text("Renamed while recording")
     assert not hasattr(page, "notes_view") and not hasattr(page, "notes")
     until(lambda: json.loads((live.directory / "meeting.json").read_text())["title"] == "Renamed while recording")
     data = json.loads((live.directory / "meeting.json").read_text())
     assert data["notes"] == [dict(atMs=700000, text="Decision on the travel budget around here")]
     assert data["notes"][0] == dict(atMs=700000, text="Decision on the travel budget around here")
-    assert page.headline.get_label() == "Renamed while recording"
+    assert window.meeting_page.title_label.get_label() == "Renamed while recording"
     # GTK4 focuses the Entry's inner GtkText. A scanner refresh after the
     # debounce must not reset the user's caret or current selection.
-    until(lambda: not page._dirty and not page._saving)
-    page.title_entry.grab_focus()
-    until(lambda: window.get_focus() is not None and window.get_focus().is_ancestor(page.title_entry))
-    page.title_entry.set_position(-1)
-    position = page.title_entry.get_position()
-    page.update(page.meeting)
-    assert page.title_entry.get_position() == position, "Refresh reset the focused title caret"
-    page.title_entry.select_region(0, -1)
-    selection = page.title_entry.get_selection_bounds()
-    page.update(page.meeting)
-    assert page.title_entry.get_selection_bounds() == selection, "Refresh cleared the title selection"
+    until(lambda: not editor._dirty and not editor._saving)
+    editor.entry.grab_focus()
+    until(lambda: window.get_focus() is not None and window.get_focus().is_ancestor(editor.entry))
+    editor.entry.set_position(-1)
+    position = editor.entry.get_position()
+    editor.update(page.meeting)
+    assert editor.entry.get_position() == position, "Refresh reset the focused title caret"
+    editor.entry.select_region(0, -1)
+    selection = editor.entry.get_selection_bounds()
+    editor.update(page.meeting)
+    assert editor.entry.get_selection_bounds() == selection, "Refresh cleared the title selection"
     from dataclasses import replace
 
     current = page.meeting
-    page.update(replace(current, title="An earlier scanner title"))
-    assert page.title_entry.get_text() == "Renamed while recording", "Refresh overwrote an active edit"
-    page.meeting = current
+    editor.update(replace(current, title="An earlier scanner title"))
+    assert editor.entry.get_text() == "Renamed while recording", "Refresh overwrote an active edit"
+    editor.meeting = current
     window.set_focus(None)
     changes = []
-    handler = page.title_entry.connect("changed", lambda *_: changes.append(True))
-    page.update(current)
-    page.title_entry.disconnect(handler)
+    handler = editor.entry.connect("changed", lambda *_: changes.append(True))
+    editor.update(current)
+    editor.entry.disconnect(handler)
     assert not changes, "An unchanged unfocused title was rewritten"
     assert all((live.directory / name).read_bytes() == data for name, data in before.items())
     app.comfort.states[live.key] = dict(levels=[0.0, 0.6], voices=4, silent=False, line=None, minutes=50)
@@ -345,29 +352,29 @@ with tempfile.TemporaryDirectory() as tmp:
     assert text("recording.systemMuted") not in texts(page.lines), "Browser capture inherited system mute"
     assert not any(c["muted"].get_visible() for c in window._capture_headers)
     # Closing/switching flushes a pending keystroke edit before debounce.
-    page.title_entry.set_text("Renamed just before closing")
+    editor.entry.set_text("Renamed just before closing")
     window.back_to_library()
     # Reopen the stale scanner object before its debounce; the pending draft
     # must preserve the pending title and the pre-existing notes.
     window.open_meeting(live)
-    reopened = window.recording_page
-    assert reopened.title_entry.get_text() == "Renamed just before closing"
+    reopened = window.meeting_page.title_editor
+    assert reopened.entry.get_text() == "Renamed just before closing"
     reopened.update(live)
-    assert reopened.title_entry.get_text() == "Renamed just before closing"
+    assert reopened.entry.get_text() == "Renamed just before closing"
     from concurrent.futures import Future
 
     failed = Future()
     failed.set_exception(OSError("Synthetic save failure"))
-    reopened._saving += 1
-    reopened._saved(failed, dict(title=reopened.title_entry.get_text()))
-    assert reopened._dirty and reopened._title_dirty
+    reopened._saving.add(failed)
+    reopened._saved(failed, live.directory)
+    assert reopened._dirty
 
-    reopened.title_entry.set_text("Title after reopening")
+    reopened.entry.set_text("Title after reopening")
     window.back_to_library()
     until(lambda: json.loads((live.directory / "meeting.json").read_text())["title"] == "Title after reopening")
     saved = json.loads((live.directory / "meeting.json").read_text())["notes"]
     assert saved == [dict(atMs=700000, text="Decision on the travel budget around here")]
-    assert not window.recording_page
+    assert not window.recording_controls
     # The sidebar and header share the native monotonic clock even when the
     # wall clock moves a full day forwards or backwards.
     from types import SimpleNamespace
@@ -488,7 +495,7 @@ with tempfile.TemporaryDirectory() as tmp:
     # Discovery is intentionally closed here so it cannot rescue this fixture.
     window._library_loaded(current)
     window.open_meeting(current)
-    page = window.recording_page
+    page = window.recording_controls
     alert = "recording-fallback-" + current.key
     assert text("errors.othersFallback.line") not in texts(page.lines)
     assert alert not in services.notifications
@@ -501,7 +508,7 @@ with tempfile.TemporaryDirectory() as tmp:
     # delivered. An undiscovered capture used to disappear here, leaving this
     # test waiting for a line on a closed page while its notification arrived.
     window._activity_tick()
-    assert window.recording_page is page and not page._closed, "Activity replay closed the live Recording page"
+    assert window.recording_controls is page and not page._closed, "Activity replay closed the live Recording page"
 
     def fallback_wait_diagnostics():
         # Diagnostic timer only: never terminates the wait or decides pass/fail.
@@ -515,7 +522,7 @@ with tempfile.TemporaryDirectory() as tmp:
             expected_alert=alert,
             lines=list(texts(page.lines)),
             page_closed=page._closed,
-            current_page=window.recording_page is page,
+            current_page=window.recording_controls is page,
             page_line_signature=page._line_signature,
             snapshot_has_capture=any(m.key == current.key for m in window.snapshot.meetings),
             notifications=list(services.notifications),
@@ -623,7 +630,7 @@ with tempfile.TemporaryDirectory() as tmp:
     window.open_meeting(current)
     app.comfort.tick()
     assert current.capture_source == "gnome" and current.key in app.comfort.active()
-    assert text("errors.othersFallback.line") not in texts(window.recording_page.lines)
+    assert text("errors.othersFallback.line") not in texts(window.recording_controls.lines)
     assert "recording-fallback-" + current.key not in services.notifications
     window.show_recording_details()
     dialog = window.recording_details_dialog
@@ -730,11 +737,12 @@ with tempfile.TemporaryDirectory() as tmp:
     mux_row_before = window._row_by_key[mux_meeting.key]
 
     window.open_meeting(mux_meeting)
-    mux_page = window.recording_page
+    mux_detail = window.meeting_page
+    mux_page = window.recording_controls
     assert mux_page is not None
     assert mux_page.stop.get_sensitive() and mux_page.stop_content.get_label() == text("common.stop")
-    assert mux_page.capture._controls["stop"].get_sensitive()
-    assert mux_page.capture._controls["stop"].get_label() == text("common.stop")
+    assert window.capture_header._controls["stop"].get_sensitive()
+    assert window.capture_header._controls["stop"].get_label() == text("common.stop")
     assert window.live_stop.get_sensitive() and window.live_stop.get_label() == text("common.stop")
 
     mux_entered, release_mux = threading.Event(), threading.Event()
@@ -782,9 +790,9 @@ with tempfile.TemporaryDirectory() as tmp:
         assert mux_page.stop.get_child() is mux_page.saving_content
         assert mux_page.saving_spinner.get_spinning()
         assert mux_page.dot.has_css_class("saving")
-        assert not mux_page.capture._controls["stop"].get_sensitive()
-        assert mux_page.capture._controls["stop"].get_label() == text("states.badge.saving")
-        assert mux_page.capture._controls["live"].has_css_class("saving")
+        assert not window.capture_header._controls["stop"].get_sensitive()
+        assert window.capture_header._controls["stop"].get_label() == text("states.badge.saving")
+        assert window.capture_header._controls["live"].has_css_class("saving")
         assert not window.live_stop.get_sensitive()
         assert window.live_stop.get_label() == text("states.badge.saving")
         assert mux_page.meeting.lifecycle == "saving"
@@ -792,7 +800,7 @@ with tempfile.TemporaryDirectory() as tmp:
         assert mux_row_meeting.lifecycle == "saving"
         assert text("states.badge.saving") in texts(mux_row_before)
         assert mux_entered.wait(10)
-        until(lambda: window.recording_page is mux_page and window.detail_stack.get_visible_child_name() == "recording")
+        until(lambda: window.recording_controls is mux_page and window.meeting_page is mux_detail)
         if output := os.environ.get("ZIRMETO_SCREENSHOT_OUT"):
             save_window_shot(Path(output).with_name("recording-saving.png"))
         release_mux.set()
@@ -811,7 +819,7 @@ with tempfile.TemporaryDirectory() as tmp:
         window._updated(window._source_snapshot)
         window.back_to_library()
         window.capture_changed()
-        until(lambda: window.recording_page is None and window.detail_stack.get_visible_child_name() != "recording")
+        until(lambda: window.recording_controls is None)
         assert not window.live_stop.get_sensitive()
         assert window.live_stop.get_label() == text("states.badge.saving")
         if output := os.environ.get("ZIRMETO_SCREENSHOT_OUT"):

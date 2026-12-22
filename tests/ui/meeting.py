@@ -77,6 +77,92 @@ def until(check):
     assert check(), "Meeting GUI condition timed out"
 
 
+def check_live_handoff(window, meeting, sync_snapshot):
+    """D130: follow a real scroll anchor and query through Stop and publication."""
+    from zirmeto.live_transcript import LiveSegment
+
+    page = window.meeting_page
+    scroller = page.scroller
+    transcript = page.list
+    adj = scroller.get_vadjustment()
+    queue = window.get_application()._ensure_transcriber()
+    draft = replace(
+        meeting,
+        lifecycle="recording",
+        has_audio=False,
+        transcript="none",
+        words=(),
+        speakers=(),
+        listening_turns=(),
+        turns=(),
+        preview_turns=(),
+    )
+    count = 360
+    for i in range(count):
+        words = "Check here" if i == 175 else f"Line {i}."
+        queue.live.add([meeting.directory], LiveSegment(i * 1000, "system", str(i), "system", words, 900))
+    sync_snapshot(draft)
+    until(lambda: transcript.ready and count - 1 in page.bound)
+    assert window.meeting_page is page and page.recording
+    assert not page.player_overlay.get_visible() and not window.lookup_action("name-speakers").get_enabled()
+    assert window.activate_action("win.find-in-meeting", None)
+    page.find_entry.set_text("Check here")
+    until(lambda: page._find_matches and 175 in page.bound and page._header_scrolled)
+    adj.set_value(transcript.prefix[175] + 8)
+    until(lambda: transcript.visible_rows.start == 175)
+    assert page.follow_live_button.get_visible() and page.recording.stop.get_mapped()
+    focus = window.get_focus()
+    position = adj.get_value()
+    for updated in (
+        replace(draft, lifecycle="saving"),
+        replace(draft, lifecycle="saved", has_audio=True),
+        replace(draft, lifecycle="saved", has_audio=True, transcript="queued"),
+    ):
+        sync_snapshot(updated)
+        until(lambda: page._live_future is None and transcript.ready)
+        assert page is window.meeting_page and page.scroller is scroller and page.list is transcript
+        assert adj.get_value() == position and page.follow_live_button.get_visible()
+        assert page.find_entry.get_text() == "Check here" and window.get_focus() is focus
+        assert page._find_matches[0].row_index == 175 and page.bound[175][1].get_text() == "Check here"
+    assert page.recording is None and page.player_overlay.get_visible()
+    assert page.transcribing_row.get_mapped() and page.mark_button.get_visible()
+    assert page.seek_to(5500) and page.player.position == 5500
+
+    # Final timings regroup every pair of draft rows into one speaker turn.
+    published = tuple(
+        Word("marta" if (i // 2) % 2 else "guest", i * 1000, i * 1000 + 850, "Check here" if i == 175 else f"Line {i}.")
+        for i in range(count)
+    )
+    running = replace(
+        meeting,
+        transcript="running",
+        words=published,
+        turns=reading_turns(published),
+        listening_turns=speaker_turns(published),
+    )
+    queue.live.clear(meeting.directory)
+    page.refresh_live()
+    until(lambda: page._live_future is None)
+    assert page.bound[175][1].get_text() == "Check here"
+    sync_snapshot(running)
+    until(lambda: transcript.ready and page._find_future is None)
+    mapped = page._follow_rows.at(175000)
+    assert 0 < mapped < 175 and transcript.visible_rows.start == mapped, (mapped, transcript.visible_rows)
+    assert page._find_matches[0].row_index == mapped and page.follow_live_button.get_visible()
+    assert 'underline="single"' in page.bound[mapped][1].get_label()
+    assert window.lookup_action("name-speakers").get_enabled()
+    assert page._live is None and page.transcribing_row.get_visible()
+    sync_snapshot(replace(running, transcript="done"))
+    until(lambda: transcript.ready and page._find_future is None)
+    assert page is window.meeting_page and transcript.visible_rows.start == mapped
+    assert page.find_entry.get_text() == "Check here" and not page.follow_live_button.get_visible()
+    assert page.player_overlay.get_visible() and not page.status_slot.get_visible()
+    page.clear_find()
+    sync_snapshot(meeting)
+    adj.set_value(0)
+    until(lambda: transcript.ready and 0 in page.bound)
+
+
 def check_overlapping_clicks(window, page, meeting):
     words = [
         Word("guest", 200, 500, "Earlier."),
@@ -314,6 +400,9 @@ with tempfile.TemporaryDirectory() as temporary:
             window._source_snapshot = updated
             window._updated(updated)
 
+        with patch.object(app, "observe_library"):
+            check_live_handoff(window, meeting, sync_snapshot)
+
         # WP5 (L-45): queued/running meetings show the header transcribing status row,
         # keep the transcript area empty until the first words arrive (D-1162), and open the chevron
         # details popover with 5 steps, 3 stats, and Stop and keep progress.
@@ -325,8 +414,8 @@ with tempfile.TemporaryDirectory() as temporary:
         assert page.transcribing_row.get_visible()
         assert "Transcribing…" in labels(page.transcribing_row), "Queued without ETA must show Transcribing…"
         assert not page.transcribing_row.eta_label.get_visible()
-        assert page.transcribing_blank.get_visible() and page.scroller.get_opacity() == 0.0
-        assert not page.find_row.get_visible()
+        assert page.scroller.get_visible() and page.scroller.get_child() is page.list
+        assert page.find_row.get_visible()
         assert not page.speakers_scroller.get_visible()
         assert not page.lines.get_visible()
         assert not page.write_button.get_visible()
@@ -335,16 +424,23 @@ with tempfile.TemporaryDirectory() as temporary:
         # recording wrote down, in session order; the transcript replaces it with no empty frame.
         from zirmeto.live_transcript import LiveSegment
 
-        assert not page.live_transcript.get_visible()
+        assert not page._turns and page._live is not None
         live_store = app._ensure_transcriber().live
         live_store.add([queued.directory], LiveSegment(65000, "system", "b" * 64 + ":16000", "system", "Second line."))
         live_store.add([queued.directory], LiveSegment(4000, "microphone", "a" * 64 + ":16000", "microphone", "First."))
         page.refresh_live()
-        assert page.transcribing_blank.get_visible() and page.live_transcript.get_visible()
-        assert page.live_transcript.heading.get_label() == "Transcript so far"
-        assert page.live_transcript.lines == [("00:00:04", "First."), ("00:01:05", "Second line.")]
-        page.refresh_live()  # Nothing new: nothing rebuilt.
-        assert len(page.live_transcript.lines) == 2
+        until(lambda: page.list.ready and len(page.bound) == 2)
+        assert [page.bound[i][1].get_text() for i in (0, 1)] == ["First.", "Second line."]
+        assert page.bound[0][1].get_selectable() and page.scroller.get_visible()
+        assert window._find_in_meeting()
+        page.find_entry.set_text("Second")
+        until(lambda: page.find_count_label.get_label() == "1 of 1")
+        assert page._find_matches[0].row_index == 1
+        assert page.follow_live_button.get_visible()
+        original = page._turns
+        page.refresh_live()
+        until(lambda: page._live_future is None)
+        assert page._turns is original and page.find_entry.get_text() == "Second"
 
         running = replace(meeting, transcript="running", eta_minutes=3)
         live_prog = TranscriptionProgress(
@@ -362,8 +458,11 @@ with tempfile.TemporaryDirectory() as temporary:
             assert "Transcribing" in labels(page.transcribing_row)
             assert "· about 3 min left" in labels(page.transcribing_row)
             # D-1162: the transcript so far shows while transcribing, as on Android.
-            assert running.turns and not page.transcribing_blank.get_visible() and page.scroller.get_opacity() == 1.0
-            assert not page.live_transcript.get_visible() and page.live_transcript.lines == []
+            assert running.turns and page.scroller.get_visible() and page.scroller.get_opacity() == 1.0
+            assert page._live is None and page.find_entry.get_text() == "Second"
+            assert window.meeting_page is page
+            page.clear_find()
+            page.follow_live_button.emit("clicked")
             live_store.clear(queued.directory)
             # D-1162 (L-85): Stop while transcribing is a plain flat button in the text colour.
             assert page.transcribing_row.stop_button.has_css_class("flat")
@@ -371,8 +470,8 @@ with tempfile.TemporaryDirectory() as temporary:
             assert page.transcribing_row.get_orientation() == Gtk.Orientation.VERTICAL
             assert page.transcribing_row.stop_button.get_parent() is page.transcribing_row.progress_bar.get_parent()
             page._set_narrow(False)
-            assert not page.find_row.get_visible()
-            assert not page.speakers_scroller.get_visible()
+            assert page.find_row.get_visible()
+            assert page.speakers_scroller.get_visible() == bool(running.preview_speakers)
             assert page.player_overlay.get_visible()
             assert page.stop_transcription_button is page.transcribing_row.stop_button
             assert page.stop_transcription_button.get_label() == "Stop"
@@ -537,7 +636,7 @@ with tempfile.TemporaryDirectory() as temporary:
         focus = window.get_focus()
         assert focus is not page.write_button, "Hiding the transcribing row must not focus Resume"
         assert focus is page.play or (focus is not None and focus.is_ancestor(page.list)), focus
-        assert not page.transcribing_blank.get_visible() and page.scroller.get_opacity() == 1.0
+        assert page.scroller.get_visible() and page.scroller.get_opacity() == 1.0
         assert page._turns == stopped_partial.turns, "Stopping transcription must keep partial words visible"
         shot(window, "-stopped")
         never_started = replace(meeting, words=(), turns=(), preview_turns=(), transcript="none", eta_minutes=None)
@@ -603,7 +702,7 @@ with tempfile.TemporaryDirectory() as temporary:
         )
         sync_snapshot(stopped_early)
         assert not page.transcribing_row.get_visible()
-        assert not page.transcribing_blank.get_visible() and page.scroller.get_opacity() == 1.0
+        assert page.scroller.get_visible() and page.scroller.get_opacity() == 1.0
         assert "Interrupted at 00:41:12" in labels(page.lines)
         sync_snapshot(replace(meeting, transcript="done", eta_minutes=None))
         assert not page.transcribing_row.get_visible()

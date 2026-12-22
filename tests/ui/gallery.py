@@ -264,8 +264,8 @@ def recording_live(app, window):
     )
     for index, (ms, track, words) in enumerate(lines):
         queue.live.add([chosen.directory], LiveSegment(ms, track, f"{index:064x}:16000", track, words))
-    window.recording_page.refresh_live()
-    until(lambda: window.recording_page.live_transcript.get_mapped())
+    window.meeting_page.refresh_live()
+    until(lambda: window.meeting_page.list.ready and len(window.meeting_page.bound) == len(lines))
     shoot(window, "04b-recording-live")
 
 
@@ -356,7 +356,7 @@ def first_run(app, window):
 
 def what_is_recorded(app, window):
     live_recording(app, window)
-    window.recording_page.change_sources.emit("clicked")
+    window.recording_controls.change_sources.emit("clicked")
     shoot(window, "12-what-is-recorded")
 
 

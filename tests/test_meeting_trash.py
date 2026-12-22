@@ -222,7 +222,7 @@ def test_move_waits_for_closed_writers_off_the_ui_thread_and_undo_restores(tmp_p
         toasts=SimpleNamespace(add_toast=toasts.append),
         present=lambda: None,
         search_page=None,
-        recording_page=None,
+        recording_controls=None,
         _external_meeting=None,
         _pending_selection=None,
     )

@@ -425,8 +425,8 @@ class RecordingComfort:
 
     def _refresh_pages(self):
         for window in self.app.get_windows():
-            if getattr(window, "recording_page", None):
-                window.recording_page.update_status()
+            if getattr(window, "recording_controls", None):
+                window.recording_controls.update_status()
             if hasattr(window, "_recording_line"):
                 window._recording_line(self.app.recorder)
 
