@@ -224,12 +224,9 @@ with tempfile.TemporaryDirectory() as temporary:
         window.open_meeting(meeting)
         window._update_live()
         begin_details()
-        if key == "fallback":
-            assert window.recording_page
-            menu = window.recording_page.more_menu
-        else:
-            assert window.meeting_page
-            menu = window.meeting_page.more_menu
+        assert window.meeting_page
+        assert bool(window.recording_controls) == (key == "fallback")
+        menu = window.meeting_page.more_menu
         assert any(
             menu.get_item_attribute_value(i, "label", None).unpack() == "Recording details…"
             for i in range(menu.get_n_items())
@@ -270,7 +267,7 @@ with tempfile.TemporaryDirectory() as temporary:
             assert all(w.has_css_class("warning") for w in quiet.values() if w.get_label() in source_lines)
             assert text("details.sources.title") not in labels(dialog.body)
             assert all(line in body for line in source_lines)
-            page = window.recording_page
+            page = window.recording_controls
             state = app.comfort.states.setdefault(
                 page.meeting.key, dict(levels=[0, 0], voices=0, silent=False, line=None, minutes=0)
             )

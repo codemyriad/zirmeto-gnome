@@ -1,0 +1,150 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""D130: the uncapped recording projection, independent of GTK and the capture clock."""
+
+import time
+import timeit
+from statistics import median
+from types import SimpleNamespace
+
+from zirmeto.i18n import using_language
+from zirmeto.live_reading import LiveReading
+from zirmeto.live_transcript import LiveSegment, LiveTranscripts
+from zirmeto.meeting_text import FollowRows, find_in_reading, live_markup, set_match_active
+from zirmeto.portable import Word
+from zirmeto.strings import text
+from zirmeto.tokens import speaker_slot
+from zirmeto.transcript import Turn
+
+MEETING = SimpleNamespace(background_speakers=frozenset())
+DIRECTORY = "recording"
+
+
+def source():
+    store = LiveTranscripts()
+    return SimpleNamespace(store=store, live_since=store.since, live_speakers=store.speakers)
+
+
+def add(queue, start, words, *, track="system", duration=1000):
+    segment = LiveSegment(start, track, f"{start}:{track}", track, words, duration)
+    assert queue.store.add([DIRECTORY], segment)
+
+
+def test_published_scroll_anchor_uses_nearby_speech_across_gaps_without_changing_playback():
+    # Display order need not match chronology.
+    rows = FollowRows(
+        [
+            Turn(0, "a", [Word("a", 2200, 2800, "Later")], 0, 2200, 2800),
+            Turn(1, "b", [Word("b", 100, 800, "Earlier")], 1, 100, 800),
+        ]
+    )
+    assert [rows.anchor_at(ms) for ms in (0, 100, 800, 900, 2000, 2200, 2800)] == [1, 1, 1, 1, 0, 0, 0]
+    assert all(rows.at(ms) == -1 for ms in (0, 800, 900, 2000, 2800))
+    assert FollowRows(()).anchor_at(50) == -1
+
+
+def test_late_track_and_overlap_use_the_earliest_covering_turn_without_filling_gaps():
+    queue = source()
+    add(queue, 0, "One", duration=6000)
+    add(queue, 7000, "Three")
+    before, common = LiveReading().read(queue, DIRECTORY, "en")
+    assert common == 0
+    add(queue, 3000, "Two", track="microphone")
+    add(queue, 6000, "!", duration=0)
+    after, common = before.read(queue, DIRECTORY, "en")
+    assert common == 1 and after.turns[0] is before.turns[0]
+    assert [turn.text for turn in after.turns] == ["One", "Two", "!", "Three"]
+    assert [turn.index for turn in after.turns] == list(range(4))
+    assert [after.row_at(ms) for ms in (-1, 0, 3000, 5999, 6000, 6999, 7000, 8000)] == [
+        None,
+        0,
+        0,
+        0,
+        None,
+        None,
+        3,
+        None,
+    ]
+    assert after.at(6000) == -1
+    assert after.anchor_at(3000) == 1
+    assert after.anchor_at(6000) == 2
+    assert after.anchor_at(7000) == 3
+    unchanged, common = after.read(queue, DIRECTORY, "en")
+    assert unchanged is after and common == 4
+    queue.store.clear(DIRECTORY)
+    cleared, common = after.read(queue, DIRECTORY, "en")
+    assert common == 0 and not cleared.turns and not cleared.labels and not cleared.speakers
+    assert cleared.anchor_at(0) == -1
+    add(queue, 0, "New session")
+    restarted, common = after.read(queue, DIRECTORY, "en")
+    assert common == 0 and len(restarted.turns) == 1 and restarted.turns[0].text == "New session"
+
+
+def test_relabelling_changes_neither_the_transcript_nor_its_searchable_words():
+    queue = source()
+    add(queue, 0, "Budget < 5 & savings")
+    add(queue, 1000, "Go", track="microphone")
+    initial, _ = LiveReading().read(queue, DIRECTORY, "en")
+    assert [s.name for s in initial.labels] == ["Others", "You"]
+    assert queue.store.add_speaker_turns([DIRECTORY], "system", [[0, 1000, 1]])
+    provisional, common = initial.read(queue, DIRECTORY, "en")
+    assert common == 2 and provisional.turns is initial.turns
+    assert provisional.labels[0].name == "Speaker 2" and speaker_slot(provisional.labels[0]) == 0
+    assert queue.store.name_speakers([DIRECTORY], {("system", 1): ("Alex", "voice")})
+    named, common = provisional.read(queue, DIRECTORY, "en")
+    assert named.turns is initial.turns and common == 2
+    assert named.labels[0].name == "Alex" and speaker_slot(named.labels[0]) != 0
+    translated, _ = named.read(queue, DIRECTORY, "it")
+    with using_language("it"):
+        assert [s.name for s in translated.labels] == ["Alex", text("live.speaker.you")]
+    assert translated.turns is initial.turns and named.labels[1].name == "You"
+    assert not find_in_reading(named.turns, "Alex", MEETING)[0]
+    matches, index, highlights = find_in_reading(named.turns, "< 5 &", MEETING)
+    assert index == 0 and len(matches) == 1
+    markup = live_markup(named.turns[0], dark=False, row_highlights=highlights[0])
+    assert "&lt; 5 &amp;" in markup and 'underline="single"' in markup and "href=" not in markup
+    assert "href=" not in live_markup(named.turns[1], dark=True)
+
+
+def test_incremental_find_keeps_the_selected_hit_after_an_earlier_segment_arrives():
+    queue = source()
+    add(queue, 0, "One")
+    add(queue, 3000, "One again")
+    before, _ = LiveReading().read(queue, DIRECTORY, "en")
+    hits, _, highlights = find_in_reading(before.turns, "one", MEETING)
+    original = highlights[0]
+    set_match_active(highlights, hits[0], False)
+    set_match_active(highlights, hits[1], True)
+    assert highlights[0] != original and highlights[1][(1, -1)][0] == ((0, 3, True),)
+    add(queue, 2000, "One more", track="microphone")
+    after, common = before.read(queue, DIRECTORY, "en")
+    hits, index, highlights = find_in_reading(after.turns, "one", MEETING, hits, 1, common=common)
+    assert [hit.start_ms for hit in hits] == [0, 2000, 3000] and index == 2
+    assert highlights[2][(2, -1)][0] == ((0, 3, True),)
+
+
+def test_eleven_hours_are_searchable_with_near_linear_worker_cost():
+    def project(count):
+        queue = source()
+        for i in range(count):
+            add(queue, i * 4000, f"Turn {i} has ten words about the upcoming budget review.")
+
+        def read_and_find():
+            reading, _ = LiveReading().read(queue, DIRECTORY, "en")
+            hits, _, highlights = find_in_reading(reading.turns, "budget review", MEETING)
+            assert len(reading.turns) == len(hits) == len(highlights) == count
+            assert hits[0].start_ms == 0 and hits[-1].start_ms == (count - 1) * 4000
+
+        # A full-suite run can charge one sample for collecting objects left by
+        # thousands of other tests. timeit suspends cyclic GC only during each
+        # sample. Each pass still projects and searches the entire history.
+        samples = timeit.repeat(read_and_find, timer=time.thread_time, number=1, repeat=3)
+        reading, _ = LiveReading().read(queue, DIRECTORY, "en")
+        add(queue, count * 4000, "Newest")
+        updated, common = reading.read(queue, DIRECTORY, "en")
+        assert common == count and updated.turns[-2] is reading.turns[-1]
+        return samples
+
+    # Doubling the history should cost about 2x. A quadratic scan costs 4x.
+    small = project(5000)
+    large = project(10000)
+    assert median(large) < 3.5 * median(small), (small, large)

@@ -206,7 +206,8 @@ class ZirmetoApplication(Adw.Application):
         self.set_accels_for_action("win.skip-forward", ["Right"])
         self.set_accels_for_action("win.back-library", ["<alt>Left"])
         self.set_accels_for_action("win.rename", ["F2"])
-        self.set_accels_for_action("win.search", ["<primary>f"])
+        # One accelerator routes to the open meeting or, otherwise, Library search.
+        self.set_accels_for_action("win.find-in-meeting", ["<primary>f"])
         self.set_accels_for_action("win.export", ["<primary><shift>e"])
         self.set_accels_for_action("win.mark-moment", ["<primary><shift>m"])  # D116
 
@@ -1599,9 +1600,9 @@ class ZirmetoApplication(Adw.Application):
         if self._quitting or generation != self._transcription_generation:
             return False
         for window in self.get_windows():
-            for page in (getattr(window, "recording_page", None), getattr(window, "meeting_page", None)):
-                if page is not None and not getattr(page, "_closed", False) and hasattr(page, "refresh_live"):
-                    page.refresh_live()
+            page = getattr(window, "meeting_page", None)
+            if page is not None and not getattr(page, "_closed", False) and hasattr(page, "refresh_live"):
+                page.refresh_live()
         return False
 
     def _transcription_progress_changed(self, generation):
@@ -2293,8 +2294,8 @@ class ZirmetoApplication(Adw.Application):
 
     def on_stop_recording(self, *_):
         for window in self.get_windows():
-            if page := getattr(window, "recording_page", None):
-                page.flush_edits()
+            if getattr(window, "recording_controls", None):
+                window.meeting_page.title_editor.flush_edits()
         self._record_start_generation += 1
         self.stop_native()
         # This is explicit Stop intent (including the notification). A cached

@@ -89,9 +89,14 @@ with tempfile.TemporaryDirectory() as temporary:
     until(lambda: not window._pending)
     meeting = next(m for m in window.snapshot.meetings if m.lifecycle == "recording")
     window.open_meeting(meeting)
-    page = window.recording_page
+    page = window.recording_controls
     window._update_live()
+    until(lambda: page.sources_button.get_mapped() and page.sources_button.get_width() > 0)
+    assert not page.mic_row.get_mapped() and not page.others_row.get_mapped()
+    page.sources_button.popup()
+    until(lambda: page.mic_row.get_mapped() and page.others_row.get_mapped())
     page.change_sources.emit("clicked")
+    until(lambda: not page.sources_button.get_popover().get_visible())
     dialog = page.sources_dialog
     assert dialog.radios[(True, True)].get_active()
     assert dialog.path_title.get_label() == text("common.listeningInsideBrowser")
@@ -127,13 +132,13 @@ with tempfile.TemporaryDirectory() as temporary:
     app.start_native(test=True)
     until(
         lambda: (
-            window.recording_page is not None
+            window.recording_controls is not None
             and not app.recorder.starting  # Each side opens on its own (R79 §1).
             and len(app.recorder.session.manifest["tracks"]) == 2
             and all(t["frames"] >= 9600 for t in app.recorder.session.manifest["tracks"])
         )
     )
-    native, page = app.recorder, window.recording_page
+    native, page = app.recorder, window.recording_controls
     page.change_sources.emit("clicked")
     dialog = page.sources_dialog
     assert dialog.path_title.get_label() == text("whatIsRecorded.othersHeard.system.title")
@@ -161,9 +166,13 @@ with tempfile.TemporaryDirectory() as temporary:
     assert len(native.session.manifest["tracks"]) == 4
     dialog.done.emit("clicked")
     until(lambda: dialog.closed)
+    detail = window.meeting_page
+    scroller = detail.scroller
     app.stop_native()
-    until(lambda: native.pipeline is None and not native.stopping)
+    until(lambda: native.pipeline is None and not native.stopping and window.recording_controls is None)
     assert native.session.manifest["state"] == "completed"
+    assert window.meeting_page is detail and detail.scroller is scroller
+    assert detail.meeting.directory == native.session.directory and detail.meeting.lifecycle == "saved"
     assert not app._source_changes
 
     # R79 §1: sides open after the folder exists, so the Library can scan the
@@ -203,20 +212,19 @@ with tempfile.TemporaryDirectory() as temporary:
             )
         )
         reported = []
-        late.connect("started", lambda *_: reported.append(window.recording_page is not None))
+        late.connect("started", lambda *_: reported.append(window.recording_controls is not None))
         assert held["source"].emit("push-buffer", Gst.Buffer.new_wrapped(bytes(960))) == Gst.FlowReturn.OK
         until(lambda: bool(reported))
     assert reported == [True], "The Recording page opens when the start is reported"
-    assert window.recording_page.meeting.directory == late.session.directory
+    assert window.recording_controls.meeting.directory == late.session.directory
     app.stop_native()
     until(lambda: late.pipeline is None and not late.stopping)
 
     # The row can even be scanned before the recorder is active: the scan
     # shows an ordinary meeting. The one-second activity tick replays that
-    # stale snapshot after the start is reported. It must not open that row
-    # as a meeting page (the GNOME 50 indicator gate saw this, #172): the
-    # Recording page opens from a live scan. Hold the recorder's preparation
-    # until the Library has scanned the stale row; no timing guess.
+    # stale snapshot after the start is reported. The page must wait for a
+    # live scan before opening (#172). Hold preparation until the stale scan,
+    # then hold newer scans until the activity tick has replayed that row.
     held, prepared = {}, NativeRecorder._prepared
     delivered = window.monitor.callback
 
@@ -228,6 +236,7 @@ with tempfile.TemporaryDirectory() as temporary:
     def scanned(*args):
         delivered(*args)
         if "args" in held and stale(held["args"][1].result()[0].directory):
+            window.monitor.callback = lambda snapshot: held.update(latest=snapshot)
             prepared(*held.pop("args"))
 
     def gated(recorder, future, test):
@@ -247,17 +256,24 @@ with tempfile.TemporaryDirectory() as temporary:
                 # The activity tick's replay of the snapshot it already has.
                 window._updated(window._source_snapshot or window.snapshot)
                 page = window.meeting_page
-                replayed.append(page is None or page.meeting.directory != early.session.directory)
+                replayed.append(
+                    stale(early.session.directory)
+                    and (page is None or page.meeting.directory != early.session.directory)
+                )
 
             early.connect("started", started)
             until(lambda: bool(replayed))
         assert replayed == [True], "A stale, non-live row never opens as a meeting page"
+        window.monitor.callback = delivered
+        if "latest" in held:
+            delivered(held.pop("latest"))
         until(
             lambda: (
-                window.recording_page is not None and window.recording_page.meeting.directory == early.session.directory
+                window.recording_controls is not None
+                and window.recording_controls.meeting.directory == early.session.directory
             )
         )
-        assert window.meeting_page is None or window.meeting_page.meeting.directory != early.session.directory
+        assert window.meeting_page.meeting.directory == early.session.directory and window.meeting_page.recording
     finally:
         window.monitor.callback = delivered
     app.stop_native()
@@ -302,11 +318,11 @@ with tempfile.TemporaryDirectory() as temporary:
         until(
             lambda: (
                 not refused.starting
-                and window.recording_page is not None
-                and window.recording_page.meeting.directory == refused.session.directory
+                and window.recording_controls is not None
+                and window.recording_controls.meeting.directory == refused.session.directory
             )
         )
-    page = window.recording_page
+    page = window.recording_controls
     assert [r["side"] for r in refused.session.manifest["refusals"]] == ["me"]
     until(lambda: text("errors.deviceUnavailable.me") in texts(page.lines))
     shot(window, "-refused-me")
@@ -327,11 +343,11 @@ with tempfile.TemporaryDirectory() as temporary:
         until(
             lambda: (
                 not no_system.starting
-                and window.recording_page is not None
-                and window.recording_page.meeting.directory == no_system.session.directory
+                and window.recording_controls is not None
+                and window.recording_controls.meeting.directory == no_system.session.directory
             )
         )
-    page = window.recording_page
+    page = window.recording_controls
     until(lambda: text("errors.deviceUnavailable.others") in texts(page.lines))
     assert text("errors.othersFallback.line") not in texts(page.lines)
     app.stop_native()

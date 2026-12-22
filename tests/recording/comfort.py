@@ -85,13 +85,13 @@ def diagnostics():
         windows=[
             dict(
                 visible=window.get_visible(),
-                recording=str(window.recording_page.meeting.directory) if window.recording_page else None,
+                recording=str(window.recording_controls.meeting.directory) if window.recording_controls else None,
                 meeting=str(window.meeting_page.meeting.directory) if window.meeting_page else None,
                 scanPending=window._pending,
                 snapshot=[(str(m.directory), m.lifecycle) for m in window.snapshot.meetings] if window.snapshot else [],
             )
             for window in app.get_windows()
-            if hasattr(window, "recording_page")
+            if hasattr(window, "recording_controls")
         ]
         if app
         else [],
@@ -209,47 +209,48 @@ with recording_app_teardown(
     native = app.recorder
     until(lambda: all(w.frames >= 24000 for w in native.session.writers.values()), "both source WAVs grow")
     until(
-        lambda: window.recording_page is not None and all(level > 0.1 for level in native.levels),
+        lambda: window.recording_controls is not None and all(level > 0.1 for level in native.levels),
         "live Recording page and actual meters",
     )
     capture_clock(native)
-    page = window.recording_page
+    page = window.recording_controls
+    editor = window.meeting_page.title_editor
     # Real key events stay in the title; the removed notes editor is absent.
     assert not hasattr(page, "notes_view")
     assert read_metadata(native.session.directory)["notes"] == []
-    assert page.title_entry.get_text() == ""
-    assert page.title_entry.get_placeholder_text() == "Untitled meeting"
+    assert editor.entry.get_text() == ""
+    assert editor.entry.get_placeholder_text() == "Untitled meeting"
     xid = GdkX11.X11Surface.get_xid(window.get_surface())
     subprocess.run(["xdotool", "windowfocus", "--sync", str(xid)], check=True)
-    page.title_entry.grab_focus()
+    editor.start()
     subprocess.run(["xdotool", "key", "--clearmodifiers", "ctrl+a"], check=True)
     subprocess.run(["xdotool", "type", "--clearmodifiers", "--delay", "1", "Team planning"], check=True)
     until(lambda: read_metadata(native.session.directory)["title"] == "Team planning", "title saved separately")
     assert native.session.manifest["title"] == "", "Renaming modified capture metadata"
     assert read_metadata(native.session.directory)["notes"] == []
     assert not window.player.playing, "Typing a space started playback"
-    until(lambda: not page._dirty and not page._saving, "title debounce completed")
-    assert window.get_focus().is_ancestor(page.title_entry), "Inner GtkText must have focus"
+    until(lambda: not editor._dirty and not editor._saving, "title debounce completed")
+    assert window.get_focus().is_ancestor(editor.entry), "Inner GtkText must have focus"
     subprocess.run(["xdotool", "key", "--clearmodifiers", "End"], check=True)
-    until(lambda: page.title_entry.get_position() == len("Team planning"), "caret at end")
-    page.update(page.meeting)
-    assert page.title_entry.get_position() == len("Team planning"), "Refresh reset the caret"
+    until(lambda: editor.entry.get_position() == len("Team planning"), "caret at end")
+    editor.update(page.meeting)
+    assert editor.entry.get_position() == len("Team planning"), "Refresh reset the caret"
     subprocess.run(["xdotool", "type", "--clearmodifiers", "a"], check=True)
     until(lambda: read_metadata(native.session.directory)["title"] == "Team planninga", "first key saved")
-    until(lambda: not page._dirty and not page._saving, "first key debounce completed")
-    page.update(page.meeting)
+    until(lambda: not editor._dirty and not editor._saving, "first key debounce completed")
+    editor.update(page.meeting)
     subprocess.run(["xdotool", "type", "--clearmodifiers", "b"], check=True)
-    until(lambda: page.title_entry.get_text() == "Team planningab", "second key stays after the first")
-    until(lambda: not page._dirty and not page._saving, "second key debounce completed")
+    until(lambda: editor.entry.get_text() == "Team planningab", "second key stays after the first")
+    until(lambda: not editor._dirty and not editor._saving, "second key debounce completed")
     subprocess.run(["xdotool", "key", "--clearmodifiers", "ctrl+a"], check=True)
-    until(lambda: page.title_entry.get_selection_bounds() == (0, len("Team planningab")), "title selected")
-    page.update(page.meeting)
-    assert page.title_entry.get_selection_bounds() == (0, len("Team planningab"))
+    until(lambda: editor.entry.get_selection_bounds() == (0, len("Team planningab")), "title selected")
+    editor.update(page.meeting)
+    assert editor.entry.get_selection_bounds() == (0, len("Team planningab"))
     subprocess.run(["xdotool", "key", "--clearmodifiers", "BackSpace"], check=True)
-    until(lambda: page.title_entry.get_text() == "" and not page._dirty and not page._saving, "title cleared")
-    page.update(page.meeting)
-    assert page.title_entry.get_text() == "", "Refresh restored the cleared title"
-    assert page.title_entry.get_placeholder_text() == "Untitled meeting"
+    until(lambda: editor.entry.get_text() == "" and not editor._dirty and not editor._saving, "title cleared")
+    editor.update(page.meeting)
+    assert editor.entry.get_text() == "", "Refresh restored the cleared title"
+    assert editor.entry.get_placeholder_text() == "Untitled meeting"
     subprocess.run(["xdotool", "type", "--clearmodifiers", "Team planning"], check=True)
     until(lambda: read_metadata(native.session.directory)["title"] == "Team planning", "title restored")
     producers[0].get_by_name("tone").set_property("volume", 0)
@@ -331,14 +332,16 @@ with recording_app_teardown(
     )
     native = app.recorder
     until(
-        lambda: window.recording_page is not None and all(w.frames >= 9600 for w in native.session.writers.values()),
+        lambda: (
+            window.recording_controls is not None and all(w.frames >= 9600 for w in native.session.writers.values())
+        ),
         "last-edit capture has audio",
     )
     capture_clock(native)
     services.app_action(app, "open-recording")
     until(window.get_visible, "open last-edit recording")
     final_directory = native.session.directory
-    window.recording_page.title_entry.set_text("Last keystroke before closing")
+    window.meeting_page.title_editor.entry.set_text("Last keystroke before closing")
     app.on_quit()
     dialog = app._capture_confirmation
     dialog.emit("response", "stop")

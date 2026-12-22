@@ -3,6 +3,7 @@
 
 import logging
 import os
+from concurrent.futures import ThreadPoolExecutor
 from decimal import Decimal
 
 from gi.repository import Adw, Gdk, Gio, GLib, GObject, Graphene, Gsk, Gtk, Pango
@@ -16,22 +17,24 @@ from .inline_line import InlineLine
 from .listening_bar import ListeningBar
 from .listening_shortcuts import ListeningShortcuts
 from .listening_timeline import ListeningTimeline
-from .live_transcript_view import LiveTranscriptView
+from .live_reading import LiveReading, LiveTurn
 from .markup_runs import bridge_link_spaces
 from .meeting_text import (
     FollowRows,
     PlaybackWords,
     background_runs,
-    build_find_row_highlights,
     changed_header_rows,
-    find_transcript_matches,
-    match_owner,
+    find_in_reading,
+    live_markup,
     reading_markup,
     reading_markup_signature,
     reading_target,
     row_caption,
+    set_match_active,
 )
+from .meeting_title import MeetingTitle
 from .moments_card import MomentsCard
+from .recording_controls import RecordingControls
 from .strings import plural, text
 from .tokens import speaker_colour, speaker_slot, token
 from .transcribing_status import TranscribingStatusRow, stopped_with_progress
@@ -102,7 +105,8 @@ class TurnItem(GObject.Object):
 
 
 LOG = logging.getLogger(__name__)
-NARROW_PX = 560  # D-1162: below this the meeting uses its narrow layout (as the Recording page).
+NARROW_PX = 560
+_READING_EXECUTOR = ThreadPoolExecutor(max_workers=1, thread_name_prefix="ct-reading")
 
 
 class _DateButton(Gtk.Button):
@@ -306,6 +310,15 @@ class MeetingPage(Adw.NavigationPage):
         self._merge_toast = None
         self._selected_speaker = None
         self._closed = False
+        self.recording = None
+        self._live = self._live_future = None
+        self._live_again = False
+        self._streaming = False
+        self._awaiting_transcript = False
+        self._follow_live = True
+        self._can_play = False
+        self._find_future = None
+        self._find_scroll = False
         self.player = window.player
         self._updating = False
         self.bound = {}
@@ -395,7 +408,7 @@ class MeetingPage(Adw.NavigationPage):
         self.write_button.connect("clicked", lambda *_: self.window.get_application().write_down(self.meeting))
         actions_box.append(self.write_button)
 
-        export_content = Gtk.Box(spacing=4, valign=Gtk.Align.CENTER)
+        export_content = self.export_content = Gtk.Box(spacing=4, valign=Gtk.Align.CENTER)
         export_content.append(Gtk.Label(label=text("export.exportButton")))
         export_content.append(
             Gtk.Image(
@@ -469,13 +482,13 @@ class MeetingPage(Adw.NavigationPage):
         self.rename_button = Gtk.Button(
             icon_name="document-edit-symbolic",
             tooltip_text=text("meeting.rename.confirm"),
-            action_name="win.rename",
             css_classes=["flat", "circular", "meeting-rename-btn"],
             valign=Gtk.Align.CENTER,
         )
         self.rename_button.update_property([Gtk.AccessibleProperty.LABEL], [text("meeting.rename.confirm")])
         title_row.append(self.rename_button)
-        self.full_header.append(title_row)
+        self.title_editor = MeetingTitle(self, title_row)
+        self.full_header.append(self.title_editor)
 
         # D-1177: the date under the title opens Set date and time…; the length
         # and "Imported" after it stay plain text, and the line wraps as one label.
@@ -499,7 +512,9 @@ class MeetingPage(Adw.NavigationPage):
         self.transcribing_row = TranscribingStatusRow(
             on_stop=lambda: self.window.get_application().stop_transcription(self.meeting)
         )
-        self.full_header.append(self.transcribing_row)
+        # D130: the heading can collapse. The active status strip must stay pinned.
+        self.status_slot = box(css_classes=["meeting-status-slot"])
+        self.status_slot.append(self.transcribing_row)
         # D121 (D-1411): a stopped transcription that kept its progress says so, quietly,
         # beside Resume in the top bar; never "Not transcribed" above kept words.
         self.stopped_line = label(
@@ -512,6 +527,7 @@ class MeetingPage(Adw.NavigationPage):
         )
         self.full_header.append(self.stopped_line)
         outer.append(self.full_header)
+        outer.append(self.status_slot)
         self.summary_panel = None
         if (service := getattr(window.get_application(), "summaries", None)) and not service.titles_only:
             from .summary_widgets import SummaryPanel
@@ -537,9 +553,8 @@ class MeetingPage(Adw.NavigationPage):
         # D116 (D-1292): marked moments, a collapsible card directly above the transcript.
         self._moments_pending = None
         self._moments_key = None
-        self.moments_card = MomentsCard(
-            on_seek=self._seek_moment, on_remove=self.remove_moment, clock=lambda ms: self._clock(ms)
-        )
+        self._marking = 0
+        self.moments_card = MomentsCard(on_seek=self._seek_moment, on_remove=self.remove_moment, clock=self._clock)
         self.moments_card.set_margin_start(48)
         self.moments_card.set_margin_end(48)
         self.moments_card.set_margin_top(8)
@@ -576,21 +591,29 @@ class MeetingPage(Adw.NavigationPage):
         self.scroller.set_child(self.list)
         self._vadj = self.scroller.get_vadjustment()
         self._vadj_handler = self._vadj.connect("value-changed", self._on_vadj_changed)
+        self._extent_handler = self._vadj.connect("changed", self._on_extent_changed)
 
         self.transcript_overlay = Gtk.Overlay(vexpand=True, hexpand=True)
         self.transcript_overlay.set_child(self.scroller)
-        self.transcribing_blank = Gtk.Box(
-            vexpand=True,
-            hexpand=True,
-            css_classes=["meeting-reading-surface"],
+        self.listening = label(
+            text("live.listening"),
+            "live-listening",
+            halign=Gtk.Align.CENTER,
+            valign=Gtk.Align.CENTER,
+            can_target=False,
             visible=False,
         )
-        # D-1283: until the first published words, the blank surface shows what transcribing
-        # while recording wrote down, so Stop never flashes an empty page.
-        self.live_transcript = LiveTranscriptView(css_classes=["meeting-live-transcript"])
-        self.transcribing_blank.append(self.live_transcript)
-        self.transcript_overlay.add_overlay(self.transcribing_blank)
-        self.transcript_overlay.set_measure_overlay(self.transcribing_blank, False)
+        self.transcript_overlay.add_overlay(self.listening)
+        self.follow_live_button = Gtk.Button(
+            child=Adw.ButtonContent(icon_name="go-down-symbolic", label=text("live.follow")),
+            css_classes=["pill", "follow-live"],
+            valign=Gtk.Align.END,
+            halign=Gtk.Align.CENTER,
+            margin_bottom=80,
+            visible=False,
+        )
+        self.follow_live_button.connect("clicked", self._return_to_live)
+        self.transcript_overlay.add_overlay(self.follow_live_button)
         self.scroll_fade = _ScrollFade(
             css_classes=["meeting-scroll-fade"],
             valign=Gtk.Align.START,
@@ -666,6 +689,10 @@ class MeetingPage(Adw.NavigationPage):
         ]
         self._listen_signals.append(window.listen.connect("requested", self._listening_requested))
         self.listening_keys = ListeningShortcuts(self)
+        # A collapsed split view may be narrower than the wide status strip
+        # on its very first measure, before the width watcher runs.
+        if 0 < window.get_width() < NARROW_PX:
+            self._set_narrow(True)
         self.update(meeting)
         self._position()
 
@@ -693,7 +720,14 @@ class MeetingPage(Adw.NavigationPage):
             self._set_header_scrolled(False)
             self._last_vadj_value = 0.0
             self._vadj.set_value(0)
+            # Resetting the previous meeting's adjustment can synchronously
+            # report a scroll away from its tail. Start the new one following.
+            self._follow_live = True
         if changed_key:
+            self._drop_preview()
+            self._streaming = False
+            self._awaiting_transcript = False
+            self._close_recording()
             self.transcribing_row.popdown()
             self.clear_find(focus_transcript=False)
             self._clear_dialog_focus()
@@ -714,13 +748,23 @@ class MeetingPage(Adw.NavigationPage):
             self.set_recording_notice(None, 0)
             if self.speakers_dialog and not self.speakers_dialog.closed:
                 self.speakers_dialog.close()
-        self.set_title(meeting.title)
         self.update(meeting)
+        if changed_key or reset_scroll:
+            self._on_extent_changed(self._vadj)
         self._position()
 
+    @staticmethod
+    def _at_live_tail(adj):
+        return adj.get_value() >= adj.get_upper() - adj.get_page_size() - 2
+
     def _on_vadj_changed(self, adj):
-        if self._closed or self._updating_transcript or self.meeting.transcript in ("queued", "running"):
+        if self._closed or self._updating_transcript:
             return
+        if self._streaming:
+            following = self._at_live_tail(adj)
+            if following != self._follow_live:
+                self._follow_live = following
+                self.follow_live_button.set_visible(not following)
         if self.full_header.get_visible():
             measured = self.full_header.get_height()
             if measured > 0:
@@ -734,6 +778,7 @@ class MeetingPage(Adw.NavigationPage):
             if (
                 self.get_mapped()
                 and not self.window.listen.active
+                and self.title_editor.get_visible_child_name() != "edit"
                 and value > prev + 0.5
                 and value >= 48
                 and (upper - (page_size + max(self._last_full_header_h, 96))) >= 48
@@ -741,6 +786,23 @@ class MeetingPage(Adw.NavigationPage):
                 self._queue_header_scrolled(True)
         elif value <= 2:
             self._queue_header_scrolled(False)
+
+    def _on_extent_changed(self, adj):
+        # During initial indexing the range grows every frame. Chasing each
+        # partial extent would realise the entire history row by row.
+        if self._streaming and self._follow_live and (not self._exact or self.list.ready):
+            adj.set_value(adj.get_upper() - adj.get_page_size())
+
+    def _return_to_live(self, *_):
+        self._hand_scroll()
+        self._follow_live = True
+        self.follow_live_button.set_visible(False)
+        self._on_extent_changed(self._vadj)
+
+    def _browse_live(self):
+        if self._streaming:
+            self._follow_live = False
+            self.follow_live_button.set_visible(True)
 
     def _queue_header_scrolled(self, scrolled):
         # vadjustment::value-changed can fire inside ExactTranscript.do_size_allocate;
@@ -769,7 +831,16 @@ class MeetingPage(Adw.NavigationPage):
         self.full_header.set_visible(not scrolled)
         self.compact_header_box.set_visible(scrolled)
         self.scroll_fade.set_visible(scrolled)
+        self._size_compact_heading()
         (self.top_bar.add_css_class if scrolled else self.top_bar.remove_css_class)("scrolled")
+
+    def _size_compact_heading(self):
+        # A narrow toolbar needs two lines for title and date. Keep Export
+        # reachable beside Star, with its accessible name and tooltip.
+        if self.narrow and self._header_scrolled:
+            self.export_button.set_icon_name("document-send-symbolic")
+        else:
+            self.export_button.set_child(self.export_content)
 
     def set_scrolled_header(self, scrolled):
         self._set_header_scrolled(scrolled)
@@ -877,7 +948,12 @@ class MeetingPage(Adw.NavigationPage):
             return
         self.narrow = narrow
         (self.outer.add_css_class if narrow else self.outer.remove_css_class)("narrow")
+        self.compact_header_box.set_orientation(Gtk.Orientation.VERTICAL if narrow else Gtk.Orientation.HORIZONTAL)
+        self.compact_header_box.set_spacing(0 if narrow else 8)
+        self._size_compact_heading()
         self.transcribing_row.set_narrow(narrow)
+        if self.recording:
+            self.recording.set_narrow(narrow)
         side = 16 if narrow else 48
         for widget in (self.recording_notice, self.lines, self._companion, self.moments_card):
             widget.set_margin_start(side)
@@ -909,8 +985,8 @@ class MeetingPage(Adw.NavigationPage):
             if first_row.get_mapped():
                 first_row.grab_focus()
                 return True
-        if focus_transcript and self.play.get_mapped():
-            self.play.grab_focus()
+        if focus_transcript:
+            self._focus_reading_surface()
         return True
 
     def _on_find_key(self, _controller, keyval, _keycode, state):
@@ -925,39 +1001,58 @@ class MeetingPage(Adw.NavigationPage):
         self._find_query = entry.get_text().strip()
         self._recompute_find_matches(scroll=True)
 
-    def _recompute_find_matches(self, *, scroll=False):
-        if not self._find_query:
-            changed = bool(self._find_row_highlights or self._find_matches)
-            self._find_matches = ()
-            self._find_index = -1
-            self._find_row_highlights = {}
+    def _recompute_find_matches(self, *, scroll=False, common=0):
+        if self._find_future is not None:
+            self._find_future.cancel()
+            self._find_future = None
+            # The last delivered hits may predate the unchanged prefix.
+            common = 0
+        self._find_scroll = scroll or self._find_scroll
+        if scroll or not self._find_query:
+            changed = bool(self._find_matches)
+            self._find_matches, self._find_index, self._find_row_highlights = (), -1, {}
             self._sync_find_chrome()
             if changed:
                 self._refresh_find_highlights()
-            return
-        # D112 (L-86): Find leaves background voices out, like Search: each hit by the voice that said it,
-        # so a background reply inside a participant's turn drops out and a participant's reply stays.
-        matches = find_transcript_matches(self._turns, self._find_query)
-        if getattr(self.meeting, "background_speakers", frozenset()):
-            matches = tuple(m for m in matches if not self._speaker_background(match_owner(self._turns, m)))
-        self._find_matches = matches
-        if not self._find_matches:
-            self._find_index = -1
-            self._find_row_highlights = {}
+            if not self._find_query:
+                self._find_scroll = False
+                return
+        args = (self._turns, self._find_query, self.meeting, self._find_matches, self._find_index)
+        if self._streaming or len(self._turns) > 128:
+            # GTK only receives the finished match and highlight indices. A
+            # superseded query, publication, meeting switch or close discards them.
+            self._find_future = _READING_EXECUTOR.submit(find_in_reading, *args, common=common)
+            self._find_future.add_done_callback(lambda future: GLib.idle_add(self._find_ready, future))
         else:
-            if self._find_index < 0 or self._find_index >= len(self._find_matches):
-                self._find_index = 0
-            self._find_row_highlights = build_find_row_highlights(self._find_matches, self._find_index)
+            self._show_find_matches(find_in_reading(*args))
+
+    def _find_ready(self, future):
+        if self._closed or future is not self._find_future:
+            return GLib.SOURCE_REMOVE
+        self._find_future = None
+        try:
+            result = future.result()
+        except Exception:
+            LOG.exception("Could not search the transcript")
+            result = (), -1, {}
+        self._show_find_matches(result)
+        return GLib.SOURCE_REMOVE
+
+    def _show_find_matches(self, result):
+        self._find_matches, self._find_index, self._find_row_highlights = result
         self._sync_find_chrome()
         self._refresh_find_highlights()
-        if scroll and self._find_matches and 0 <= self._find_index < len(self._find_matches):
+        if self._find_scroll and self._find_matches:
+            self._find_scroll = False
             self._scroll_to_find_match()
 
     def step_find(self, delta):
         if not self._find_matches:
             return False
+        previous = self._find_matches[self._find_index]
         self._find_index = (self._find_index + delta) % len(self._find_matches)
-        self._find_row_highlights = build_find_row_highlights(self._find_matches, self._find_index)
+        set_match_active(self._find_row_highlights, previous, False)
+        set_match_active(self._find_row_highlights, self._find_matches[self._find_index], True)
         self._sync_find_chrome()
         self._refresh_find_highlights()
         self._scroll_to_find_match()
@@ -967,6 +1062,7 @@ class MeetingPage(Adw.NavigationPage):
         if not self._find_matches or not (0 <= self._find_index < len(self._find_matches)):
             return
         match = self._find_matches[self._find_index]
+        self._browse_live()
         self._follow_until = GLib.get_monotonic_time() + 4_000_000
         self.list.scroll_to(match.row_index, Gtk.ListScrollFlags.NONE, None)
 
@@ -1054,7 +1150,8 @@ class MeetingPage(Adw.NavigationPage):
 
     def set_connected(self, connected):
         visible = (
-            self.meeting.transcript not in ("queued", "running")
+            self.meeting.lifecycle == "saved"
+            and self.meeting.transcript not in ("queued", "running")
             and self.window.get_application().browser_companion_available
             and not connected
             and not self.settings.get_boolean("companion-card-dismissed")
@@ -1292,22 +1389,31 @@ class MeetingPage(Adw.NavigationPage):
 
     def mark_moment(self, at_ms, *, source):
         """Mark `at_ms` in this meeting off the UI thread; the card shows it when the write returns."""
-        if not self.meeting.metadata_editable or self.window.monitor._closed:
+        if not self.meeting.metadata_editable or self.window.monitor._closed or self._closed:
+            return False
+        if self.recording and (source != "recording" or not self.recording.mark_button.get_sensitive()):
             return False
         directory, key = self.meeting.directory, self.meeting.key
-        future = self.window.monitor._executor.submit(moments.mark_meeting, directory, int(at_ms))
+        self._marking += 1
+        future = self.window.get_application().comfort.editor.submit(moments.mark_meeting, directory, int(at_ms))
         future.add_done_callback(lambda f: GLib.idle_add(self._moments_written, f, key, int(at_ms)))
         return True
 
     def remove_moment(self, identifier, at_ms=None):
-        if not self.meeting.metadata_editable or self.window.monitor._closed:
+        if not self.meeting.metadata_editable or self.window.monitor._closed or self._closed:
+            return False
+        if self.recording and not self.recording.mark_button.get_sensitive():
             return False
         directory, key = self.meeting.directory, self.meeting.key
-        future = self.window.monitor._executor.submit(moments.remove_from_meeting, directory, identifier, at_ms=at_ms)
+        future = self.window.get_application().comfort.editor.submit(
+            moments.remove_from_meeting, directory, identifier, at_ms=at_ms
+        )
         future.add_done_callback(lambda f: GLib.idle_add(self._moments_written, f, key, None))
         return True
 
     def _moments_written(self, future, key, marked_at):
+        if marked_at is not None:
+            self._marking -= 1
         try:
             result = future.result()
         except Exception:  # a failed edit keeps the stored moments; never raise in idle.
@@ -1336,10 +1442,22 @@ class MeetingPage(Adw.NavigationPage):
         pending = self._moments_pending
         if pending is not None and moments.items(meeting.metadata) == moments.items(pending):
             self._moments_pending = pending = None
-        self.moments_card.update(meeting, pending)
+        self.moments_card.update(
+            meeting,
+            pending,
+            live=self._live,
+            playable=self._can_play,
+            editable=meeting.metadata_editable and meeting.lifecycle != "saving",
+        )
+        if self.recording:
+            self.recording.set_count(len(self.moments_card.items))
 
     def _seek_moment(self, at_ms):
-        self.seek_to(at_ms)
+        if self._can_play:
+            self.seek_to(at_ms)
+        elif self._live is not None and (index := self._live.row_at(at_ms)) is not None:
+            self._browse_live()
+            self.list.scroll_to(index, Gtk.ListScrollFlags.NONE, None)
 
     def _attach_turn_menu(self, row, turn):
         """D116: the turn's context menu (secondary click, long press, Menu, Shift+F10): Mark this moment."""
@@ -1391,7 +1509,7 @@ class MeetingPage(Adw.NavigationPage):
         return popover
 
     def seek_to(self, position):
-        if not self._can_listen or not self.window._ensure_player(self.meeting):
+        if not self._can_play or not self.window._ensure_player(self.meeting):
             return False
         self.player.seek(int(position))
         return True
@@ -1407,6 +1525,8 @@ class MeetingPage(Adw.NavigationPage):
     def _turn_markup(self, turn, *, position=None):
         highlights = getattr(self, "_find_row_highlights", None)
         row_hl = highlights.get(turn.index) if highlights else None
+        if isinstance(turn, LiveTurn):
+            return live_markup(turn, dark=self._style_manager.get_dark(), row_highlights=row_hl)
         return reading_markup(
             turn,
             self.player.position if position is None else position,
@@ -1419,6 +1539,14 @@ class MeetingPage(Adw.NavigationPage):
         )
 
     def _render_words(self, turn, words):
+        if isinstance(turn, LiveTurn):
+            tail = turn.index == len(self._turns) - 1
+            (words.add_css_class if tail else words.remove_css_class)("live-tail")
+            signature = (self._style_manager.get_dark(), self._find_row_highlights.get(turn.index))
+            if getattr(words, "_reading_signature", None) != signature:
+                words.set_markup(self._turn_markup(turn))
+                words._reading_signature = signature
+            return
         colour = words.get_color() if words.get_root() is not None else None
         rgba = (colour.red, colour.green, colour.blue, colour.alpha) if colour is not None else None
         highlights = getattr(self, "_find_row_highlights", None)
@@ -1480,27 +1608,35 @@ class MeetingPage(Adw.NavigationPage):
         else:
             names = box(5, width_request=120, valign=Gtk.Align.START)
         caption = label("", "heading", xalign=0, ellipsize=Pango.EllipsizeMode.END, max_width_chars=16)
-        name = Gtk.Button(
-            child=caption,
-            css_classes=["flat", "transcript-name"],
-            sensitive=self._can_listen,
-        )
-        name.connect("clicked", lambda button: self._name_clicked(turn, button))
+        preview = isinstance(turn, LiveTurn)
+        if preview:
+            name = caption
+            name.add_css_class("transcript-name")
+        else:
+            name = Gtk.Button(
+                child=caption,
+                css_classes=["flat", "transcript-name"],
+                sensitive=self._can_listen,
+            )
+            name.connect("clicked", lambda button: self._name_clicked(turn, button))
         names.append(name)
-        row._over_label = label("", "small", "dim-label", xalign=0, wrap=True)
+        row._over_label = label("", "small", "dim-label", xalign=0, wrap=True, visible=not preview)
         names.append(row._over_label)
         row._auto_tag = None
-        time = Gtk.Button(
-            label=self._clock(turn.start_ms),
-            css_classes=["flat", "small", "transcript-time"],
-            halign=Gtk.Align.START,
-            tooltip_text=text("player.playFromHere"),
-            sensitive=self._can_listen,
-        )
-        time.update_property(
-            [Gtk.AccessibleProperty.LABEL], [text("player.playFromHere") + ", " + self._clock(turn.start_ms)]
-        )
-        time.connect("clicked", lambda *_: self.play_from(turn.start_ms))
+        if preview:
+            time = label(self._clock(turn.start_ms), "small", "transcript-time", halign=Gtk.Align.START)
+        else:
+            time = Gtk.Button(
+                label=self._clock(turn.start_ms),
+                css_classes=["flat", "small", "transcript-time"],
+                halign=Gtk.Align.START,
+                tooltip_text=text("player.playFromHere"),
+                sensitive=self._can_listen,
+            )
+            time.update_property(
+                [Gtk.AccessibleProperty.LABEL], [text("player.playFromHere") + ", " + self._clock(turn.start_ms)]
+            )
+            time.connect("clicked", lambda *_: self.play_from(turn.start_ms))
         names.append(time)
         label_type = TranscriptLabel if self._exact else Gtk.Label
         words = label_type(
@@ -1510,6 +1646,7 @@ class MeetingPage(Adw.NavigationPage):
             wrap_mode=Pango.WrapMode.WORD_CHAR,
             hexpand=True,
             use_markup=True,
+            selectable=preview or self._streaming,
             css_classes=["words"],
         )
         words.connect("activate-link", lambda _label, uri: self._word_clicked(turn, uri))
@@ -1523,7 +1660,8 @@ class MeetingPage(Adw.NavigationPage):
             self.bound[turn.index] = (turn, words, row)
         if register:
             self._refresh_header(turn, row)
-            self._attach_turn_menu(row, turn)
+            if not preview:
+                self._attach_turn_menu(row, turn)
         if turn.index in self._highlighted_rows:
             words.add_css_class("listen-current")
         return row
@@ -1542,6 +1680,9 @@ class MeetingPage(Adw.NavigationPage):
             self._render_header(turn, row)
 
     def _render_header(self, turn, row):
+        if isinstance(turn, LiveTurn):
+            self._render_live_header(turn, row)
+            return
         fold_info = self._fold_info(turn) if getattr(row, "_fold", None) is not None else None
         if self._exact:
             row.set_margin_bottom(0 if getattr(turn, "has_more", False) and not fold_info else 24)
@@ -1609,6 +1750,25 @@ class MeetingPage(Adw.NavigationPage):
         time.set_tooltip_text(time_tip)
         if isinstance(time, Gtk.Button):
             time.update_property([Gtk.AccessibleProperty.LABEL], [time_tip + ", " + self._clock(turn.start_ms)])
+
+    def _render_live_header(self, turn, row):
+        # A previous layout can still be on screen while the replacement is measured.
+        index = turn.index
+        if self._live is None or index >= len(self._live.turns) or self._live.turns[index] is not turn:
+            return
+        speaker = self._live.labels[index]
+        repeat = index > 0 and self._live.labels[index - 1].id == speaker.id
+        header = row.get_first_child()
+        name, time = header.get_first_child(), header.get_last_child()
+        clock = self._clock(turn.start_ms)
+        name.set_label(speaker.name)
+        name.set_tooltip_text(speaker.name)
+        # Keep a repeated name's footprint, even across a live speaker reassignment.
+        name.set_opacity(0 if repeat else 1)
+        slot = speaker_slot(speaker)
+        name.set_css_classes(["heading", "transcript-name", f"speaker-ink-{slot}"])
+        time.set_label(clock)
+        row.update_property([Gtk.AccessibleProperty.LABEL], [speaker.name + ", " + clock])
 
     def _runs(self):
         """D112 (L-86): per-row background runs for the current layout (see meeting_text.background_runs)."""
@@ -1880,6 +2040,8 @@ class MeetingPage(Adw.NavigationPage):
         item.set_child(None)
 
     def _word_clicked(self, turn, uri):
+        if isinstance(turn, LiveTurn) or self.recording:
+            return True
         try:
             word, source_index = reading_target(turn, uri)
         except (ValueError, IndexError):
@@ -1902,21 +2064,96 @@ class MeetingPage(Adw.NavigationPage):
         GLib.idle_add(seek_word)
         return True
 
-    def refresh_live(self, blank=None):
-        """D-1283: keep the live partial transcript current while the page is still blank."""
-        view = getattr(self, "live_transcript", None)
-        if view is None:
+    def _close_recording(self):
+        if self.recording is not None:
+            self.recording.close()
+            self.status_slot.remove(self.recording)
+            self.transcript_overlay.remove_overlay(self.recording.dock)
+            self.recording = None
+
+    def _sync_status(self, meeting, layout):
+        capturing = meeting.lifecycle in ("recording", "saving")
+        transcribing = not capturing and meeting.transcript in ("queued", "running")
+        if capturing:
+            if self.recording is None:
+                self.recording = RecordingControls(self, meeting)
+                self.status_slot.append(self.recording)
+                self.transcript_overlay.add_overlay(self.recording.dock)
+            else:
+                self.recording.update(meeting)
+        else:
+            self._close_recording()
+            self.rename_button.set_sensitive(True)
+        self.status_slot.set_visible(capturing or transcribing)
+        self.export_button.set_visible(not capturing)
+        # A saved scan can precede the queued scan. Do not lose the capture
+        # preview (or a Find selection) in the handoff between those scans.
+        if capturing:
+            self._awaiting_transcript = True
+        elif transcribing or layout or meeting.transcript != "none":
+            self._awaiting_transcript = False
+        pending = self._awaiting_transcript and self._live is not None and bool(self._live.turns)
+        self._streaming = capturing or transcribing or pending
+        if self._streaming and not layout:
+            if self._live is None:
+                self._live = LiveReading()
+            self.refresh_live()
+        else:
+            self._drop_preview()
+        self.listening.set_visible(capturing and not layout and not self._live.turns)
+        self.follow_live_button.set_visible(self._streaming and not self._follow_live)
+        self.follow_live_button.set_margin_bottom(80 if capturing or meeting.has_audio else 16)
+
+    def _drop_preview(self):
+        if self._live_future is not None:
+            self._live_future.cancel()
+        self._live = self._live_future = None
+        self._live_again = False
+
+    def refresh_live(self):
+        """Coalesce notifications while a worker projects the uncapped session history."""
+        if self._closed or self._live is None:
             return
-        if blank is None:
-            blank = self.transcribing_blank.get_visible()
-        if blank:
-            view.refresh(getattr(self.window.get_application(), "transcriber", None), self.meeting.directory)
-        elif view.get_visible() or view.lines:
-            view.clear()
+        source = getattr(self.window.get_application(), "transcriber", None)
+        if not hasattr(source, "live_since"):
+            return
+        if self._live_future is not None:
+            self._live_again = True
+            return
+        self._live_future = _READING_EXECUTOR.submit(self._live.read, source, self.meeting.directory, language())
+        self._live_future.add_done_callback(lambda future: GLib.idle_add(self._preview_ready, future))
+
+    def _preview_ready(self, future):
+        if self._closed or future is not self._live_future:
+            return GLib.SOURCE_REMOVE
+        self._live_future = None
+        previous = self._live
+        try:
+            live, common = future.result()
+        except Exception:
+            LOG.exception("Could not display the live transcript")
+        else:
+            # The worker may retire its cache before the publication scan.
+            if live is not previous and (live.turns or self.meeting.lifecycle == "recording"):
+                self._live = live
+                self.listening.set_visible(bool(self.recording and not live.turns))
+                if live.speakers != previous.speakers:
+                    self._show_speakers(live.speakers, frozenset(), preview=True)
+                if live.turns is not previous.turns:
+                    self._replace_turns(live.turns, common, preserve=True)
+                for turn, words, row in self.bound.values():
+                    if isinstance(turn, LiveTurn):
+                        self._refresh_header(turn, row)
+                        self._render_words(turn, words)
+                self.moments_card.refresh_live(live)
+        if self._live_again:
+            self._live_again = False
+            self.refresh_live()
+        return GLib.SOURCE_REMOVE
 
     def refresh_transcription_progress(self, *, stopping=None):
         meeting = self.meeting
-        is_transcribing = meeting.transcript in ("queued", "running")
+        is_transcribing = not self.recording and meeting.transcript in ("queued", "running")
         app = self.window.get_application()
         if stopping is None:
             stopping = app.transcription_stopping(meeting) if hasattr(app, "transcription_stopping") else False
@@ -1994,6 +2231,9 @@ class MeetingPage(Adw.NavigationPage):
         if allowed:
             menu.append(text("meeting.unstar" if starred else "meeting.star"), "win.toggle-star")
         menu.append_item(self.window.rename_item())
+        if self.recording:
+            menu.append(text("details.menu"), "win.recording-details")
+            return
         menu.append_item(self.window.set_date_item())
         if name_speakers:
             menu.append(text("meeting.nameSpeakers"), "win.name-speakers")
@@ -2015,41 +2255,54 @@ class MeetingPage(Adw.NavigationPage):
     def update(self, meeting):
         self._updating_transcript = True
         self._updating_rows = True
+        was_streaming = self._streaming
+        if (
+            not was_streaming
+            and self.meeting.key == meeting.key
+            and self._turns
+            and meeting.lifecycle == "saved"
+            and meeting.transcript in ("queued", "running")
+        ):
+            # Re-transcribing an open meeting should never pull a reader
+            # away from the passage they were already browsing.
+            self._follow_live = self._at_live_tail(self._vadj)
         self.meeting = meeting
+        self.title_editor.update(meeting)
+        layout = getattr(meeting.turns, "layout", meeting.turns) if self._exact else meeting.turns
+        if meeting.lifecycle in ("recording", "saving"):
+            layout = ()
+        recording_focused = self.recording is not None and self.recording.contains_focus()
+        self._sync_status(meeting, layout)
         if getattr(self, "summary_panel", None):
             self.summary_panel.refresh()
         self._queue_voice_question()
         self._sync_back_button()
-        is_transcribing = meeting.transcript in ("queued", "running")
-        if is_transcribing and self._header_scrolled:
-            self._set_header_scrolled(False)
-        layout = getattr(meeting.turns, "layout", meeting.turns) if self._exact else meeting.turns
+        is_transcribing = not self.recording and meeting.transcript in ("queued", "running")
         date, rest = fmt.preview_subtitle_parts(
             meeting.display_start,
-            meeting.duration_ms,
+            None if self.recording else meeting.duration_ms,
             now_ms=self.window.now_ms,
             tz=self.window.tz,
             received=meeting.origin == "received",
             transcribed_elsewhere=meeting.transcribed_elsewhere,
         )
         subtitle = date + rest
-        self.headline.set_title(meeting.title)
         self.headline.set_subtitle(subtitle)
-        self.title_label.set_label(meeting.title)
-        self.title_label.set_tooltip_text(meeting.title)
         self.subtitle_line.set_parts(date, rest)
-        self.compact_title.set_label(meeting.title)
         self.compact_subtitle.set_label(subtitle)
-        if self.window._external_meeting:
-            self.window.set_title(meeting.title)
-        self.rename_button.set_visible(bool(self.window.rename_allowed(meeting)))
+        self.compact_subtitle.set_tooltip_text(subtitle)
+        self.rename_button.set_visible(
+            bool(self.recording and meeting.metadata_editable or self.window.rename_allowed(meeting))
+        )
         self.sync_star()
 
         self.total.set_label(self._clock(meeting.duration_ms or 0, meeting))
         app = self.window.get_application()
         writing = getattr(app, "writing_available", True)
         stopping = app.transcription_stopping(meeting) if hasattr(app, "transcription_stopping") else False
-        can_write = writing and meeting.can_write_down and meeting.transcript == "none" and not stopping
+        can_write = (
+            not self.recording and writing and meeting.can_write_down and meeting.transcript == "none" and not stopping
+        )
         stopped = can_write and stopped_with_progress(meeting)
         # D121 (D-1411): kept progress makes this Resume, with the quiet stopped line.
         self.write_button.set_label(text("common.resume" if stopped else "common.writeDown"))
@@ -2057,29 +2310,26 @@ class MeetingPage(Adw.NavigationPage):
         self.stopped_line.set_label(text("transcribing.stopped.line"))
         self.stopped_line.set_visible(stopped)
         self.seek.set_range(0, max(1, meeting.duration_ms or 1))
-        if self.window._loaded_key == meeting.key:
+        if self.recording:
+            can_play = False
+        elif self.window._loaded_key == meeting.key:
             can_play = bool(meeting.has_audio and self.player.loaded and not self.window._playback_failed)
         else:
             can_play = bool(self.window.is_playable(meeting))
         for button in self.transport_buttons:
             button.set_sensitive(can_play)
         self.seek.set_sensitive(can_play)
-        self.player_overlay.set_visible(bool(meeting.has_audio))
+        self.player_overlay.set_visible(bool(not self.recording and meeting.has_audio))
+        if recording_focused and self.recording is None:
+            self._focus_reading_surface()
+        self._can_play = can_play
         self._can_listen = can_play and not is_transcribing
-        self.find_row.set_visible(not is_transcribing and (bool(meeting.words) or bool(self._find_query)))
-        self.mark_button.set_visible(bool(meeting.metadata_editable))
+        self.find_row.set_visible(self._streaming or bool(meeting.words) or bool(self._find_query))
+        self.mark_button.set_visible(bool(not self.recording and meeting.metadata_editable))
         self._sync_moments(meeting)
-        # D-1162: show the transcript so far while transcribing (the published partial snapshot), as
-        # Android does; the area stays empty only until the first words arrive.
-        blank = is_transcribing and not layout
-        self.transcribing_blank.set_visible(blank)
-        self.refresh_live(blank)
-        self.scroller.set_opacity(0.0 if blank else 1.0)
-        self.scroller.set_can_target(not blank)
-        self.scroller.set_can_focus(not blank)
         self.refresh_transcription_progress(stopping=stopping)
 
-        if self._turns != layout or self._listening_turns is not meeting.listening_turns:
+        if (self._live is None and self._turns != layout) or self._listening_turns is not meeting.listening_turns:
             self._index_listening_rows(meeting, layout)
         if (not can_play or is_transcribing) and self.window.listen.active:
             self.window.listen.stop()
@@ -2091,12 +2341,12 @@ class MeetingPage(Adw.NavigationPage):
         self.set_connected(source.connected if source else False)
         if self.speakers_dialog and not self.speakers_dialog.closed:
             self.speakers_dialog.update(meeting)
-        undo = bool(meeting.metadata_editable and meeting.metadata.get("speakerMerges"))
+        undo = bool(not self.recording and meeting.metadata_editable and meeting.metadata.get("speakerMerges"))
         self.window.lookup_action("undo-speaker-merge").set_enabled(undo and self._speaker_future is None)
         name_action = self.window.lookup_action("name-speakers")
         if name_action is not None:
-            name_action.set_enabled(bool(meeting.speakers and meeting.metadata_editable))
-        visible_speakers = meeting.preview_speakers
+            name_action.set_enabled(bool(not self.recording and meeting.speakers and meeting.metadata_editable))
+        visible_speakers = () if self._live else meeting.preview_speakers
         dark = self._style_manager.get_dark()
         matches = frozenset(
             s.id
@@ -2113,11 +2363,13 @@ class MeetingPage(Adw.NavigationPage):
         trash_allowed = self.window.get_application().meeting_trash.allowed(meeting, self.window)
         trash_failure = self.window.get_application().meeting_trash.errors.get(meeting.directory)
         self.trash_button.set_visible(
-            trash_allowed or (meeting.published_file is not None and not meeting.metadata_editable)
+            not self.recording
+            and (trash_allowed or (meeting.published_file is not None and not meeting.metadata_editable))
         )
         self._sync_imported_toast(meeting)
         signature = (
             meeting.key,
+            meeting.lifecycle,
             undo,
             meeting.metadata.get("speakerMerges"),
             trash_allowed,
@@ -2153,18 +2405,10 @@ class MeetingPage(Adw.NavigationPage):
         )
         self._fill_more_menu()
 
-        while child := self.speakers.get_first_child():
-            self.speakers.remove(child)
-        self._speaker_rows.clear()
-        for speaker in visible_speakers:
-            self.speakers.append(self._inline_speaker(speaker, matches))
-        show_speakers = bool(visible_speakers) and not is_transcribing
-        self.speakers.set_visible(show_speakers)
-        self.speakers_scroller.set_policy(
-            Gtk.PolicyType.NEVER,
-            Gtk.PolicyType.AUTOMATIC if len(visible_speakers) > 6 else Gtk.PolicyType.NEVER,
-        )
-        self.speakers_scroller.set_visible(show_speakers)
+        if self._live is not None:
+            self._show_speakers(self._live.speakers, frozenset(), preview=True)
+        else:
+            self._show_speakers(visible_speakers, matches)
         self._updating_rows = False
         self._finish_merge_transition()
         self._listening_changed()
@@ -2211,29 +2455,54 @@ class MeetingPage(Adw.NavigationPage):
 
         # Only changed timed text replaces transcript items. Metadata/theme
         # updates preserve their focused widgets and refresh headers in batches.
-        turns_changed = self._turns is not layout
-        if turns_changed:
+        if self._live is not None:
+            layout = self._live.turns
+        if self._turns is not layout:
             common = 0
             for before, after in zip(self._turns, layout, strict=False):
                 if before != after:
                     break
                 common += 1
-            removed = len(self._turns) - common
-            additions = [] if self._exact else [TurnItem(turn) for turn in layout[common:]]
-            if self._exact:
-                self.list.set_turns(layout, common)
-            elif removed or additions:
-                self.store.splice(common, removed, additions)
-            self._clicked_word = None
-            self._playback_words = getattr(layout, "playback", None) or PlaybackWords(layout)
-            self._turns = layout
-            self._follow_rows = getattr(layout, "follow", None) or FollowRows(layout)
-            if self._find_query:
-                self._recompute_find_matches(scroll=False)
+            self._replace_turns(layout, common, preserve=was_streaming)
         self._updating_transcript = False
         self._highlight_listening()
         self._position()
         self._schedule_rows_ready()
+
+    def _replace_turns(self, layout, common, *, preserve):
+        removed = len(self._turns) - common
+        self._clicked_word = None
+        self._turns = layout
+        if self._live is not None:
+            self._playback_words = PlaybackWords(())
+            self._follow_rows = self._live
+        else:
+            self._playback_words = getattr(layout, "playback", None) or PlaybackWords(layout)
+            self._follow_rows = getattr(layout, "follow", None) or FollowRows(layout)
+        if self._exact:
+            self.list.set_turns(layout, common, anchor_at=self._follow_rows.anchor_at if preserve else None)
+        elif removed or common < len(layout):
+            self.store.splice(common, removed, [TurnItem(turn) for turn in layout[common:]])
+        if self._find_query:
+            self._recompute_find_matches(common=common if self._live is not None else 0)
+
+    def _show_speakers(self, visible_speakers, matches, *, preview=False):
+        while child := self.speakers.get_first_child():
+            self.speakers.remove(child)
+        self._speaker_rows.clear()
+        for speaker in visible_speakers:
+            self.speakers.append(self._inline_speaker(speaker, matches, preview=preview))
+        if not visible_speakers and self.recording:
+            # Reserve one line in the current font so the first speaker
+            # doesn't push the controls and Find down as Listening… clears.
+            self.speakers.append(label("", "inline-speaker-name", accessible_role=Gtk.AccessibleRole.PRESENTATION))
+        show_speakers = bool(visible_speakers or self.recording)
+        self.speakers.set_visible(show_speakers)
+        self.speakers_scroller.set_policy(
+            Gtk.PolicyType.NEVER,
+            Gtk.PolicyType.AUTOMATIC if len(visible_speakers) > 6 else Gtk.PolicyType.NEVER,
+        )
+        self.speakers_scroller.set_visible(show_speakers)
 
     def _schedule_rows_ready(self, *_):
         if not self._closed and self.speakers.get_mapped() and not self._rows_rebuilt_tick:
@@ -2265,7 +2534,7 @@ class MeetingPage(Adw.NavigationPage):
         self._queue_dialog_focus()
         return GLib.SOURCE_REMOVE
 
-    def _inline_speaker(self, speaker, matches):
+    def _inline_speaker(self, speaker, matches, *, preview=False):
         turns = self.window.listen.turns_of(speaker.id)
         when = ""
         if turns:
@@ -2313,11 +2582,13 @@ class MeetingPage(Adw.NavigationPage):
             max_width_chars=24,
         )
         content.append(name_label)
-        if speaker.provenance == "recognised" and speaker.id in matches:
+        if speaker.provenance == "recognised" and (preview or speaker.id in matches):
             tag = label(text("common.autoTag"), "auto-tag", valign=Gtk.Align.CENTER)
             tag.set_tooltip_text(text("common.autoTag.tooltip"))
             tag.update_property([Gtk.AccessibleProperty.DESCRIPTION], [text("common.autoTag.tooltip")])
             content.append(tag)
+        if self.recording or preview:
+            return content
         if self.meeting.metadata_editable:
             button = Gtk.Button(
                 child=content,
@@ -2372,7 +2643,11 @@ class MeetingPage(Adw.NavigationPage):
             listen.start(identifier)
 
     def _listening_changed(self, *_):
-        for turn, _words, row in self.bound.values():
+        for turn, words, row in self.bound.values():
+            if isinstance(turn, LiveTurn):
+                continue
+            if words.get_selectable() != self._streaming:
+                words.set_selectable(self._streaming)
             headers = row.get_first_child()
             greyed = self.meeting.metadata_editable and (
                 self._row_background(turn.index) or self._host_background(turn)
@@ -2416,7 +2691,7 @@ class MeetingPage(Adw.NavigationPage):
         return GLib.SOURCE_REMOVE
 
     def name_speakers(self, identifier=None, *, from_listening=False):
-        if not self.meeting.metadata_editable or not self.meeting.speakers:
+        if self.recording or not self.meeting.metadata_editable or not self.meeting.speakers:
             return
         from .speakers_dialog import SpeakersDialog
 
@@ -2741,7 +3016,8 @@ class MeetingPage(Adw.NavigationPage):
         for button in self.transport_buttons:
             button.set_sensitive(False)
         self.seek.set_sensitive(False)
-        self._can_listen = False
+        self._can_play = self._can_listen = False
+        self._sync_moments(self.meeting)
         self.window.listen.stop()
         self._listening_changed()
 
@@ -2758,6 +3034,12 @@ class MeetingPage(Adw.NavigationPage):
 
     def close(self):
         self._closed = True
+        self._drop_preview()
+        self._close_recording()
+        self.title_editor.close()
+        if self._find_future is not None:
+            self._find_future.cancel()
+            self._find_future = None
         self._stop_first_focus()
         if self._voice_question_idle:
             GLib.source_remove(self._voice_question_idle)
@@ -2790,6 +3072,7 @@ class MeetingPage(Adw.NavigationPage):
             self._merge_toast = None
         self._clear_style_refresh()
         if self._vadj_handler:
+            self._vadj.disconnect(self._extent_handler)
             self._vadj.disconnect(self._vadj_handler)
             self._vadj_handler = 0
         if self._split_collapsed_handler and hasattr(self.window, "split") and self.window.split is not None:

@@ -163,10 +163,10 @@ def stop_picture(window, recorder):
     try:
         recorder.stop()
         until(
-            lambda: window.recording_page and window.recording_page.meeting.lifecycle == "saving",
+            lambda: window.recording_controls and window.recording_controls.meeting.lifecycle == "saving",
             "actual Stop entered saving",
         )
-        page = window.recording_page
+        page = window.recording_controls
         strips = (page.mic_level, page.others_level)
         until(
             lambda: not window.spectrograms.tick_id and all(s.has_css_class("spectro-stopping") for s in strips),
@@ -208,7 +208,7 @@ def analysed(source):
 def measure(window, recorder, case):
     if case in ("B", "C", "E"):
         window.open_meeting(window.live_meeting())
-        until(lambda: window.recording_page and window.recording_page.get_mapped(), "Recording page mapped")
+        until(lambda: window.recording_controls and window.recording_controls.get_mapped(), "Recording page mapped")
     if case == "C":
         window.minimize()
         until(lambda: not recorder.spectrogram.active and not window.spectrograms.tick_id, "hidden views detached")
@@ -307,7 +307,7 @@ with tempfile.TemporaryDirectory() as temporary:
         )
         recorder = app.recorder
         window.back_to_library()
-        until(lambda: window.recording_page is None and window.capture_header.get_mapped(), "Library header mapped")
+        until(lambda: window.recording_controls is None and window.capture_header.get_mapped(), "Library header mapped")
         # D-1162: the Library's recording pill is dot, time and Stop only; no level strip in it.
         assert "picture" not in window.capture_header._controls
         assert not any(isinstance(w, SpectrogramStrip) for w in descendants(window.capture_header))
@@ -321,7 +321,9 @@ with tempfile.TemporaryDirectory() as temporary:
             )
             shot(window, "spectrogram-library")
             window.open_meeting(window.live_meeting())
-            page = window.recording_page
+            page = window.recording_controls
+            until(lambda: page.sources_button.get_mapped() and page.meter.texture, "live meter on recording strip")
+            page.sources_button.popup()
             until(
                 lambda: page.get_mapped() and page.mic_level.texture and page.others_level.texture,
                 "real Recording row textures",
@@ -364,6 +366,7 @@ with tempfile.TemporaryDirectory() as temporary:
             page.update_status()
             until(lambda: page.others_row.get_mapped() and page.others_level.texture, "re-enabled row rendered")
             first_model = page.mic_level.model
+            page.sources_button.popdown()
             window.minimize()
             until(
                 lambda: not recorder.spectrogram.active and not window.spectrograms.tick_id, "hidden analysis stopped"
@@ -376,6 +379,8 @@ with tempfile.TemporaryDirectory() as temporary:
             )
             assert analysed(recorder.spectrogram) == before
             window.present()
+            until(lambda: page.sources_button.get_mapped(), "Sources mapped")
+            page.sources_button.popup()
             until(
                 lambda: page.mic_level.model is not None and page.mic_level.model is not first_model,
                 "remap starts cold",
@@ -397,7 +402,7 @@ with tempfile.TemporaryDirectory() as temporary:
             )
             window.open_meeting(next(m for m in window.snapshot.meetings if m.directory == second.session.directory))
             until(
-                lambda: second.spectrogram.active and window.recording_page.mic_level.texture is not None,
+                lambda: second.spectrogram.active and window.recording_controls.meter.texture is not None,
                 "second recording owns its own visible feed",
             )
             assert recorder.pipeline is not None and not recorder.spectrogram.active
@@ -406,9 +411,11 @@ with tempfile.TemporaryDirectory() as temporary:
             until(lambda: second.pipeline is None and not second.stopping, "second recording stopped independently")
             window.open_meeting(next(m for m in window.snapshot.meetings if m.directory == recorder.session.directory))
             until(
-                lambda: recorder.spectrogram.active and window.recording_page.mic_level.texture is not None,
+                lambda: recorder.spectrogram.active and window.recording_controls.meter.texture is not None,
                 "first recording resumed its visible feed",
             )
+            window.recording_controls.sources_button.popup()
+            until(lambda: window.recording_controls.mic_level.texture, "source strips open before Stop")
             stop_picture(window, recorder)
         if recorder.pipeline is not None and not recorder.stopping:
             recorder.stop()

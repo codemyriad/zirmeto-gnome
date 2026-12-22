@@ -96,20 +96,43 @@ with tempfile.TemporaryDirectory() as temporary:
     # 1) Recording: Mark a moment sits after Stop and marks the recording position.
     live = next(m for m in window.snapshot.meetings if m.lifecycle == "recording")
     window.open_meeting(live)
-    page = window.recording_page
+    page = window.recording_controls
     assert page is not None and page.mark_button.get_parent() is page.stop.get_parent()
     assert page.mark_button.get_sensitive()
-    elapsed = page.elapsed()
+    elapsed = app.comfort.elapsed(live)
     page.mark_button.emit("clicked")
     until(lambda: len(stored(live.directory)) == 1, "Mark a moment wrote nothing while recording")
     (marked,) = stored(live.directory)
     assert set(marked) == {"id", "atMs"} and abs(marked["atMs"] - elapsed) < 5000, (marked, elapsed)
     # Ctrl+Shift+M (win.mark-moment) marks there too; within 1 s it is skipped.
     window.activate_action("win.mark-moment", None)
-    until(lambda: page._marking == 0)
+    until(lambda: window.meeting_page._marking == 0)
     assert len(stored(live.directory)) == 1, "the 1 s dedupe rule did not hold"
+    # No playback or seek wording while capturing. Initially only Remove is interactive.
+    detail = window.meeting_page
+    card = detail.moments_card
+    until(lambda: card.get_visible() and len(card.rows) == 1)
+    first = card.rows[0]
+    assert first._seek.get_parent() is None and first._remove.get_sensitive()
+    assert page.count_label.get_visible() and page.count_label.get_label() == "1"
+    from zirmeto.live_transcript import LiveSegment
+
+    live_store = app._ensure_transcriber().live
+    live_store.add(
+        [live.directory], LiveSegment(marked["atMs"], "microphone", "e" * 64 + ":16000", "microphone", "Budget.", 900)
+    )
+    detail.refresh_live()
+    until(lambda: first._seek.get_mapped())
+    assert first._preview.get_label() == "You · Budget."
+    assert first._seek.get_tooltip_text() is None
+    first._seek.emit("clicked")
+    assert detail.follow_live_button.get_visible() and not window.player.playing
+    first._remove.emit("clicked")
+    until(lambda: not card.get_visible() and not stored(live.directory))
+    assert not page.count_label.get_visible()
+    live_store.clear(live.directory)
     # Not while editing text (HARMONY §8).
-    page.title_entry.grab_focus()
+    detail.title_editor.start()
     until(lambda: window._text_focused())
     assert window.mark_moment() is False
 

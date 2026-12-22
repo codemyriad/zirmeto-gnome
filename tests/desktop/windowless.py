@@ -99,10 +99,12 @@ def walk(node):
             yield from walk(child)
 
 
-def click(label, *, dialog=None):
+def click(label, *, dialog=None, role=None):
     def find():
         for node in walk(Atspi.get_desktop(0)):
             if (node.get_name() or "") != label:
+                continue
+            if role is not None and node.get_role() != role:
                 continue
             if not node.get_state_set().contains(Atspi.StateType.SHOWING):
                 continue
@@ -118,6 +120,8 @@ def click(label, *, dialog=None):
                 if iface and iface.get_n_actions():
                     assert iface.do_action(0)
                     return True
+                if role is not None:
+                    break
                 target = target.get_parent()
         return False
 
@@ -453,6 +457,9 @@ def pointer_click(x, y, label):
 
 
 def choose_recording_sources(manifest, label, me, others, appid):
+    # GtkMenuButton gives its wrapper and toggle the same name. Only the
+    # toggle opens the menu. The wrapper's first actionable ancestor is Back.
+    click("Sources", role=Atspi.Role.TOGGLE_BUTTON)
     click("Change what is recorded")
     assert shell(
         "(() => {const w=imports.gi.Shell.AppSystem.get_default().lookup_app("

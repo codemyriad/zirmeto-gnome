@@ -79,8 +79,8 @@ def dispatch(packet, result, ready):
             assert window is not None
             meeting = next(m for m in window.snapshot.meetings if str(m.directory) == packet["path"])
             window.open_meeting(meeting)
-            assert window.recording_page.stop.get_sensitive()
-            window.recording_page.stop.emit("clicked")
+            assert window.recording_controls.stop.get_sensitive()
+            window.recording_controls.stop.emit("clicked")
         elif action == "details":
             assert window is not None
             meeting = next(m for m in window.snapshot.meetings if str(m.directory) == packet["path"])
@@ -90,12 +90,12 @@ def dispatch(packet, result, ready):
             assert window is not None
             meeting = next(m for m in window.snapshot.meetings if str(m.directory) == packet["path"])
             window.open_meeting(meeting)
-            page = window.recording_page
+            page = window.recording_controls
             page.change_sources.emit("clicked")
             page.sources_dialog.radios[(packet["me"], packet["others"])].set_active(True)
         elif action == "sources-done":
-            assert window and window.recording_page and window.recording_page.sources_dialog
-            window.recording_page.sources_dialog.done.emit("clicked")
+            assert window and window.recording_controls and window.recording_controls.sources_dialog
+            window.recording_controls.sources_dialog.done.emit("clicked")
         elif action == "stop-all":
             assert window is not None
             window._stop_live()

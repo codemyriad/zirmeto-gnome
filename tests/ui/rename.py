@@ -305,12 +305,29 @@ with tempfile.TemporaryDirectory() as temporary:
         for p in folder.iterdir()
         if p.name not in ("meeting.json", ".meeting.lock")
     }
+    # The same inline pencil works on a saved meeting and on a live recording.
+    detail = window.meeting_page
+    editor = detail.title_editor
+    detail.rename_button.emit("clicked")
+    until(lambda: editor.entry.get_mapped() and window.get_focus() == editor.entry.get_delegate())
+    editor.entry.set_text("Cancel inline")
+    key(window, 0xFF1B)
+    until(lambda: editor.get_visible_child_name() == "view")
+    assert editor.entry.get_text() == detail.meeting.title
+    detail.rename_button.emit("clicked")
+    editor.entry.set_text("Saved inline")
+    editor.entry.emit("activate")
+    until(lambda: detail.meeting.title == "Saved inline")
+    assert read_metadata(folder)["title"] == "Saved inline"
     live = next(m for m in window.snapshot.meetings if m.lifecycle == "recording")
     row = next(w for w in widgets(window.rows) if getattr(w, "meeting", None) == live)
     popover = window._row_menu(row, 100, 20)
     until(popover.get_mapped)
-    assert not window.lookup_action("rename").get_enabled()
-    popover.popdown()
+    assert window.lookup_action("rename").get_enabled()
+    choose_rename(popover)
+    until(lambda: editor.entry.get_mapped())
+    assert window.meeting_page is detail and detail.recording and detail.meeting.key == live.key
+    editor.finish()
     window._fixture_activity = window._activity = {}
     window.monitor.capture_activity = lambda: {}
     window.close()

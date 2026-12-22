@@ -341,12 +341,11 @@ button.plain-action { background: transparent; color: var(--app-accent-ink); }
 .meeting-compact-title { font-size: 11.25pt; font-weight: 700; color: var(--cx-ink); }
 .meeting-compact-subtitle { font-size: 10.125pt; font-weight: 400; color: var(--cx-ink-2); font-variant-numeric: tabular-nums; }
 .meeting-export-btn { min-height: 34px; padding: 0 8px 0 10px; font-size: 10.5pt; font-weight: 600; color: var(--cx-ink); }
+.meeting-pane.narrow .meeting-topbar.scrolled .meeting-export-btn { padding: 0; min-width: 34px; }
 .meeting-icon-btn { min-width: 34px; min-height: 34px; padding: 0; color: var(--cx-ink); }
 .meeting-empty-pane { background: var(--meeting-page-bg); color: var(--cx-ink-3); }
 .meeting-empty-selection { font-size: 11.25pt; color: var(--cx-ink-2); }
 .meeting-full-header { background: var(--meeting-page-bg); color: var(--cx-ink); padding: 8px 48px 18px; }
-.recording-page .meeting-full-header { border-bottom: 1px solid transparent; }
-.recording-page .meeting-full-header.scrolled { border-bottom-color: var(--cx-line-soft); }
 .meeting-title { font-size: 18pt; font-weight: 700; color: var(--cx-ink); }
 .meeting-rename-btn { min-width: 26px; min-height: 26px; padding: 0; color: var(--cx-ink-2); }
 .meeting-subtitle { color: var(--cx-ink-2); font-variant-numeric: tabular-nums; }
@@ -503,29 +502,29 @@ label.warn-line, .warn-line > label, .warn-line > image { color: var(--app-warn-
 .info-line > label, .info-line > image, .info-line > spinner { color: var(--app-accent-ink); }
 .meeting-transcript .words { font-size: 11.25pt; line-height: 1.5; }
 
-/* UX6 & WP4 (L-12, L-20, L-47, L-48): right-pane live Recording view. */
-.recording-page { background: var(--meeting-page-bg); color: var(--cx-ink); }
-.recording-body { padding: 24px 48px; }
-/* D-1162: 16 px side margins in the narrow window, the same edge as the narrow meeting, with the back
-   arrow and ⋮ on that edge too (10 px + the bar's 6 px). */
-.recording-page.narrow .meeting-full-header,
-.recording-page.narrow .recording-body { padding-left: 16px; padding-right: 16px; }
-.recording-page.narrow .meeting-topbar { padding-left: 10px; padding-right: 10px; }
-.recording-timer { font-size: 22.5pt; font-weight: 600; font-variant-numeric: tabular-nums; font-feature-settings: "tnum"; letter-spacing: -0.8px; line-height: 1.1; color: var(--cx-ink); }
+/* D130: the heading collapses independently of the live status and dock. */
+.meeting-status-slot { padding: 0 48px 6px; }
+.meeting-pane.narrow .meeting-status-slot { padding-left: 16px; padding-right: 16px; }
+.meeting-transcript .words.live-tail, .live-listening { color: var(--cx-ink-2); }
+.live-listening { font-size: 11.25pt; }
+.follow-live { background: var(--cx-raised); color: var(--cx-ink); border: 1px solid var(--cx-line-soft); box-shadow: 0 2px 6px -2px var(--cx-shadow); }
+.recording-timer { font-size: 13.5pt; font-weight: 600; font-variant-numeric: tabular-nums; font-feature-settings: "tnum"; color: var(--cx-ink); }
+.meeting-player.recording-dock { padding: 0 6px; }
+.recording-mark-count { background: var(--cx-ink); color: var(--cx-ground); border-radius: 999px; padding: 0 5px; font-size: 9pt; }
 .recording-dot { background: var(--app-record-dot); border-radius: 999px; box-shadow: 0 0 0 6px var(--app-record-halo); }
 .recording-dot.saving { opacity: 0.45; box-shadow: none; }
 .library-window .recording-stop { min-height: 32px; min-width: 0; padding: 0 14px 0 12px; border-radius: 999px; font-size: 10.5pt; font-weight: 600; }
 .recording-stop-glyph { background: var(--app-record-fg); border-radius: 2px; }
 .library-window .recording-stop:disabled { background: var(--app-record-bg); background-image: none; color: var(--app-record-fg); filter: none; opacity: 1; padding: 0 14px; }
 .library-window .recording-stop:disabled label, .library-window .recording-stop:disabled spinner { opacity: 1; color: var(--app-record-fg); }
-.recording-title { min-height: 38px; font-size: 13.5pt; font-weight: 600; padding: 0 12px; background: var(--cx-field); color: var(--cx-ink); border: 1px solid var(--cx-field-line); border-radius: 6px; }
+.meeting-title-entry { min-height: 38px; font-size: 13.5pt; font-weight: 600; padding: 0 12px; background: var(--cx-field); color: var(--cx-ink); border: 1px solid var(--cx-field-line); border-radius: 6px; }
 .recording-sources { background: var(--cx-surface); border: 1px solid var(--cx-line); border-radius: 12px; }
 .recording-source { padding: 12px 14px; min-height: 34px; }
 .recording-source-title { font-size: 11.25pt; font-weight: 600; color: var(--cx-ink); }
 .recording-source-warning { font-size: 9.75pt; color: var(--cx-warn-ink); }
 .recording-sources progressbar trough { min-width: 96px; min-height: 6px; border-radius: 2px; background: var(--app-wash-trough); }
 .recording-sources progressbar progress { min-height: 6px; background: var(--app-view-fg); }
-.mic-silent { background: var(--app-mic-silent-bg); color: var(--app-mic-silent-fg); border-radius: 11px 11px 0 0; }
+.mic-silent { background: var(--app-mic-silent-bg); color: var(--app-mic-silent-fg); border-radius: 10px; padding: 6px 12px; }
 .mic-silent .recording-source-title { color: var(--app-mic-silent-fg); }
 .mic-silent button { background: var(--app-mic-silent-btn-bg); color: var(--app-mic-silent-btn-fg); border: 1px solid var(--cx-line); border-radius: 6px; font-size: 9.75pt; font-weight: 700; min-height: 28px; padding: 0 12px; }
 .mic-silent progressbar trough { background: var(--app-mic-silent-trough); }
@@ -533,20 +532,6 @@ label.warn-line, .warn-line > label, .warn-line > image { color: var(--app-warn-
 .recording-change-row { padding: 12px 14px; min-height: 20px; border-radius: 0 0 11px 11px; }
 .recording-change-icon { color: var(--cx-ink-2); }
 .recording-change-label { font-size: 11.25pt; font-weight: 500; color: var(--cx-ink); }
-/* D-1283: “Transcript so far” while recording, and on the transcribing page until its first words. */
-.live-transcript-heading { font-size: 9.75pt; font-weight: 700; color: var(--cx-ink-2); }
-.live-transcript-time { font-size: 9.75pt; font-variant-numeric: tabular-nums; font-feature-settings: "tnum"; color: var(--cx-ink-2); min-width: 54px; }
-.live-transcript-text { font-size: 11.25pt; color: var(--cx-ink); }
-.live-transcript-speaker { font-size: 9.75pt; font-weight: 600; }
-.live-transcript-speaker-0 { color: var(--cx-speaker-0); }
-.live-transcript-speaker-1 { color: var(--cx-speaker-1); }
-.live-transcript-speaker-2 { color: var(--cx-speaker-2); }
-.live-transcript-speaker-3 { color: var(--cx-speaker-3); }
-.live-transcript-speaker-4 { color: var(--cx-speaker-4); }
-.live-transcript-speaker-5 { color: var(--cx-speaker-5); }
-.live-transcript-speaker-6 { color: var(--cx-speaker-6); }
-.live-transcript-speaker-repeat { opacity: 0; }
-.meeting-live-transcript { padding: 24px 48px; }
 .recording-change-chevron { color: var(--cx-ink-3); }
 .recording-path-card { background: var(--app-wash-subtle); border-radius: 12px; padding: 12px 14px; }
 .what-is-recorded { font-size: 11.25pt; }
@@ -901,23 +886,19 @@ button.trash-delete-now { color: var(--cx-error); font-weight: bold; min-height:
 button.trash-delete-now:hover { background: transparent; text-decoration: underline; }
 
 /* D-1162 (L-75): icon buttons at the edge of a header bar (the sidebar's menu button and Import, the
-   narrow back button, the narrow Recording ⋮) get a soft round background, so their edge sits flush
+   narrow back button) get a soft round background, so their edge sits flush
    on the content edge without the icon looking cramped. Icons in the middle of a bar stay flat; the
    window close button keeps its own smaller circle. */
 button.edge-button,
-menubutton.edge-button > button,
-.narrow menubutton.recording-more-btn > button {
+menubutton.edge-button > button {
   min-width: 34px; min-height: 34px; padding: 0; border-radius: 999px;
   background: color-mix(in srgb, var(--cx-ink) 8%, transparent); color: var(--cx-ink);
 }
 button.edge-button:hover,
-menubutton.edge-button > button:hover,
-.narrow menubutton.recording-more-btn > button:hover { background: color-mix(in srgb, var(--cx-ink) 12%, transparent); }
+menubutton.edge-button > button:hover { background: color-mix(in srgb, var(--cx-ink) 12%, transparent); }
 button.edge-button:active,
 menubutton.edge-button > button:active,
-menubutton.edge-button > button:checked,
-.narrow menubutton.recording-more-btn > button:active,
-.narrow menubutton.recording-more-btn > button:checked { background: color-mix(in srgb, var(--cx-ink) 16%, transparent); }
+menubutton.edge-button > button:checked { background: color-mix(in srgb, var(--cx-ink) 16%, transparent); }
 
 /* D-1162: the sidebar header lines up with the list: the menu button and the recording controls sit
    10 px from each side of the sidebar, like the search field and the cards (4 px + the bar's 6 px). */

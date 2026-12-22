@@ -98,8 +98,10 @@ with tempfile.TemporaryDirectory() as temporary:
         window._activity_source = BrowserActivity(window._activity_tick, snapshot=app._browser_snapshot, path=path)
         until(lambda: window.live_meeting() is not None, "independent browser capture in Library")
         window.open_meeting(window.live_meeting())
-        page = window.recording_page
-        views = (page.mic_level, page.others_level)
+        page = window.recording_controls
+        until(lambda: page.sources_button.get_mapped(), "Sources mapped")
+        page.sources_button.popup()
+        views = (page.mic_level, page.others_level, page.meter)
         until(
             lambda: (
                 all(v.model and v.texture for v in views)
@@ -174,7 +176,7 @@ with tempfile.TemporaryDirectory() as temporary:
             until(
                 lambda: any(
                     e.get("type") == "othersSource" and e.get("source") == "system"
-                    for e in window.recording_page.meeting.capture_events
+                    for e in window.recording_controls.meeting.capture_events
                 ),
                 "real fallback checkpoint reached the Recording page",
             )

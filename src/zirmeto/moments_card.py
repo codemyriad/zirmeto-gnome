@@ -2,8 +2,8 @@
 """D116 (D-1292): the collapsible "{count} marked moments" card above the transcript.
 
 Hidden with no moments. Each row is the moment's time (tabular digits) and a
-one-line preview of who speaks there and what they say; clicking it seeks
-there, and its remove button deletes the moment by id.
+one-line preview of who speaks there and what they say. Without a player a
+row can only jump to a covering live segment. Remove always uses the id.
 
 BUG-CLASSES #1/#2: the list is a Gtk.ListView over a lazy list model, so the
 main thread builds widgets only for the rows on screen (none while collapsed).
@@ -96,6 +96,9 @@ class MomentsCard(Gtk.Box):
         self._index = None
         self._index_words = None
         self._previews = {}
+        self._live = None
+        self._playable = True
+        self._editable = True
         self._bound = set()
         self.model = MomentsModel()
         heading = Gtk.Box(spacing=8)
@@ -155,11 +158,14 @@ class MomentsCard(Gtk.Box):
     def index_ready(self):
         return self._index is not None and self._index.words is self._index_words
 
-    def update(self, meeting, items=None):
+    def update(self, meeting, items=None, *, live=None, playable=True, editable=True):
         """Show `items` (default: the meeting's stored moments) for `meeting`."""
+        self._live = live
+        self._playable = playable
+        self._editable = editable
         items = moments.items(meeting.metadata if items is None else items)
         names = tuple((s.id, s.name) for s in meeting.speakers)
-        context = (id(meeting.words), names, meeting.duration_ms)
+        context = (id(meeting.words), names, meeting.duration_ms, playable, editable, live is not None)
         signature = (tuple(moment_key(m) for m in items), context)
         if signature == self._signature:
             return
@@ -168,7 +174,7 @@ class MomentsCard(Gtk.Box):
         self._meeting = meeting
         if context_changed:
             self._previews = {}
-        if items and self._index_words is not meeting.words:
+        if items and live is None and self._index_words is not meeting.words:
             self._build_index(meeting.words)
         self.set_visible(bool(items))
         heading = plural("moments.card.heading", len(items), count=len(items))
@@ -178,6 +184,11 @@ class MomentsCard(Gtk.Box):
         self.model.replace(items)
         if context_changed:
             self._refresh_bound()
+
+    def refresh_live(self, live):
+        """Only visible previews change when more speech arrives or a voice is named."""
+        self._live = live
+        self._refresh_bound()
 
     def _build_index(self, words):
         """Sort the transcript for previews on the worker; only the newest transcript's index is kept."""
@@ -201,6 +212,12 @@ class MomentsCard(Gtk.Box):
             self._fill(row)
 
     def _preview_parts(self, moment):
+        if self._live is not None:
+            i = self._live.row_at(moment["atMs"])
+            label = moments.label_of(moment)
+            if i is None:
+                return [label] if label else []
+            return [self._live.labels[i].name, label or self._live.turns[i].segment.text]
         key = moment_key(moment)
         parts = self._previews.get(key)
         if parts is None:
@@ -218,7 +235,7 @@ class MomentsCard(Gtk.Box):
         list_item.set_activatable(False)
         list_item.set_focusable(False)
         row = Gtk.Box(spacing=4, css_classes=["moments-card-row"])
-        content = Gtk.Box(spacing=12)
+        content = row._content = Gtk.Box(spacing=12, hexpand=True)
         row._time = Gtk.Label(css_classes=["moments-card-time", "numeric"], valign=Gtk.Align.BASELINE)
         content.append(row._time)
         row._preview = Gtk.Label(
@@ -267,8 +284,20 @@ class MomentsCard(Gtk.Box):
         row._time.set_label(position)
         parts = self._preview_parts(moment)
         row._preview.set_label(" · ".join(parts))
-        seek_name = text("moments.seek.a11y", position=position)
-        row._seek.update_property([Gtk.AccessibleProperty.LABEL], [seek_name])
-        row._seek.update_property([Gtk.AccessibleProperty.DESCRIPTION], [" · ".join(parts)])
-        row._seek.set_tooltip_text(seek_name)
+        interactive = self._playable or (self._live is not None and self._live.row_at(moment["atMs"]) is not None)
+        # Without a target expose ordinary text, not an inert button or a playback action.
+        if interactive:
+            if row._seek.get_child() is None:
+                row.remove(row._content)
+                row._seek.set_child(row._content)
+                row.prepend(row._seek)
+            name = text("moments.seek.a11y", position=position) if self._playable else position
+            row._seek.update_property([Gtk.AccessibleProperty.LABEL], [name])
+            row._seek.update_property([Gtk.AccessibleProperty.DESCRIPTION], [" · ".join(parts)])
+            row._seek.set_tooltip_text(name if self._playable else None)
+        elif row._seek.get_child() is not None:
+            row.remove(row._seek)
+            row._seek.set_child(None)
+            row.prepend(row._content)
+        row._remove.set_sensitive(self._editable)
         row._remove.update_property([Gtk.AccessibleProperty.LABEL], [text("moments.remove") + ", " + position])

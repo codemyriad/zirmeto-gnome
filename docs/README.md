@@ -8,7 +8,7 @@ decisions (D-numbers) and the shared string catalog live in
 
 ## Recording
 
-- [recording-comfort.md](recording-comfort.md): the Recording page and recording with Zirmeto hidden.
+- [Recording on the Meeting page and with Zirmeto hidden](recording-comfort.md)
 - [background-recording.md](background-recording.md): background recording (D35.3).
 - [native-capture-clock.md](native-capture-clock.md): native capture clock and dropout silence.
 - [d52-source-ownership.md](d52-source-ownership.md), [d52-source-grouping.md](d52-source-grouping.md), [d52-capture-record.md](d52-capture-record.md): audio sources, source changes and source diagnostics (D52).

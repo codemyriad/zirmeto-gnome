@@ -178,7 +178,7 @@ class MeetingTrash:
             and not self.hides(meeting.directory)
             and not self.app._quitting
             and not (self.app.library_relocator and self.app.library_relocator.running)
-            and (window is None or not (window.search_page or window.recording_page or window._external_meeting))
+            and (window is None or not (window.search_page or window.recording_controls or window._external_meeting))
         )
 
     def project(self, snapshot):

@@ -454,6 +454,13 @@ class ThinProgressBar(_GtkWidgetBase):
         snapshot_progress_bar(snapshot, float(w), float(h), self.fraction, radius_px=self.radius_px, dark=dark)
 
 
+class _DetailsButton(Gtk.MenuButton if Gtk is not None else object):
+    """Let wrapped status text determine the height at the available width."""
+
+    def do_get_request_mode(self):
+        return Gtk.SizeRequestMode.HEIGHT_FOR_WIDTH
+
+
 class TranscribingStatusRow(_GtkBoxBase):
     """Header status line + chevron details popover for a transcribing meeting."""
 
@@ -497,6 +504,7 @@ class TranscribingStatusRow(_GtkBoxBase):
         self.eta_label = Gtk.Label(
             label="",
             xalign=0,
+            wrap=True,
             visible=False,
             css_classes=["transcribing-status-eta"],
         )
@@ -508,7 +516,7 @@ class TranscribingStatusRow(_GtkBoxBase):
         trigger_content.append(self.chevron)
 
         a11y_label = text("transcribing.details.a11y")
-        self.details_button = Gtk.MenuButton(
+        self.details_button = _DetailsButton(
             child=trigger_content,
             popover=self.popover,
             tooltip_text=a11y_label,
@@ -693,6 +701,9 @@ class TranscribingStatusRow(_GtkBoxBase):
 
         heading_text, eta_suffix = status_line_parts(state.eta_minutes, state.resuming)
         self.heading_label.set_label(heading_text)
+        # Wrap the estimate on narrow panes. The under-a-minute message
+        # carries the whole sentence in the heading instead of a suffix.
+        self.heading_label.set_wrap(eta_suffix is None)
         self.eta_label.set_visible(eta_suffix is not None)
         if eta_suffix is not None:
             self.eta_label.set_label(eta_suffix)

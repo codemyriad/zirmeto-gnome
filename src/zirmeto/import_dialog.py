@@ -96,7 +96,7 @@ class ImportDialog(Adw.Dialog):
         if fresh is not None:
             fresh.update(result.added_keys)
         if result.last_key:
-            if self.window.meeting_page or self.window.recording_page or self.window.search_page:
+            if self.window.meeting_page or self.window.search_page:
                 self.window.back_to_library()
             self.window._pending_selection = result.last_key
             self.window.monitor.refresh_now()

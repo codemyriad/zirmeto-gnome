@@ -36,7 +36,7 @@ def shell():
         _import_dialogs=set(),
         _import_executor=HeldExecutor(),
         meeting_page=None,
-        recording_page=None,
+        recording_controls=None,
         search_page=None,
         toast=messages.append,
         messages=messages,

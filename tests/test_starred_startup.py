@@ -52,7 +52,7 @@ def window(meetings, starred, *, loaded=True, library_filter="starred"):
         selected=None,
         search_page=None,
         meeting_page=None,
-        recording_page=None,
+        recording_controls=None,
         _external_meeting=False,
         _selection_handler=None,
         _updating_rows_selection=False,

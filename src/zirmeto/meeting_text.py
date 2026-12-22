@@ -149,6 +149,49 @@ def build_find_row_highlights(
     }
 
 
+def find_in_reading(turns, query, meeting, previous=(), index=-1, *, common=0):
+    """Match the displayed snapshot. Only live segments have independent search boundaries."""
+    from bisect import bisect_left
+
+    if common:
+        # A late segment can precede existing hits. Only search the changed suffix.
+        kept = bisect_left(previous, common, key=lambda match: match.row_index)
+        matches = previous[:kept] + find_transcript_matches(turns[common:], query)
+    else:
+        matches = find_transcript_matches(turns, query)
+    if getattr(meeting, "background_speakers", None):
+        # D112: an aside belongs to the voice that said it, independently of its host.
+        hidden = {}
+
+        def visible(match):
+            speaker = match_owner(turns, match)
+            if speaker not in hidden:
+                hidden[speaker] = meeting.speaker_for(speaker).background
+            return not hidden[speaker]
+
+        matches = tuple(match for match in matches if visible(match))
+    if not matches:
+        return (), -1, {}
+    if 0 <= index < len(previous):
+        selected = previous[index]
+        if index >= len(matches) or matches[index] != selected:
+            # Publication can regroup words and change their timings.
+            index = min(range(len(matches)), key=lambda i: abs(matches[i].start_ms - selected.start_ms))
+    else:
+        index = 0
+    return matches, index, build_find_row_highlights(matches, index)
+
+
+def set_match_active(highlights, match, active):
+    """Repaint just the changed spans, including hits spanning several layout rows."""
+    for owner, word, start, end in match.spans:
+        row = highlights[owner[0]]
+        words = row[owner]
+        changed = tuple((a, b, active if (a, b) == (start, end) else old) for a, b, old in words[word])
+        # Previous row maps are part of the bound labels' markup signatures.
+        highlights[owner[0]] = {**row, owner: {**words, word: changed}}
+
+
 def _escape_with_highlights(
     value: str,
     spans: tuple[tuple[int, int, bool], ...] | None,
@@ -237,6 +280,12 @@ def speaking_shares(words, speaker_ids):
 
 def _source_index(owner, i):
     return owner.word_indices[i] if owner.word_indices else owner.first_word + i
+
+
+def live_markup(turn, *, dark, row_highlights=None):
+    """A selectable preview with the same Find spans as published words, without seek links."""
+    spans = (row_highlights or {}).get((turn.index, -1), {}).get(0)
+    return _escape_with_highlights(turn.segment.text, spans, dark=dark)
 
 
 def _item_link(word, value, position, uri, *, dark=False, highlights=None, active=True):
@@ -614,6 +663,23 @@ class FollowRows:
         sounding = self.indices[index] if index >= 0 else -1
         point = self.points.get(position, -1)
         return min(sounding, point) if sounding >= 0 and point >= 0 else max(sounding, point)
+
+    def anchor_at(self, position):
+        """Map a draft row to nearby speech without treating silence as playback."""
+        from bisect import bisect_right
+
+        row = self.at(position)
+        if row >= 0 or not self.starts:
+            return row
+        # A segment may start in the silence just before its first timed
+        # word. In a gap, the index immediately before it is the last
+        # sounding row and the index after it is the next one.
+        following = bisect_right(self.starts, position)
+        if following == len(self.starts) or (
+            following and position - self.starts[following - 1] < self.starts[following] - position
+        ):
+            return self.indices[following - 2]
+        return self.indices[following]
 
 
 # GTK measures and parses one label at a time. Keep its work independent of

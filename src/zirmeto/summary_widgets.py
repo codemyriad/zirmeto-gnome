@@ -125,6 +125,9 @@ class SummaryPanel(Gtk.Expander):
 
     def refresh(self):
         meeting = self.page.meeting
+        if meeting.lifecycle != "saved":
+            self.set_visible(False)
+            return
         directory = meeting.directory
         running = directory in self.service.jobs
         editable = not self.page.window._external_meeting and meeting.metadata_editable

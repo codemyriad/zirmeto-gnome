@@ -63,6 +63,7 @@ class ExactTranscript(Gtk.Widget, Gtk.Scrollable):
         self._pending_scroll = None
         self._pending_anchor = None
         self._display_common = None
+        self._anchor_at = None
         self._display_dirty = False
         self.connect("notify::vadjustment", self._adjustment_changed)
         self.set_overflow(Gtk.Overflow.HIDDEN)
@@ -94,7 +95,7 @@ class ExactTranscript(Gtk.Widget, Gtk.Scrollable):
             handler = adjustment.connect("value-changed", lambda *_: self.queue_allocate())
             self._adjustment_handler = adjustment, handler
 
-    def set_turns(self, turns, common=0):
+    def set_turns(self, turns, common=0, *, anchor_at=None):
         # Build the changed suffix beside the old exact index. In particular,
         # replacing the sounding tail cannot temporarily shrink the range and
         # clamp the old anchor before its replacement height is known.
@@ -107,14 +108,18 @@ class ExactTranscript(Gtk.Widget, Gtk.Scrollable):
             else:
                 self.navigation.pending = None
         self._cancel_build()
+        self._anchor_at = anchor_at
         self._display_common = common if self._display_common is None else min(self._display_common, common)
+        append_only = common == len(self.items)
         self.items = turns
         updated = OrderedDict()
         for width, index in self._indices.items():
             prefix = index.prefix[: common + 1]
             updated[width] = WidthIndex(width, prefix, len(prefix) == len(turns) + 1)
         self._indices = updated
-        self._metric_markup = {i: value for i, value in self._metric_markup.items() if i < common}
+        # Appending a live segment leaves every existing measurement valid.
+        if not append_only:
+            self._metric_markup = {i: value for i, value in self._metric_markup.items() if i < common}
         self.ready = False
         self._requested_width = -1
         self.queue_allocate()
@@ -182,7 +187,13 @@ class ExactTranscript(Gtk.Widget, Gtk.Scrollable):
                 and self._display_items[row].words[:1] == self.items[row].words[:1]
             )
             if row >= self._display_common and not same_start:
-                row, offset = max(0, self._display_common - 1), 0
+                if self._anchor_at is not None and row < len(self._display_items):
+                    # D130: publishing word timings can regroup every live segment.
+                    # Preserve the reading instant even if its row number changed.
+                    mapped = self._anchor_at(self._display_items[row].start_ms)
+                    row = mapped if mapped >= 0 else min(row, len(self.items) - 1)
+                else:
+                    row, offset = max(0, self._display_common - 1), 0
         return row, offset
 
     def _covers_anchor(self, index, height):
@@ -200,6 +211,7 @@ class ExactTranscript(Gtk.Widget, Gtk.Scrollable):
     def _activate(self, index):
         self._pending_anchor = self._anchor()
         self._display_common = None
+        self._anchor_at = None
         self._display_dirty = False
         self.viewport_ready = False
         focused = self.navigation.focused()
