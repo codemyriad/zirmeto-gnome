@@ -23,7 +23,7 @@ gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
 gi.require_version("Gst", "1.0")
 gi.require_version("GdkX11", "4.0")
-from gi.repository import Adw, Gdk, GdkX11, Gio, GLib, GObject, Gst, Gtk  # noqa: E402
+from gi.repository import Adw, Gdk, GdkX11, Gio, GLib, GObject, Gst, Gtk, Pango  # noqa: E402
 
 build = Path(os.environ["ZIRMETO_TEST_BUILD"])
 Gio.resources_register(Gio.Resource.load(str(build / "src/zirmeto.gresource")))
@@ -87,6 +87,33 @@ def find_by_keyboard(window):
     subprocess.run(["xdotool", "key", "--clearmodifiers", "ctrl+f"], check=True, timeout=5)
     until(lambda: page._focus_in(page.find_entry) or window.search_page is not None)
     assert window.search_page is None and window.meeting_page is page
+
+
+def check_status_width(page, meeting):
+    """The pinned estimate must leave the chevron and player inside a 360 px pane at Large Text."""
+    from zirmeto.i18n import LANGUAGES, using_language
+
+    row = page.transcribing_row
+    available = 360 - 2 * 16
+    large = Pango.AttrList()
+    large.insert(Pango.attr_scale_new(1.25))
+    for label in (row.heading_label, row.eta_label):
+        label.set_attributes(large)
+    try:
+        for language in LANGUAGES:
+            with using_language(language):
+                for eta in (0, 4):
+                    row.update_state(replace(meeting, eta_minutes=eta), lang=language)
+                    minimum, natural, *_ = row.measure(Gtk.Orientation.HORIZONTAL, -1)
+                    assert minimum <= available, (language, eta, minimum)
+                    if natural > available:
+                        # The button must request room for the second line, not clip its child.
+                        single = row.measure(Gtk.Orientation.VERTICAL, natural)[0]
+                        assert row.measure(Gtk.Orientation.VERTICAL, available)[0] > single, (language, eta)
+    finally:
+        for label in (row.heading_label, row.eta_label):
+            label.set_attributes(None)
+        page.refresh_transcription_progress()
 
 
 def check_live_handoff(window, meeting, sync_snapshot):
@@ -506,6 +533,7 @@ with tempfile.TemporaryDirectory() as temporary:
             page._set_narrow(True)
             assert page.transcribing_row.get_orientation() == Gtk.Orientation.VERTICAL
             assert page.transcribing_row.stop_button.get_parent() is page.transcribing_row.progress_bar.get_parent()
+            check_status_width(page, running)
             page._set_narrow(False)
             assert page.find_row.get_visible()
             assert page.speakers_scroller.get_visible() == bool(running.preview_speakers)
