@@ -1,4 +1,4 @@
-# CPU-only, offline. The caller verifies and unpacks transcribe.cpp, applies
+# CPU by default, offline. The caller verifies and unpacks transcribe.cpp, applies
 # its transcript grouping patch, the shared decoder and CPU patches and the ISA patch.
 if(NOT EXISTS "${ZI_TRANSCRIBE_SOURCE}/include/transcribe.h")
   message(FATAL_ERROR "Missing transcribe.cpp headers under ${ZI_TRANSCRIBE_SOURCE}")
@@ -15,6 +15,18 @@ else()
 endif()
 foreach(feature METAL VULKAN CUDA HIP BUILD_TESTS BUILD_EXAMPLES BUILD_TOOLS INSTALL USE_OPENMP)
   set(TRANSCRIBE_${feature} OFF CACHE BOOL "" FORCE)
+endforeach()
+foreach(feature VULKAN CUDA HIP)
+  option(ZI_${feature} "Build experimental Linux x86-64 ${feature} module" OFF)
+  if(ZI_${feature})
+    if(NOT zi_modules)
+      message(FATAL_ERROR "ZI_${feature} requires Linux x86-64 dynamic backends")
+    endif()
+    set(TRANSCRIBE_${feature} ON CACHE BOOL "" FORCE)
+    string(TOLOWER "${feature}" module)
+    list(APPEND zi_gpu_definitions ZI_${feature})
+    list(APPEND zi_gpu_modules ggml-${module})
+  endif()
 endforeach()
 set(GGML_NATIVE OFF CACHE BOOL "" FORCE)
 set(GGML_OPENMP OFF CACHE BOOL "" FORCE)
@@ -53,7 +65,7 @@ if(zi_modules)
   # Keep the explicit tinyBLAS reduction order for each vector width.
   set_source_files_properties(cpu/x86_64/conv0.cpp TARGET_DIRECTORY ggml-cpu-haswell
     PROPERTIES COMPILE_OPTIONS -ffp-contract=off)
-  add_dependencies(transcribe ggml-cpu-x64 ggml-cpu-sandybridge ggml-cpu-haswell
+  add_dependencies(transcribe ${zi_gpu_modules} ggml-cpu-x64 ggml-cpu-sandybridge ggml-cpu-haswell
     ggml-cpu-alderlake ggml-cpu-cascadelake)
 elseif(NOT ZI_PORTABLE_REFERENCE)
   include("${CMAKE_CURRENT_LIST_DIR}/Arm64.cmake")

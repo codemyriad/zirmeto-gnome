@@ -106,11 +106,20 @@ def cpu_module(maps):
     return modules.pop()
 
 
+def require_backend(model, requested):
+    if model.backend != requested or model.fallback_status or (requested != "cpu" and not model.device):
+        raise RuntimeError(
+            f"Cannot report {requested} timings. Got {model.backend} on {model.device!r} "
+            f"with fallback status {model.fallback_status}"
+        )
+
+
 def shared(args):
 
     from zirmeto.cohere_worker import PRIVACY, block_network, configure_job
 
     os.environ.update(PRIVACY)
+    os.environ["ZIRMETO_COHERE_BACKEND"] = args.backend
     for key in ("ZIRMETO_TRANSCRIBE_LIB", "ZIRMETO_TRANSCRIBE_BUNDLE"):
         os.environ.pop(key, None)
     background_worker_priority()
@@ -121,7 +130,10 @@ def shared(args):
     with closing(CohereTranscribe(args.model, verify=False, n_threads=4)) as model:
         load_ms = elapsed(start)
         configure_job(model, {"transcriptStyle": "verbatim"}, {})
+        require_backend(model, args.backend)
         report = measure_clips(model, clips, args.runs)
+        # Native recovery is sticky for the session, including failures mid-decode.
+        require_backend(model, args.backend)
         module = cpu_module(Path("/proc/self/maps").read_text())
         if module.parent != library_path().resolve().parent:
             raise RuntimeError("CPU module outside the inference bundle")
@@ -137,7 +149,9 @@ def shared(args):
             runtime=runtime_identity(),
             runtimeRevision=TRANSCRIBE_CPP_COMMIT,
             version=model.version,
-            backend="cpu",
+            backend=model.backend,
+            device=model.device,
+            fallbackStatus=model.fallback_status,
             cpuModule=module.name,
             cpu=cpu,
             architecture=platform.machine(),
@@ -261,6 +275,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("audio", nargs="*", type=Path)
     parser.add_argument("--shared", type=Path, help="Directory with the two pinned public WAVs")
+    parser.add_argument("--backend", choices=("cpu", "vulkan", "cuda", "rocm"), help="Required backend for --shared")
     parser.add_argument("--model", type=Path, default=cohere_model.model_path())
     parser.add_argument("--bundle", type=Path, help="Measure the full worker with this Whistle/Silero bundle")
     parser.add_argument("--runs", type=int, default=3)
@@ -273,8 +288,11 @@ def main():
     if args.shared:
         if args.audio or args.bundle or args.style == "clean" or args.runs < 3:
             parser.error("--shared requires Verbatim, at least three runs and no other audio or bundle")
+        args.backend = args.backend or "cpu"
         print(json.dumps(shared(args), indent=2))
         return
+    if args.backend:
+        parser.error("--backend requires --shared")
     if not args.audio:
         parser.error("provide audio or --shared")
     args.style = args.style or "clean"

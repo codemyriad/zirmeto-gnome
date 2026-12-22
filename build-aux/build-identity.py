@@ -20,7 +20,7 @@ def extension_files(root):
 
 def generate(source, build, inputs, version, profile, application, native_dir=None):
     source, build = Path(source).resolve(), Path(build).resolve()
-    files, native, variants = {}, {}, {}
+    files, native, variants, gpu = {}, {}, {}, {}
     launcher = None
     for path in map(Path, inputs):
         path = path.resolve()
@@ -36,10 +36,12 @@ def generate(source, build, inputs, version, profile, application, native_dir=No
         elif path.parent == build / "transcribe" and native_dir is not None:
             # Running schema-1 readers reject more than eight nativeFiles.
             # They verify the complete baseline and hash all manifest fields,
-            # including the additional CPU variants verified by new readers.
+            # including CPU and GPU modules verified by new readers.
             name = (Path(native_dir) / "transcribe" / path.name).as_posix()
             if path.name.startswith("libggml-cpu-") and path.name != "libggml-cpu-x64.so":
                 variants[name] = digest
+            elif path.name == "libggml-vulkan.so":
+                gpu[name] = digest
             else:
                 native[name] = digest
         elif path.is_relative_to(source / "src"):
@@ -59,6 +61,8 @@ def generate(source, build, inputs, version, profile, application, native_dir=No
     value = dict(schema=1, version=version, profile=profile, applicationId=application, launcher=launcher, files=files)
     if native:
         value["nativeFiles"] = native
+    if gpu:
+        value["nativeGpuModules"] = gpu
     if variants:
         value["nativeCpuModules"] = variants
     value["buildId"] = hashlib.sha256(json.dumps(value, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
@@ -80,5 +84,7 @@ if __name__ == "__main__":
     if args.list_extension:
         print("\n".join(str(p) for p in extension_files(args.list_extension)))
     else:
-        result = generate(args.source, args.build, args.inputs, args.version, args.profile, args.application, args.native_dir)
+        result = generate(
+            args.source, args.build, args.inputs, args.version, args.profile, args.application, args.native_dir
+        )
         args.output.write_text(json.dumps(result, sort_keys=True, indent=2) + "\n")

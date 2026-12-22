@@ -14,6 +14,7 @@ archive = cache / 'transcribe.cpp.tar.gz'
 if not fs.is_file(archive)
   error('Missing ' + archive + '. Run build-aux/transcribe-cache.sh before configuring.')
 endif
+vulkan = get_option('transcribe_vulkan')
 transcribe_bundle = custom_target('transcribe-cpu',
   input: archive,
   output: [
@@ -21,8 +22,8 @@ transcribe_bundle = custom_target('transcribe-cpu',
     'libggml-cpu-x64.so', 'libggml-cpu-sandybridge.so', 'libggml-cpu-haswell.so',
     'libggml-cpu-alderlake.so', 'libggml-cpu-cascadelake.so',
     'LICENSE.transcribe.cpp', 'LICENSE.ggml',
-  ],
-  command: [find_program('../build-aux/build-transcribe-cpp.sh'), '@OUTDIR@', '@INPUT@'],
+  ] + (vulkan ? ['libggml-vulkan.so'] : []),
+  command: [find_program('../build-aux/build-transcribe-cpp.sh'), '@OUTDIR@', '@INPUT@', vulkan ? 'ON' : 'OFF'],
   depend_files: files(
     '../build-aux/build-transcribe-cpp.sh', '../build-aux/transcribe-cache.sh', '../build-aux/transcribe-auto-cjk.patch',
     '../third_party/zirmeto-inference/CMakeLists.txt', '../third_party/zirmeto-inference/cmake/Backend.cmake',

@@ -1,0 +1,42 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  cpu:
+    name: Apple exports and Linux x86-64 CPU
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: Test Apple exports offline
+        run: python3 -m unittest discover -s tests -p test_apple_export.py -v
+
+      - name: Verify and patch transcribe.cpp
+        run: |
+          rev=fcdf11ce393741db1bf7a84c9d3b6d74c6684866
+          mkdir -p build/src
+          curl -fsSL --retry 3 "https://github.com/handy-computer/transcribe.cpp/archive/$rev.tar.gz" -o build/source.tar.gz
+          echo '2549f11a50447b95db742844b0c1f7c9eb4a9fa9408aa23ff800e34aa7a1a8a2  build/source.tar.gz' | sha256sum -c -
+          tar -xzf build/source.tar.gz --strip-components=1 -C build/src
+          for patch in transcribe-cpu-pool cpu-encoder-cancel cpu x86_64; do
+            patch --batch --forward --fuzz=0 -p1 -d build/src < "patches/$patch.patch"
+          done
+
+      - name: Build Release CPU backend
+        run: |
+          cmake -S . -B build/linux -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DZI_TRANSCRIBE_SOURCE="$PWD/build/src" -DBUILD_TESTING=ON
+          cmake --build build/linux --parallel 4
+
+      - name: Run model-free tests
+        run: ctest --test-dir build/linux --output-on-failure --no-tests=error -E '^parity$'

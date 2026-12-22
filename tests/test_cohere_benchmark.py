@@ -53,3 +53,19 @@ def test_cpu_module():
     for maps in ("", line + line.replace("x64", "haswell")):
         with pytest.raises(RuntimeError, match="exactly one"):
             benchmark.cpu_module(maps)
+
+
+def test_shared_requires_confirmed_device_and_rejects_recovered_sessions():
+    model = Mock(backend="vulkan", device="Radeon", fallback_status=0)
+    benchmark.require_backend(model, "vulkan")
+    with pytest.raises(RuntimeError, match="Cannot report cpu"):
+        benchmark.require_backend(model, "cpu")
+    model.device = ""
+    with pytest.raises(RuntimeError, match="Cannot report vulkan"):
+        benchmark.require_backend(model, "vulkan")
+    model.backend, model.device, model.fallback_status = "cpu", "CPU", 8
+    for requested in ("vulkan", "cpu"):
+        with pytest.raises(RuntimeError, match="fallback status 8"):
+            benchmark.require_backend(model, requested)
+    model.fallback_status = 0
+    benchmark.require_backend(model, "cpu")

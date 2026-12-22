@@ -1,4 +1,4 @@
-// Compare repeated CPU decodes on Linux and Android without printing any text.
+// Compare repeated decodes on Linux and Android without printing any text.
 // One model per process, one warm-up per clip. Keep file I/O and result checks
 // outside the timed section and expose individual measurements for paired runs.
 #define _POSIX_C_SOURCE 200809L
@@ -95,8 +95,8 @@ static void benchmark(zi_session *session, const char *path, int clip, int passe
                 fail("Word or timestamp changed between passes");
             }
         }
-        printf("{\"clip\":%d,\"samples\":%d,\"pass\":%d,\"wallMs\":%.3f,\"cpuMs\":%.3f,\"words\":%d}\n",
-               clip, samples, pass, wall, cpu, count);
+        printf("{\"clip\":%d,\"samples\":%d,\"pass\":%d,\"wallMs\":%.3f,\"cpuMs\":%.3f,\"words\":%d,\"backend\":\"%s\",\"fallback\":%d}\n",
+               clip, samples, pass, wall, cpu, count, zi_backend(session), zi_fallback_status(session));
         fflush(stdout);
     }
     for (int i = 0; i < count; ++i) free((void *)expected[i].text);
@@ -117,9 +117,13 @@ int main(int argc, char **argv) {
     if (zi_abi_version() != ZI_ABI_VERSION) fail("Incompatible Zirmeto Inference ABI");
     zi_session *session = NULL;
     const double start = milliseconds(CLOCK_MONOTONIC);
-    int status = zi_open_cohere(argv[4], threads, &session);
+    const char *backend = getenv("ZI_BENCH_BACKEND");
+    if (!backend) backend = "cpu";
+    int status = zi_open_backend(argv[4], threads, backend, &session);
     const double open = milliseconds(CLOCK_MONOTONIC) - start;
     if (status != ZI_OK) fail(zi_message(status));
+    fprintf(stderr, "requested=%s backend=%s device=%s fallback=%s\n",
+            backend, zi_backend(session), zi_device(session), zi_message(zi_fallback_status(session)));
     printf("{\"abi\":%d,\"threads\":%d,\"passes\":%d,\"style\":\"%s\",\"openMs\":%.3f}\n",
            ZI_ABI_VERSION, threads, passes, argv[3], open);
     for (int i = 5; i < argc; ++i) benchmark(session, argv[i], i - 5, passes, verbatim);

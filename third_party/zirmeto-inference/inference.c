@@ -3,6 +3,10 @@
 #include <stdbool.h>
 #include <stdatomic.h>
 #include <stdlib.h>
+#include <string.h>
+#ifdef ZI_GPU
+#include <pthread.h>
+#endif
 #include <transcribe.h>
 
 struct zi_session {
@@ -11,6 +15,9 @@ struct zi_session {
     atomic_bool cancelled;
     bool has_result;
     int words;
+    int threads, fallback;
+    char *path;
+    const char *backend, *device;
 };
 
 _Static_assert(ZI_OK == (int)TRANSCRIBE_OK && ZI_INVALID_ARGUMENT == (int)TRANSCRIBE_ERR_INVALID_ARG &&
@@ -35,7 +42,8 @@ const char *zi_backend_commit(void) {
 // The backend initializes these caller-owned structs. Check the loaded
 // library before giving it a pointer to a possibly smaller allocation.
 static bool matching_abi(void) {
-    return transcribe_abi_struct_size(TRANSCRIBE_ABI_BACKEND_INIT_PARAMS) ==
+    return transcribe_abi_struct_size(TRANSCRIBE_ABI_DEVICE_INFO) == sizeof(struct transcribe_device_info) &&
+           transcribe_abi_struct_size(TRANSCRIBE_ABI_BACKEND_INIT_PARAMS) ==
                sizeof(struct transcribe_backend_init_params) &&
            transcribe_abi_struct_size(TRANSCRIBE_ABI_MODEL_LOAD_PARAMS) ==
                sizeof(struct transcribe_model_load_params) &&
@@ -59,10 +67,18 @@ void zi_clear_cancel(zi_session *s) {
     if (s) atomic_store_explicit(&s->cancelled, false, memory_order_relaxed);
 }
 
-void zi_close(zi_session *s) {
-    if (!s) return;
+static void unload(zi_session *s) {
     if (s->decoder) transcribe_session_free(s->decoder);
     if (s->model) transcribe_model_free(s->model);
+    s->decoder = NULL;
+    s->model = NULL;
+    s->backend = s->device = NULL;
+}
+
+void zi_close(zi_session *s) {
+    if (!s) return;
+    unload(s);
+    free(s->path);
     free(s);
 }
 
@@ -70,38 +86,116 @@ const char *zi_message(int status) {
     return transcribe_status_string(status);
 }
 
-int zi_open_cohere(const char *path, int threads, zi_session **out) {
-    if (!out) return TRANSCRIBE_ERR_INVALID_ARG;
-    *out = NULL;
-    if (!path || !*path || threads < 1 || threads > ZI_MAX_THREADS) return TRANSCRIBE_ERR_INVALID_ARG;
-    if (!matching_abi()) return TRANSCRIBE_ERR_BAD_STRUCT_SIZE;
+const char *zi_backend(const zi_session *s) { return s ? s->backend : NULL; }
+const char *zi_device(const zi_session *s) { return s ? s->device : NULL; }
+int zi_fallback_status(const zi_session *s) { return s ? s->fallback : 0; }
+
+static int discover(uint32_t mask) {
+#ifdef ZI_GPU
+    static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+    static bool initialized;
+    pthread_mutex_lock(&lock);
+    if (initialized) {
+        pthread_mutex_unlock(&lock);
+        return 0;
+    }
+#endif
     struct transcribe_backend_init_params init;
     transcribe_backend_init_params_init(&init);
-    // Restrict ggml to its CPU backend, including during module discovery.
-    init.allowed_backends = TRANSCRIBE_BACKEND_MASK_CPU;
+    init.allowed_backends = TRANSCRIBE_BACKEND_MASK_CPU | mask;
     int status = transcribe_init_backends_ex(&init);
-    if (status) return status;
-    zi_session *s = calloc(1, sizeof(*s));
-    if (!s) return TRANSCRIBE_ERR_OOM;
-    atomic_init(&s->cancelled, false);
+#ifdef ZI_GPU
+    if (!status) initialized = true;
+    pthread_mutex_unlock(&lock);
+#endif
+    return status;
+}
+
+static int load_model(zi_session *s, const char *path, transcribe_backend_request request) {
     struct transcribe_model_load_params load;
     transcribe_model_load_params_init(&load);
-    load.backend = TRANSCRIBE_BACKEND_CPU;
+    load.backend = request;
     load.no_mmap = false;
-    status = transcribe_model_load_file(path, &load, &s->model);
+    int status = transcribe_model_load_file(path, &load, &s->model);
     if (!status) {
         struct transcribe_session_params options;
         transcribe_session_params_init(&options);
-        options.n_threads = threads;
+        options.n_threads = s->threads;
         status = transcribe_session_init(s->model, &options, &s->decoder);
+    }
+    if (status) {
+        unload(s);
+        return status;
+    }
+    struct transcribe_device_info info;
+    transcribe_device_info_init(&info);
+    status = transcribe_device_get_info(transcribe_model_device(s->model), &info);
+    if (status || !info.kind || !info.description) {
+        unload(s);
+        return TRANSCRIBE_ERR_BACKEND;
+    }
+    s->backend = info.kind;
+    s->device = info.description;
+    transcribe_set_abort_callback(s->decoder, cancelled, s);
+    return 0;
+}
+
+static bool recoverable(int status) {
+    return status == TRANSCRIBE_ERR_BACKEND || status == TRANSCRIBE_ERR_OOM ||
+           status == TRANSCRIBE_ERR_NOT_IMPLEMENTED;
+}
+
+int zi_open_backend(const char *path, int threads, const char *backend, zi_session **out) {
+    if (!out) return ZI_INVALID_ARGUMENT;
+    *out = NULL;
+    if (!path || !*path || !backend || threads < 1 || threads > ZI_MAX_THREADS)
+        return ZI_INVALID_ARGUMENT;
+    if (!matching_abi()) return TRANSCRIBE_ERR_BAD_STRUCT_SIZE;
+    uint32_t mask = 0;
+    transcribe_backend_request request = TRANSCRIBE_BACKEND_CPU;
+    if (!strcmp(backend, "vulkan")) {
+#ifdef ZI_VULKAN
+        mask = TRANSCRIBE_BACKEND_MASK_VULKAN;
+        request = TRANSCRIBE_BACKEND_VULKAN;
+#endif
+    } else if (!strcmp(backend, "cuda")) {
+#ifdef ZI_CUDA
+        mask = TRANSCRIBE_BACKEND_MASK_CUDA;
+        request = TRANSCRIBE_BACKEND_CUDA;
+#endif
+    } else if (!strcmp(backend, "rocm")) {
+#ifdef ZI_HIP
+        mask = TRANSCRIBE_BACKEND_MASK_ROCM;
+        request = TRANSCRIBE_BACKEND_ROCM;
+#endif
+    } else if (strcmp(backend, "cpu")) return ZI_INVALID_ARGUMENT;
+
+    int status = discover(mask);
+    if (status) return status;
+    zi_session *s = calloc(1, sizeof(*s));
+    if (!s) return ZI_OUT_OF_MEMORY;
+    atomic_init(&s->cancelled, false);
+    s->threads = threads;
+    if (!mask && strcmp(backend, "cpu")) s->fallback = TRANSCRIBE_ERR_NOT_IMPLEMENTED;
+    status = load_model(s, path, request);
+    if (mask && recoverable(status)) {
+        s->fallback = status;
+        status = load_model(s, path, TRANSCRIBE_BACKEND_CPU);
+    } else if (mask && !status) {
+        s->path = malloc(strlen(path) + 1);
+        if (s->path) strcpy(s->path, path);
+        else status = ZI_OUT_OF_MEMORY;
     }
     if (status) {
         zi_close(s);
         return status;
     }
-    transcribe_set_abort_callback(s->decoder, cancelled, s);
     *out = s;
-    return 0;
+    return ZI_OK;
+}
+
+int zi_open_cohere(const char *path, int threads, zi_session **out) {
+    return zi_open_backend(path, threads, "cpu", out);
 }
 
 int zi_run(zi_session *s, const float *pcm, int samples, const char *language, int verbatim) {
@@ -121,7 +215,22 @@ int zi_run_ex(zi_session *s, const float *pcm, int samples, const char *language
     run.timestamps = word_timestamps ? TRANSCRIBE_TIMESTAMPS_WORD : TRANSCRIBE_TIMESTAMPS_NONE;
     run.transcript_style = verbatim ? TRANSCRIBE_TRANSCRIPT_STYLE_VERBATIM
                                     : TRANSCRIBE_TRANSCRIPT_STYLE_CLEAN;
+    // A previous CPU reload may have failed. Never reuse a failed GPU.
+    if (!s->decoder) {
+        int status = load_model(s, s->path, TRANSCRIBE_BACKEND_CPU);
+        if (status) return status;
+    }
+    if (cancelled(s)) return ZI_ABORTED;
     int status = transcribe_run(s->decoder, pcm, samples, &run);
+    if (s->path && !s->fallback && recoverable(status)) {
+        s->fallback = status;
+        unload(s);
+        if (cancelled(s)) return ZI_ABORTED;
+        status = load_model(s, s->path, TRANSCRIBE_BACKEND_CPU);
+        if (cancelled(s)) return ZI_ABORTED;
+        if (!status) status = transcribe_run(s->decoder, pcm, samples, &run);
+    }
+    if (cancelled(s)) return ZI_ABORTED;
     if (status == ZI_OK || status == ZI_OUTPUT_TRUNCATED || status == ZI_OUTPUT_REPETITION) {
         const int count = word_timestamps ? transcribe_n_words(s->decoder) : 0;
         // JNI returns a pair of timestamps for each word in one signed-size array.

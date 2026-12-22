@@ -159,3 +159,108 @@ def test_runtime_cache_covers_shim_backend_and_cpu_plugin(tmp_path, monkeypatch)
     assert transcribe_runtime.runtime_identity() == transcribe_runtime.runtime_identity(backend)
     backend.unlink()
     assert not transcribe_runtime.available(tmp_path)
+
+
+def test_vulkan_selection_and_cpu_recovery(tmp_path, shared, monkeypatch):
+    import numpy as np
+
+    (tmp_path / "libggml-vulkan.so").touch()
+    monkeypatch.setenv("ZIRMETO_COHERE_BACKEND", "cpu")
+    cpu_key = transcribe_runtime.runtime_identity(tmp_path)
+    monkeypatch.setenv("ZIRMETO_COHERE_BACKEND", "vulkan")
+    assert cpu_key != transcribe_runtime.runtime_identity(tmp_path)
+    shared.zi_open_backend = Mock(
+        side_effect=lambda path, threads, _, out: shared.zi_open_cohere.side_effect(path, threads, out)
+    )
+    shared.zi_backend = Mock(side_effect=[b"vulkan", b"cpu"])
+    shared.zi_device = Mock(side_effect=[b"Radeon", b"CPU"])
+    shared.zi_fallback_status = Mock(side_effect=[0, 8])
+    engine = cohere.CohereTranscribe(tmp_path / "model.gguf", tmp_path, verify=False)
+    try:
+        assert shared.zi_open_backend.call_args.args[2] == b"vulkan"
+        shared.zi_open_cohere.assert_not_called()
+        assert (engine.backend, engine.device, engine.fallback_status) == ("vulkan", "Radeon", 0)
+        assert engine.transcribe(np.zeros(16000))["text"] == "世界!"
+        assert (engine.backend, engine.device, engine.fallback_status) == ("cpu", "CPU", 8)
+    finally:
+        engine.close()
+
+
+@pytest.mark.parametrize("requested", ["vulkan", "cuda", "rocm", "invalid"])
+def test_missing_module_never_probes_driver(tmp_path, shared, requested, monkeypatch):
+    monkeypatch.setenv("ZIRMETO_COHERE_BACKEND", requested)
+    assert transcribe_runtime.requested_backend(tmp_path) == "cpu"
+    engine = cohere.CohereTranscribe(tmp_path / "model.gguf", tmp_path, verify=False)
+    engine.close()
+    shared.zi_open_cohere.assert_called_once()
+
+
+def test_driver_startup_failure_restarts_once_on_cpu(tmp_path, monkeypatch):
+    from zirmeto.cohere_client import CohereClient, SpeechModelClient
+
+    monkeypatch.setenv("ZIRMETO_COHERE_BACKEND", "vulkan")
+    (tmp_path / "libzirmeto_inference.so").touch()
+    (tmp_path / "libggml-vulkan.so").touch()
+    client = CohereClient(tmp_path, tmp_path, tmp_path)
+    calls = []
+
+    def fail_start(self):
+        calls.append(self.worker_environment()["ZIRMETO_COHERE_BACKEND"])
+        raise RuntimeError("exited")
+
+    monkeypatch.setattr(SpeechModelClient, "start", fail_start)
+    with pytest.raises(RuntimeError, match="exited"):
+        client.start()
+    assert calls == ["vulkan", "cpu"]
+    calls.clear()
+    client.cancel()
+    with pytest.raises(RuntimeError, match="exited"):
+        client.start()
+    assert calls == ["cpu"]
+
+
+@pytest.mark.parametrize("crashed", [True, False])
+def test_cpu_retry_survives_warm_handoff_and_reuse_until_bundle_changes(tmp_path, monkeypatch, crashed):
+    from zirmeto import cohere_model, recognition_cache
+    from zirmeto.cohere_client import CohereClient, SpeechModelClient
+    from zirmeto.transcription import TranscriptionQueue, _expected_worker_identities
+
+    monkeypatch.delenv("ZIRMETO_TRANSCRIBE_LIB", raising=False)
+    monkeypatch.setenv("ZIRMETO_TRANSCRIBE_BUNDLE", str(tmp_path))
+    monkeypatch.setenv("ZIRMETO_COHERE_BACKEND", "vulkan")
+    for lib in ("libzirmeto_inference.so", "libggml-vulkan.so", "libtranscribe.so"):
+        (tmp_path / lib).write_bytes(b"first")
+    requested, cpu = transcribe_runtime.runtime_identities()
+    assert requested != cpu
+    starts = []
+
+    def start(self):
+        backend = self.worker_environment()["ZIRMETO_COHERE_BACKEND"]
+        starts.append(backend)
+        if crashed and backend == "vulkan":
+            raise RuntimeError("driver exited")
+        self.ready = dict(
+            backend="cpu",
+            fallbackStatus=0 if crashed else 8,
+            modelIdentity=recognition_cache.cohere_identity(cohere_model.MODEL_TAG, cpu),
+        )
+        return self
+
+    monkeypatch.setattr(SpeechModelClient, "start", start)
+    client = CohereClient(tmp_path, tmp_path, tmp_path).start()
+    monkeypatch.setattr(client, "is_alive", lambda: True)
+    queue = TranscriptionQueue(lambda: None, lambda: None, bundle=tmp_path)
+    selected = cohere_model.MODEL_ID
+    try:
+        queue._warm_client, queue._warm_client_model = client, selected
+        assert queue._claim_warm_client(selected, tmp_path) is client
+        assert queue._identity_matches_expected(client, _expected_worker_identities(selected, tmp_path))
+        assert starts == (["vulkan", "cpu"] if crashed else ["vulkan"])
+        client.ready["modelIdentity"] = recognition_cache.cohere_identity(cohere_model.MODEL_TAG, requested)
+        assert not queue._identity_matches_expected(client, _expected_worker_identities(selected, tmp_path))
+        client.ready["modelIdentity"] = recognition_cache.cohere_identity(cohere_model.MODEL_TAG, cpu)
+        (tmp_path / "libtranscribe.so").write_bytes(b"replacement")
+        assert not queue._identity_matches_expected(client, _expected_worker_identities(selected, tmp_path))
+    finally:
+        queue.close()
+        client.close()

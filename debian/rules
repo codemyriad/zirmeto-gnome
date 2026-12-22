@@ -7,7 +7,7 @@ include /usr/share/dpkg/architecture.mk
 
 # build-aux/deb/build.sh populates all three caches before the offline build.
 override_dh_auto_configure:
-	dh_auto_configure -- -Dpackaging=deb -Dpytest_parallel=true -Dwhistle=enabled -Dwhistle_cache=.whistle-cache -Dsherpa=enabled -Dsherpa_cache=.sherpa-cache -Dtranscribe=enabled
+	dh_auto_configure -- -Dpackaging=deb -Dpytest_parallel=true -Dwhistle=enabled -Dwhistle_cache=.whistle-cache -Dsherpa=enabled -Dsherpa_cache=.sherpa-cache -Dtranscribe=enabled -Dtranscribe_vulkan=true
 
 # The app checks every file of the bundle against its pinned sha256 before it
 # loads anything, so nothing may rewrite it: not strip-nondeterminism (which
