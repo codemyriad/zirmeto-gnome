@@ -25,7 +25,7 @@ def test_inference_snapshot_contains_only_reviewed_sources():
         assert path.suffix in {".c", ".cpp", ".h", ".cmake", ".patch", ".txt"}
         assert hashlib.sha256(path.read_bytes()).hexdigest() == expected
         listed.add(name)
-    assert {"CMakeLists.txt", "inference.c", "patches/x86_64.patch", "tests/x86_64.cpp"} <= listed
+    assert {"CMakeLists.txt", "inference.c", "patches/x86_64.patch", "patches/ctc.patch", "tests/x86_64.cpp"} <= listed
     if (root.parents[1] / ".git").exists():
         tracked = subprocess.check_output(["git", "ls-files"], cwd=root, text=True)
         assert set(tracked.splitlines()) == listed | {"README.md", "sources.sha256"}

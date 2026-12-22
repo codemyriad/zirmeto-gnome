@@ -36,13 +36,13 @@ else
 fi
 INFERENCE="$ROOT/third_party/zirmeto-inference"
 for file in "$ROOT/build-aux/transcribe-auto-cjk.patch" \
-            "$INFERENCE"/patches/{transcribe-cpu-pool,cpu-encoder-cancel,cpu,x86_64}.patch; do
+            "$INFERENCE"/patches/{transcribe-cpu-pool,cpu-encoder-cancel,cpu,x86_64,ctc}.patch; do
   patch --batch --fuzz=0 -p1 -d "$WORK_DIR/src" < "$file"
 done
 
 vulkan=${3:-OFF}
 cmake -S "$INFERENCE" -B "$WORK_DIR/build" -G Ninja \
-  -DZI_TRANSCRIBE_SOURCE="$WORK_DIR/src" \
+  -DZI_TRANSCRIBE_SOURCE="$WORK_DIR/src" -DZI_COMPACT_CTC=ON \
   -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF -DZI_VULKAN="$vulkan" \
   -DCMAKE_SHARED_LINKER_FLAGS="${LDFLAGS:-} -Wl,--strip-all" \
   -DCMAKE_MODULE_LINKER_FLAGS="${LDFLAGS:-} -Wl,--strip-all"
