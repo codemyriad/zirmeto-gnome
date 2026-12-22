@@ -91,7 +91,12 @@ class _WorkerClient:
                     continue
                 if not raise_on_timeout:
                     return None
-                self.cancel()
+                if self.ready is None:
+                    # No audio has been sent. Let Cohere retry a stuck driver on CPU
+                    # without treating the timeout as a request to cancel the job.
+                    self._kill_worker()
+                else:
+                    self.cancel()
                 self.close()
                 raise RuntimeError(self.worker_name + " worker timed out")
             data = os.read(self.process.stdout.fileno(), 65536)
@@ -271,6 +276,9 @@ class _WorkerClient:
     def cancel(self):
         """Main-thread safe: signal only; the owning IO thread reaps/closes."""
         self.cancelled.set()
+        self._kill_worker()
+
+    def _kill_worker(self):
         with self._process_lock:
             process = self.process
             if process is not None and process.poll() is None:

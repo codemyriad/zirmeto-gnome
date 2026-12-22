@@ -295,10 +295,11 @@ driver startup can outweigh the gain on short recordings.
 
 The isolated worker reports the actual backend and numeric fallback status
 in its ready message. A missing module keeps the CPU path. The shared
-adapter retries recoverable GPU failures on CPU. If the driver terminates
-the worker during startup, the app starts a CPU worker once. A crash after
-work has begun can interrupt the job. Relaunch on CPU before retrying it.
-Speaker identification and voice detection remain on CPU.
+adapter retries recoverable GPU failures on CPU. If the driver crashes or stops
+responding during startup, the app tries the CPU once. Cancelling the job
+stops further attempts. A crash after work has begun can interrupt the job.
+Relaunch on CPU before retrying it. Speaker identification and voice
+detection remain on CPU.
 
 For source builds install Vulkan development headers and loader, glslc
 and SPIRV-Headers, then add `-Dtranscribe_vulkan=true` to the usual Meson

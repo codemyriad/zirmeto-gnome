@@ -5,6 +5,7 @@ import ctypes as C
 import hashlib
 import os
 import subprocess
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -211,6 +212,55 @@ def test_missing_module_never_probes_driver(tmp_path, shared, requested, monkeyp
     engine = cohere.CohereTranscribe(tmp_path / "model.gguf", tmp_path, verify=False)
     engine.close()
     shared.zi_open_cohere.assert_called_once()
+
+
+@pytest.mark.parametrize("cancel", [False, True])
+def test_gpu_startup_timeout_reaps_the_worker_and_respects_user_cancellation(tmp_path, monkeypatch, cancel):
+    from zirmeto.cohere_client import CohereClient
+
+    monkeypatch.setenv("ZIRMETO_COHERE_BACKEND", "vulkan")
+    (tmp_path / "libzirmeto_inference.so").touch()
+    (tmp_path / "libggml-vulkan.so").touch()
+    client = CohereClient(tmp_path, tmp_path, tmp_path, timeout=5)
+    children = []
+    launch = subprocess.Popen
+
+    def start_worker(_argv, **kwargs):
+        backend = kwargs["env"]["ZIRMETO_COHERE_BACKEND"]
+        if backend == "vulkan":
+            # Never send ready. An immediate deadline exercises the real pipe and reaper.
+            client.timeout = 0
+            script = "import signal; signal.pause()"
+        else:
+            assert children[0].poll() is not None
+            client.timeout = 5
+            script = """import json, sys
+print(json.dumps(dict(type="ready", backend="cpu")))
+sys.stdin.readline()
+"""
+        child = launch([sys.executable, "-u", "-c", script], **kwargs)
+        children.append(child)
+        return child
+
+    monkeypatch.setattr(subprocess, "Popen", start_worker)
+    if cancel:
+        # A concurrent stop after the timeout must still prevent the CPU restart.
+        close = client.close
+
+        def stop_after_timeout():
+            client.cancel()
+            close()
+
+        monkeypatch.setattr(client, "close", stop_after_timeout)
+        with pytest.raises(RuntimeError, match="timed out"):
+            client.start()
+        assert client.cancelled.is_set() and len(children) == 1
+    else:
+        with client:
+            assert client.ready["backend"] == "cpu"
+            assert not client.cancelled.is_set() and len(children) == 2
+    assert client.process is None
+    assert all(child.poll() is not None for child in children)
 
 
 def test_driver_startup_failure_restarts_once_on_cpu(tmp_path, monkeypatch):
