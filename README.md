@@ -197,8 +197,8 @@ In **Chrome**, **Chromium**, **Edge**, and **Brave**, Zirmeto can record calls d
 
 You set up the browser companion from inside Zirmeto—open **Preferences** (`Ctrl+,`) > **Browser companion** and press **Set up**, press **Set up** on the suggestion card in a meeting, or press **Add Zirmeto to your browser** on the empty Library screen before your first recording. Setup is per user, for your own browser profiles, and never system-wide:
 
-1. **Add Zirmeto to your browser**: press **Add to Chrome** (or your browser) to open the Zirmeto Recorder page in the Chrome Web Store. *(The Chrome Web Store listing is not public yet; the extension will be available there with the next release. For local builds and developer testing before then, see the [browser companion guide](browser-extension/README.md).)*
-2. **Let the browser talk to Zirmeto**: press **Connect**. One click connects every supported browser installed on this computer (**Chrome**, **Chromium**, **Edge**, and **Brave**). When Zirmeto and the browser are connected, press **Done**.
+1. For a first installation, press **Add from Zirmeto** and follow the steps to load the companion from the folder Zirmeto prepares. If you already added the unpacked companion in Chrome, [update it in place and use Reload](docs/local-browser-companion.md#update-an-existing-unpacked-chrome-companion).
+2. Zirmeto sets up the browser connection automatically. When Zirmeto and the browser are connected, press **Done**.
 
 Once connected, pressing **Record** in Zirmeto records every browser meeting that is currently open, saving each call as its own meeting in your Library. You can stop a call from its Recording page, or hang up the call in your browser to stop and save it automatically; pressing **Stop** in the Library header pill, in the desktop notification, or with `Ctrl+Alt+R` stops all active recordings.
 

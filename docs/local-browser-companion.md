@@ -22,8 +22,57 @@ need no host Python. If neither adapter or filesystem exchange support is
 available, preparation fails with the existing copy intact; it never falls back to a two-rename gap. Initial installation and unchanged copies
 do not need the exchange option. Chromium canonicalizes an unpacked folder’s
 path, so swapping a folder symlink would pin the browser to an old generation.
-The browser reads an update at its next start. No browser preference, policy or
-extension-installation database is edited.
+Chrome can read the new manifest at startup while continuing to run cached
+worker code. Use **Reload** as described below. Zirmeto never edits browser
+preferences, policies or extension databases.
+
+## Update an existing unpacked Chrome companion
+
+1. Agree on an idle window with the person using the profile. Finish all calls
+   and recordings, wait for the recordings to save, then quit Chrome and Zirmeto
+   normally. Never force a browser restart.
+2. Update Zirmeto from the same package channel and open it. For this fix the
+   package must include the reviewed 0.2.53 companion or a later release.
+   Zirmeto refreshes its managed folder and any existing, marked
+   `$XDG_DATA_HOME/cassini/browser-companion` in place. A fresh setup creates
+   only the Zirmeto copy. A custom checkout or a store install needs its own
+   update channel.
+3. Reopen the same Chrome profile. Go to `chrome://extensions/`, show
+   **Developer mode** and click **Reload** (the circular arrow) on the existing
+   companion with the ID above. Review any permission request. Keep the existing
+   entry and folder. Removing the extension or using **Load unpacked** again
+   can lose grants or change the folder.
+4. Confirm the expected version and check **Preferences → Browser companion**
+   in Zirmeto. If the browser is disconnected or automatic detection is still
+   unverified, keep the update unconfirmed. Reopen meeting tabs only after
+   Reload. Use a private test call before relying on the update.
+
+For a release check, open **Inspect views → service worker** on that same
+extension card. Read `chrome.runtime.id` and `chrome.runtime.getManifest().version`
+in the worker console. With the native Linux package running, the following
+read-only check prints just the version, install type, file check and negotiated
+`calls-v2` status from each live native connection.
+
+```sh
+PYTHONPATH=/usr/share/zirmeto python3 - <<'PY'
+from zirmeto.browser_wire import request
+for peer in request()["browserPeers"]:
+    info = peer["diagnostics"]
+    print(info.get("extensionVersion"), info.get("installType"),
+          info.get("filesOk"), peer.get("callsV2"))
+PY
+```
+
+In the isolated single-browser test, expect one line, `0.2.53 development True True`,
+and the same worker version. A version match alone can miss cached code. If a
+peer cannot be identified, defer verification. Never share raw status, profile
+paths, tab details, meeting links or audio.
+
+If the update fails, finish saving and disable the companion while idle.
+Restore the last known good app package through the same trusted channel if
+needed. Older apps deliberately leave newer companion files in place. Keep the
+companion disabled until a reviewed higher version is available, then repeat
+the reload and checks. Leave saved meetings and Chrome settings intact.
 
 `-Dstore_listing_public=false` is the default. It selects **Add from Zirmeto**.
 When the listing is public, building with `true` selects the existing store
@@ -55,7 +104,7 @@ clipboard and actual new blank tab, then uses native address-bar keys, Developer
 mode, Load unpacked and the native picker’s Open mnemonic. It never installs via
 an extension-loading flag, a CDP install API, a profile edit or a test-only
 address-copy path. A strictly newer private synthetic bundle checks stable-folder
-updates after app/browser restart; the bundled extension is 0.2.18.
+updates after app/browser restart and Chrome's Reload action.
 
 ## Validation
 
@@ -85,8 +134,9 @@ before either paste; it never substitutes debug-protocol navigation
 for that first installation. The folder chooser is exercised with both GTK3
 and GTK4 installed: its real Open mnemonic works with either toolkit, including
 the GTK3 chooser that Chromium does not expose through its browser AT-SPI tree.
-Successful acceptance still requires the exact extension ID/version, native
-handshake and the same-folder update after restarting the browser.
+Successful acceptance requires the exact worker ID and version, retained grants,
+a fresh native handshake with `calls-v2` and a same-folder update. The installed
+Debian smoke test also loads the copy prepared by the packaged app.
 
 It retains the real guide screenshot, native picker/extension identity/version,
 connection evidence and stderr, and fails on Gtk/Adw warnings or criticals. No

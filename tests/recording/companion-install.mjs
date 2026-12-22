@@ -8,6 +8,7 @@ import os from 'node:os';
 import {createInterface} from 'node:readline';
 import {createWriteStream} from 'node:fs';
 import {chromium} from 'playwright';
+import {runningCompanion} from './companion-runtime.mjs';
 assert.equal(process.env.ZIRMETO_ISOLATED_AUDIO, '1');
 assert.ok(!process.env.WAYLAND_DISPLAY);
 const root = path.resolve(import.meta.dirname, '../..');
@@ -207,14 +208,15 @@ try {
  if(!loaded) throw new Error('Timed out: Load unpacked installs the copied folder (2 native picker attempts, see stages)');
  assert.equal(loaded.find(item=>item.id===id).version,installed.version);
  evidence.stages.push({loaded});
- await poll(async()=>(await call()).connected,'real companion handshake');
+ const peers=async()=>(await call()).peers;
+ const first=await runningCompanion(context,id,installed.version,poll,peers);
  assert.equal((await call()).done,true);
- evidence.stages.push({stage:'installed',id,version:installed.version,path:state.folder,connected:true,peers:(await call()).peers});
+ evidence.stages.push({stage:'installed',...first});
  await call('done');
  await stopApp();
  await context.close(); context=null;
  // A newer synthetic app bundle is prepared on the next real app launch;
- // the installed folder is reused and Chromium reads it on its next startup.
+ // the user reloads the same unpacked extension in the existing profile.
  const parts=installed.version.split('.').map(Number);
  assert.ok(parts.at(-1)<65535,'fixture has room for a strictly newer version');
  parts[parts.length-1]++;
@@ -231,8 +233,16 @@ try {
  await item.waitFor();
  const version=await item.evaluate(item=>item.data.version);
  assert.equal(version,updatedVersion);
- await poll(async()=>(await call()).connected,'updated companion handshake');
- evidence.stages.push({stage:'updated',id,version,path:state.folder,connected:true});
+ const beforeReload=await poll(async()=>(await peers())[0],'connection after browser restart');
+ assert.deepEqual(beforeReload.busyTabs,[]);
+ await item.locator('#dev-reload-button').click();
+ await poll(async()=>{
+  const rows=await peers();
+  return rows.length===1 && rows[0].id!==beforeReload.id;
+ },'fresh native connection after Reload');
+ const next=await runningCompanion(context,id,updatedVersion,poll,peers);
+ assert.deepEqual(next.grants,first.grants,'same permissions after reloading the existing profile');
+ evidence.stages.push({stage:'updated',...next});
  assert.deepEqual(evidence.storeRequests,[]);
  await stopApp();
  assert.deepEqual(gtkDiagnostics,[]);

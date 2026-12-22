@@ -3,7 +3,7 @@
 The canonical contract, schemas, shared extension and conformance vectors are
 vendored under [browser-protocol](../browser-protocol/README.md). Its exact Git
 revision is recorded in [PINNED_COMMIT](../browser-protocol/PINNED_COMMIT).
-GNOME packages the shared Zirmeto extension 0.2.51 unchanged. `make lint`
+GNOME packages the shared Zirmeto extension 0.2.53 unchanged. `make lint`
 verifies the upstream Git tree and compares the packaged files with the pin.
 For capture and control, the extension tries the Zirmeto host first and falls
 back to the legacy host. Keep all four registrations until older extensions retire.

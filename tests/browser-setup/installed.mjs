@@ -8,6 +8,7 @@ import {openSync, closeSync} from 'node:fs';
 import {mkdir, mkdtemp, readFile, writeFile, chmod, stat, rm} from 'node:fs/promises';
 import path from 'node:path';
 import {chromium} from '../recording/node_modules/playwright/index.mjs';
+import {runningCompanion} from '../recording/companion-runtime.mjs';
 
 const execute = promisify(execFile), output = path.resolve(process.argv[2]);
 await mkdir(output, {recursive: true});
@@ -24,7 +25,7 @@ const wrapper = path.join(root, 'bin/chromium');
 await writeFile(wrapper, '#!/bin/sh\nexec ' + quote(chromium.executablePath()) + ' "$@"\n');
 await chmod(wrapper, 0o700);
 const profile = path.join(config, 'chromium');
-const extension = '/usr/share/zirmeto/browser-extension';
+const extension = path.join(env.XDG_DATA_HOME, 'zirmeto/browser-companion');
 const names = ['io.codemyriad.zirmeto', 'io.codemyriad.zirmeto.control', 'io.codemyriad.cassini', 'io.codemyriad.cassini.control'];
 const files = names.map(name => path.join(profile, 'NativeMessagingHosts', name + '.json'));
 const log = openSync(path.join(output, 'application.log'), 'w', 0o600);
@@ -56,23 +57,28 @@ try {
   assert.deepEqual(manifests[i].allowed_origins, ['chrome-extension://pcafdaahfhjiolfpfnlhmljfgoabbaij/']);
  }
  const before = await Promise.all(files.map(async file => {const s = await stat(file, {bigint: true}); return [s.ino, s.mtimeNs];}));
- const manifest = JSON.parse(await readFile(path.join(extension, 'manifest.json'), 'utf8'));
+ const manifest = await poll(async () => JSON.parse(await readFile(path.join(extension, 'manifest.json'), 'utf8')),
+  'app-prepared unpacked companion');
+ assert.deepEqual(manifest, JSON.parse(await readFile('/usr/share/zirmeto/browser-extension/manifest.json', 'utf8')));
  const id = [...createHash('sha256').update(Buffer.from(manifest.key, 'base64')).digest('hex').slice(0, 32)]
   .map(c => String.fromCharCode(97 + parseInt(c, 16))).join('');
  assert.equal(id, 'pcafdaahfhjiolfpfnlhmljfgoabbaij');
  context = await chromium.launchPersistentContext(profile, {headless: false, executablePath: chromium.executablePath(), env,
   args: ['--no-sandbox', '--disable-dev-shm-usage', '--disable-extensions-except=' + extension, '--load-extension=' + extension]});
- const worker = context.serviceWorkers()[0] || await context.waitForEvent('serviceworker', {timeout: 15000});
- assert.equal(await worker.evaluate(() => chrome.runtime.id), id);
- await poll(async () => {
+ const runtime = await runningCompanion(context, id, manifest.version, poll, async () => {
   const value = await execute('python3', ['-c', 'import json;from zirmeto.browser_service import request;print(json.dumps(request()))'],
    {env: {...env, PYTHONPATH: '/usr/share/zirmeto'}, timeout: 4000});
   status = JSON.parse(value.stdout);
-  return status.connectedBrowsers >= 1;
- }, 'real extension hello without Connect');
+  return status.browserPeers;
+ });
+ assert.equal(status.connectedBrowsers, 1);
  const after = await Promise.all(files.map(async file => {const s = await stat(file, {bigint: true}); return [s.ino, s.mtimeNs];}));
  assert.deepEqual(after, before, 'identical registrations were rewritten');
  report.extensionId = id;
+ report.workerVersion = runtime.workerVersion;
+ report.helloVersion = runtime.helloVersion;
+ report.filesOk = runtime.filesOk;
+ report.callsV2 = runtime.callsV2;
  report.connectedBrowsers = status.connectedBrowsers;
  report.hosts = names;
  report.manifestsUnchanged = true;
@@ -83,7 +89,7 @@ try {
  assert.equal(app.exitCode, 0, 'application did not quit promptly');
  report.cleanExit = true;
  await writeFile(path.join(output, 'startup.json'), JSON.stringify(report, null, 2) + '\n');
- console.log('PASS installed browser setup: fresh profile, both hosts, real extension auto hello, unchanged manifests, clean exit');
+ console.log(`PASS installed browser setup: worker and native hello ${runtime.workerVersion}, unchanged hosts, clean exit`);
 } catch (error) {
  await writeFile(path.join(output, 'failure.json'), JSON.stringify({error: error.stack, status}, null, 2) + '\n');
  throw error;
