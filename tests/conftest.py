@@ -6,6 +6,7 @@ import fnmatch
 import json
 import os
 import shutil
+import subprocess
 import tempfile
 import time
 import zlib
@@ -209,3 +210,33 @@ def service(tmp_path):
         yield browser
     finally:
         close_private(browser, worker)
+
+
+@pytest.fixture(scope="session")
+def compiled_helper(tmp_path_factory):
+    from zirmeto.spectro_native import load
+
+    if build := os.environ.get("ZIRMETO_TEST_BUILD"):
+        path = Path(build) / "src/libzirmeto-spectro.so"
+        assert path.is_file(), "Meson must build the native audio helper"
+    else:
+        compiler = shutil.which("cc")
+        assert compiler, "Install a C compiler for the native audio conformance gate"
+        path = tmp_path_factory.mktemp("spectro-c") / "libzirmeto-spectro.so"
+        subprocess.run(
+            [
+                compiler,
+                "-shared",
+                "-fPIC",
+                "-O3",
+                "-ffp-contract=off",
+                str(TESTS.parent / "src/native/spectro.c"),
+                str(TESTS.parent / "src/native/silero.c"),
+                "-lm",
+                "-o",
+                str(path),
+            ],
+            check=True,
+            timeout=30,
+        )
+    return load(path)

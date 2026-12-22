@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""D36 bounded native loops. Loaded only on the analysis/capture thread."""
+"""Bounded audio loops for the recording indicator and isolated speech worker."""
 
 import ctypes
 import json
@@ -36,3 +36,20 @@ def load(path):
     lib.zirmeto_spectro_powers.argtypes = [ctypes.c_void_p, ctypes.c_uint, up, up, dp, dp, ctypes.c_double, dp]
     lib.zirmeto_spectro_codes.argtypes = [dp, dp, ctypes.c_int, ctypes.c_double, ctypes.c_void_p]
     return lib
+
+
+def silero_filter(lib):
+    # Older installs and unbuilt checkouts retain the Python filter.
+    apply = getattr(lib, "zirmeto_silero_high_pass", None)
+    if apply is not None:
+        apply.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.POINTER(ctypes.c_double), ctypes.c_void_p]
+        apply.restype = None
+    return apply
+
+
+@lru_cache(maxsize=1)
+def native_silero_filter():
+    try:
+        return silero_filter(helper())
+    except (OSError, AttributeError):
+        return None
