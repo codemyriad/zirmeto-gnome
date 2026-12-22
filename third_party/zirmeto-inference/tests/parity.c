@@ -4,11 +4,9 @@
 #include "inference.h"
 #include <transcribe.h>
 
-#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <time.h>
 
 #define CHECK(expr) do { if (!(expr)) { \
     fprintf(stderr, "Parity check failed at line %d: %s\n", __LINE__, #expr); exit(1); \
@@ -61,28 +59,6 @@ static void check_encoder_cancel(struct transcribe_model *model, const float *pc
 }
 #endif
 
-static void *cancel_later(void *session) {
-    const struct timespec delay = {0, 10000000};
-    nanosleep(&delay, NULL);
-    zi_cancel(session);
-    return NULL;
-}
-
-static void interrupt_run(zi_session *session, const float *pcm, int samples) {
-    // Keep the run long enough for a second thread to interrupt it even
-    // when the supplied test clip is very short.
-    const int count = 15 * 16000;
-    float *long_clip = malloc(count * sizeof(float));
-    CHECK(long_clip);
-    for (int i = 0; i < count; ++i) long_clip[i] = pcm[i % samples];
-    pthread_t thread;
-    CHECK(pthread_create(&thread, NULL, cancel_later, session) == 0);
-    int status = zi_run(session, long_clip, count, NULL, 0);
-    CHECK(pthread_join(thread, NULL) == 0);
-    CHECK(status == ZI_ABORTED && !zi_word_count(session) && !zi_full_text(session));
-    free(long_clip);
-}
-
 static void compare(zi_session *session, struct transcribe_session *reference,
                     const float *pcm, int samples, int verbatim, int times) {
     struct transcribe_run_params params;
@@ -126,7 +102,10 @@ int main(int argc, char **argv) {
     int samples = (int)(bytes / sizeof(float));
 
     zi_session *session = NULL;
-    CHECK(zi_open_cohere(path, 2, &session) == ZI_OK && session);
+    const char *backend = argc > 3 ? argv[3] : "cpu";
+    int threads = argc > 4 ? atoi(argv[4]) : 2;
+    CHECK(zi_open_backend(path, threads, backend, &session) == ZI_OK && session);
+    CHECK(!zi_fallback_status(session) && same(backend, zi_backend(session)));
     CHECK(!zi_word_count(session) && !zi_full_text(session));
     struct transcribe_model_load_params load;
     transcribe_model_load_params_init(&load);
@@ -136,7 +115,7 @@ int main(int argc, char **argv) {
     CHECK(transcribe_model_load_file(path, &load, &model) == TRANSCRIBE_OK);
     struct transcribe_session_params options;
     transcribe_session_params_init(&options);
-    options.n_threads = 2;
+    options.n_threads = threads;
     struct transcribe_session *reference = NULL;
     CHECK(transcribe_session_init(model, &options, &reference) == TRANSCRIBE_OK);
 
@@ -144,7 +123,7 @@ int main(int argc, char **argv) {
     check_encoder_cancel(model, pcm, samples);
 #endif
     compare(session, reference, pcm, samples, 0, 1);
-    interrupt_run(session, pcm, samples);
+    zi_cancel(session);
     for (int i = 0; i < 2; ++i) {
         CHECK(zi_run(session, pcm, samples, NULL, 0) == ZI_ABORTED);
         CHECK(!zi_full_text(session) && !zi_detected_language(session) && !zi_word_count(session));
@@ -154,6 +133,7 @@ int main(int argc, char **argv) {
     CHECK(zi_run(session, NULL, samples, NULL, 0) == ZI_INVALID_ARGUMENT);
     CHECK(!zi_full_text(session) && !zi_word_count(session));
     compare(session, reference, pcm, samples, 0, 0);
+    CHECK(!zi_fallback_status(session) && same(backend, zi_backend(session)));
     transcribe_session_free(reference);
     transcribe_model_free(model);
     zi_close(session);

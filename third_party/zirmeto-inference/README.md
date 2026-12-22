@@ -172,10 +172,59 @@ modules next to `libtranscribe.so`. On Arm64, the single shared library
 exports the same ABI and includes all kernels. The `nc-load` test opens
 the staged bundle and checks the symbols, ABI sizes and initialization.
 
+## Experimental Linux GPU backends
+
+Linux x86-64 source builds can add ggml modules alongside the CPU variants.
+Use the patched source above, CMake 3.19 or later, Vulkan development
+headers and loader, glslc and SPIRV-Headers. See the [RTX 5060 results and
+paired commands](BENCHMARKS.md#experimental-linux-vulkan-on-a-physical-rtx-5060).
+
+```sh
+cmake -S . -B build/vk -G Ninja -DCMAKE_BUILD_TYPE=Release \
+  -DZI_TRANSCRIBE_SOURCE="$PWD/build/src" -DZI_VULKAN=ON -DZI_BUILD_BENCHMARK=ON
+cmake --build build/vk --parallel 3
+ctest --test-dir build/vk --output-on-failure
+python3 tools/select_backend.py build/vk build/model build/src/samples/jfk.wav \
+  build/clean-recording.json --workload recording --style clean --threads 4
+```
+
+Supply a verified local Nano Q4_K_M GGUF at `build/model`. Run selection
+offline during setup or on a worker. Pass its stdout (trimmed) to
+`zi_open_backend(path, threads, backend, &session)` in a fresh worker.
+Use a separate cache file per workload and style. The selector checks
+the public WAV digest before decoding, runs each backend in a subprocess
+and rejects crashes, timeouts, fallback and differences from direct CPU
+output. It never needs a user recording. It estimates one 3-second
+`phrase` or a `recording` of ten 22-second windows from open, first
+decode and median repeat cost. Cache identity includes model and bundle
+digests, driver and device inventory, CPU, environment and settings.
+Missing inventory tools or failed qualification keep CPU available.
+Use `--cpu` to skip probes or delete the cache to remeasure.
+
+Optional `-DZI_CUDA=ON` (nvcc) and `-DZI_HIP=ON` (ROCm) enable the pinned
+native modules for comparison. Selection uses vulkaninfo, nvidia-smi or
+rocminfo and modinfo as applicable and tests the first device of each
+backend. A missing or empty probe skips only that backend. Leave device
+visibility at defaults. These experiments do not change the NC CPU bundle,
+NC's explicit CUDA deployment, Android or Apple builds.
+
+The first adapter open fixes discovery to CPU plus the requested compiled
+backend. Use `zi_open_cohere` or request `cpu` first for driver-free
+operation. A later request cannot expand discovery. Keep the verified
+model at a stable absolute path until close. On backend, allocation or
+unimplemented-operation errors the adapter discards GPU state and retries
+once on CPU. Cancellation suppresses retry and publication. Inspect
+`zi_backend`, `zi_device` and `zi_message(zi_fallback_status(session))`
+after open and each run. The benchmark logs placement on stderr and
+records actual backend and numeric fallback status per pass. Use a
+separate worker process for GPU inference so a fatal driver crash can be
+handled by the host. A host should discard incomplete output and restart
+on CPU only if the job is still active.
+
 ## Results and tests
 
 The ABI and ownership rules are in [inference.h](inference.h). Opening the
-first session fixes the transcribe.cpp backend allowlist to CPU for the process.
+first session with zi_open_cohere fixes discovery to CPU for the process.
 Use a dedicated worker when another library needs a different allowlist. A session
 can process multiple clips. Serialize its calls except for `zi_cancel`, join
 a running call before `zi_close`, and use `zi_clear_cancel` before reuse.
@@ -187,14 +236,14 @@ CTest runs the smoke test without weights. Set `ZI_TEST_GGUF` to a trusted
 local GGUF and `ZI_TEST_PCM` to a short spoken clip (up to 30 seconds,
 16 kHz mono float32 little-endian without a WAV header) to enable the parity
 test. It compares the direct backend with the shared API including both
-styles, text-only output, every timed word, in-flight cancellation and reuse.
+styles, text-only output, every timed word, pre-armed cancellation and reuse.
+Patched CPU builds also test in-flight cancellation by callback during encoding.
 The tests never download weights. The apps also run `tests/x86_64.cpp`
 and `tests/arm64.c` with synthetic tensors to check the packaged CPU paths.
 
 ## Measure the shared CPU path
 
-See the [benchmark results](BENCHMARKS.md) for Intel Mac, Intel and AMD Linux,
-and Arm64 Linux comparisons.
+See the [benchmark results](BENCHMARKS.md) for Android, iOS, macOS and Linux.
 
 Configure a standalone Linux or Android build with `-DZI_BUILD_BENCHMARK=ON`.
 Use an already verified local GGUF and one or more spoken clips in the same
@@ -284,9 +333,20 @@ cmake --build build/intel-check --target check-cohere-kernels --parallel 4
 build/intel-check/check-cohere-kernels
 ```
 
-[Compare both runtimes through the Mac bridge](BENCHMARKS.md#intel-mac)
-before updating the app's signed bundle. Changing the instruction set
-can affect word timings even when transcript text agrees.
+Compare both runtimes through the Mac bridge before updating the signed
+bundle. Set `MAC` to the app checkout and `SRC` to the pinned transcribe.cpp
+tree. Build the reference before applying the Intel patch.
+
+```sh
+python3 tools/benchmark_mac.py --mac "$MAC" --model weights.gguf \
+  --reference build/mac-reference/libtranscribe.dylib \
+  --candidate build/mac/libtranscribe.dylib --threads 2 --pairs 2 --passes 3 \
+  "$SRC/samples/fleurs-en.wav" "$SRC/samples/jfk.wav"
+```
+
+For output checks alone, use `--pairs 1 --passes 0`. The bridge tool
+reports differences without printing transcripts. Changing the instruction
+set can affect word timings even when transcript text agrees.
 
 ### Apple Silicon
 
@@ -328,3 +388,18 @@ Compare warm launches and fresh compilations separately. To exercise the
 deferred path in a temporary build, add `GGML_METAL_LIB_SOFTMAX` to the deferred
 set in `ggml-metal-device.m`. Confirm that exactly one deferred batch loads
 and that the resulting timed words still match the standard Metal build.
+
+## Continuous integration
+
+The fleet looks for a workflow named `CI` on every pull request and push to
+`main`. It runs the offline Apple export tests and the Linux x86-64 Release
+build above, including the archive checksum and zero-fuzz patch checks.
+CTest covers smoke, CPU kernels and installation and loading of the NC
+bundle. Model parity stays local and optional (see [Results and tests](#results-and-tests)).
+CI needs no model, private recording, GPU or repository secret.
+
+For the first merge, give the fleet coordinator the reviewed PR head SHA
+and its successful CI run. The fleet also expects a successful CI run
+on the current `main` branch. If that check has no baseline,
+leave the merge blocked for coordinator resolution. Keep both gates enabled.
+Verify the first `main` push run succeeds before merging dependent work.

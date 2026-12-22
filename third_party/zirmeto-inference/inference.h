@@ -33,6 +33,16 @@ typedef struct {
 // Serialize calls per session except zi_cancel. Join callers before zi_close.
 // On failure a non-null out is set to NULL.
 int zi_open_cohere(const char *gguf, int threads, zi_session **out);
+// Experimental. Request "cpu", "vulkan", "cuda" or "rocm". First open
+// fixes process discovery to CPU plus the requested compiled module. The
+// legacy entry point always requests CPU. Keep the verified model file
+// available and unchanged through close for a possible CPU reload.
+int zi_open_backend(const char *gguf, int threads, const char *backend, zi_session **out);
+// Inspect after each run. Borrowed until next run or close. Fallback is
+// the original backend error code (0 if no fallback was necessary).
+const char *zi_backend(const zi_session *session);
+const char *zi_device(const zi_session *session);
+int zi_fallback_status(const zi_session *session);
 void zi_close(zi_session *session);
 
 // Supply mono 16 kHz float PCM. NULL or empty language enables automatic detection.
