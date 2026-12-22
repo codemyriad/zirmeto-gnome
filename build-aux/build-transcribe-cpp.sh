@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Build handy-computer/transcribe.cpp v0.6.0 (fcdf11ce, MIT) + bundled ggml 1.1.0 (MIT)
-# as a private CPU runtime for Cohere Transcribe 2 Nano Q4_K_M.
+# as a private runtime for Cohere Transcribe 2 Nano Q4_K_M.
 # The optional second argument is a pinned source tarball for offline builds.
 set -euo pipefail
 
@@ -40,9 +40,10 @@ for file in "$ROOT/build-aux/transcribe-auto-cjk.patch" \
   patch --batch --fuzz=0 -p1 -d "$WORK_DIR/src" < "$file"
 done
 
+vulkan=${3:-OFF}
 cmake -S "$INFERENCE" -B "$WORK_DIR/build" -G Ninja \
   -DZI_TRANSCRIBE_SOURCE="$WORK_DIR/src" \
-  -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF \
+  -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF -DZI_VULKAN="$vulkan" \
   -DCMAKE_SHARED_LINKER_FLAGS="${LDFLAGS:-} -Wl,--strip-all" \
   -DCMAKE_MODULE_LINKER_FLAGS="${LDFLAGS:-} -Wl,--strip-all"
 
@@ -50,5 +51,8 @@ cmake --build "$WORK_DIR/build" --parallel "${CMAKE_BUILD_PARALLEL_LEVEL:-4}"
 
 mkdir -p "$OUT_DIR"
 install -m 755 "$WORK_DIR/build/lib"/{libzirmeto_inference.so,libtranscribe.so,libggml.so.1,libggml-base.so.1,libggml-cpu-*.so} "$OUT_DIR/"
+if [[ $vulkan == ON ]]; then
+  install -m 755 "$WORK_DIR/build/lib/libggml-vulkan.so" "$OUT_DIR/"
+fi
 install -m 644 "$WORK_DIR/src/LICENSE" "$OUT_DIR/LICENSE.transcribe.cpp"
 install -m 644 "$WORK_DIR/src/ggml/LICENSE" "$OUT_DIR/LICENSE.ggml"

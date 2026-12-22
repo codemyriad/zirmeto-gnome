@@ -159,3 +159,60 @@ def test_runtime_cache_covers_shim_backend_and_cpu_plugin(tmp_path, monkeypatch)
     assert transcribe_runtime.runtime_identity() == transcribe_runtime.runtime_identity(backend)
     backend.unlink()
     assert not transcribe_runtime.available(tmp_path)
+
+
+def test_vulkan_selection_and_cpu_recovery(tmp_path, shared, monkeypatch):
+    import numpy as np
+
+    (tmp_path / "libggml-vulkan.so").touch()
+    monkeypatch.setenv("ZIRMETO_COHERE_BACKEND", "cpu")
+    cpu_key = transcribe_runtime.runtime_identity(tmp_path)
+    monkeypatch.setenv("ZIRMETO_COHERE_BACKEND", "vulkan")
+    assert cpu_key != transcribe_runtime.runtime_identity(tmp_path)
+    shared.zi_open_backend = Mock(
+        side_effect=lambda path, threads, _, out: shared.zi_open_cohere.side_effect(path, threads, out)
+    )
+    shared.zi_backend = Mock(side_effect=[b"vulkan", b"cpu"])
+    shared.zi_fallback_status = Mock(side_effect=[0, 8])
+    engine = cohere.CohereTranscribe(tmp_path / "model.gguf", tmp_path, verify=False)
+    try:
+        assert shared.zi_open_backend.call_args.args[2] == b"vulkan"
+        shared.zi_open_cohere.assert_not_called()
+        assert (engine.backend, engine.fallback_status) == ("vulkan", 0)
+        assert engine.transcribe(np.zeros(16000))["text"] == "世界!"
+        assert (engine.backend, engine.fallback_status) == ("cpu", 8)
+    finally:
+        engine.close()
+
+
+@pytest.mark.parametrize("requested", ["vulkan", "cuda", "rocm", "invalid"])
+def test_missing_module_never_probes_driver(tmp_path, shared, requested, monkeypatch):
+    monkeypatch.setenv("ZIRMETO_COHERE_BACKEND", requested)
+    assert transcribe_runtime.requested_backend(tmp_path) == "cpu"
+    engine = cohere.CohereTranscribe(tmp_path / "model.gguf", tmp_path, verify=False)
+    engine.close()
+    shared.zi_open_cohere.assert_called_once()
+
+
+def test_driver_startup_failure_restarts_once_on_cpu(tmp_path, monkeypatch):
+    from zirmeto.cohere_client import CohereClient, SpeechModelClient
+
+    monkeypatch.setenv("ZIRMETO_COHERE_BACKEND", "vulkan")
+    (tmp_path / "libzirmeto_inference.so").touch()
+    (tmp_path / "libggml-vulkan.so").touch()
+    client = CohereClient(tmp_path, tmp_path, tmp_path)
+    calls = []
+
+    def fail_start(self):
+        calls.append(self.worker_environment()["ZIRMETO_COHERE_BACKEND"])
+        raise RuntimeError("exited")
+
+    monkeypatch.setattr(SpeechModelClient, "start", fail_start)
+    with pytest.raises(RuntimeError, match="exited"):
+        client.start()
+    assert calls == ["vulkan", "cpu"]
+    calls.clear()
+    client.cancel()
+    with pytest.raises(RuntimeError, match="exited"):
+        client.start()
+    assert calls == ["cpu"]

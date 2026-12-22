@@ -30,7 +30,7 @@ from .cohere_abi import (
 )
 from .model_download import verify_recognizer_model
 from .speech_threads import cohere_threads
-from .transcribe_runtime import is_inference_library, library_path
+from .transcribe_runtime import is_inference_library, library_path, requested_backend
 
 LOG = logging.getLogger(__name__)
 
@@ -115,6 +115,9 @@ class _Inference:
         self.commit = api.zi_backend_commit()
         self.message = api.zi_message
         self.open = api.zi_open_cohere
+        self.open_backend = getattr(api, "zi_open_backend", None)
+        self.backend = getattr(api, "zi_backend", None)
+        self.fallback = getattr(api, "zi_fallback_status", None)
         self.run = api.zi_run_ex
         self.full_text = api.zi_full_text
         self.detected_language = api.zi_detected_language
@@ -228,10 +231,23 @@ class CohereTranscribe:
         self._run_lock = threading.Lock()
         self._session = C.c_void_p()
         encoded_path = os.fsencode(Path(gguf).resolve(strict=verify))
-        st = int(self._native.open(encoded_path, self.n_threads, C.byref(self._session)))
+        self.backend = "cpu"
+        self.fallback_status = 0
+        requested = requested_backend(runtime)
+        if requested != "cpu" and isinstance(self._native, _Inference) and self._native.open_backend:
+            st = int(self._native.open_backend(encoded_path, self.n_threads, requested.encode(), C.byref(self._session)))
+        else:
+            st = int(self._native.open(encoded_path, self.n_threads, C.byref(self._session)))
         if st != TRANSCRIBE_OK or not self._session.value:
             self._native.close(self._session)
             raise RuntimeError(f"Could not initialize Cohere Transcribe session: {_status_text(self._native, st)}")
+
+        self._update_backend()
+
+    def _update_backend(self):
+        if isinstance(self._native, _Inference) and self._native.backend:
+            self.backend = (self._native.backend(self._session) or b"unknown").decode("ascii", errors="replace")
+            self.fallback_status = int(self._native.fallback(self._session))
 
     def transcribe(self, samples, *, language=None, word_timestamps=True):
         import numpy as np
@@ -260,6 +276,8 @@ class CohereTranscribe:
                     bool(word_timestamps),
                 )
             )
+            if self.backend != "cpu":
+                self._update_backend()
             if st in PARTIAL_RESULT_STATUSES:
                 LOG.warning("Cohere Transcribe returned partial transcript (%s)", _status_text(native, st))
             elif st != TRANSCRIBE_OK:

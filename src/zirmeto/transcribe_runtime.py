@@ -54,8 +54,19 @@ def available(runtime=None):
     )
 
 
+def requested_backend(runtime=None):
+    """Only request modules in the private bundle. Legacy bundles remain CPU only."""
+    backend = os.environ.get("ZIRMETO_COHERE_BACKEND", "cpu")
+    module = {"vulkan": "vulkan", "cuda": "cuda", "rocm": "hip"}.get(backend)
+    if module:
+        lib = library_path(runtime)
+        if is_inference_library(lib) and lib.with_name(f"libggml-{module}.so").is_file():
+            return backend
+    return "cpu"
+
+
 def runtime_identity(runtime=None):
-    """Hash the entry point, transcribe.cpp and CPU kernels used for raw recognition."""
+    """Hash the entry point, transcribe.cpp and backend modules used for raw recognition."""
     lib = library_path(runtime)
     try:
         backend = lib.with_name(LIBRARY_NAME) if is_inference_library(lib) else lib
@@ -71,6 +82,9 @@ def runtime_identity(runtime=None):
             with regular_input(path) as stream:
                 digest.update(os.fsencode(path.name) + b"\0")
                 digest.update(hashlib.file_digest(stream, "sha256").digest())
+        backend_name = requested_backend(runtime)
+        if backend_name != "cpu":
+            digest.update(b"\0backend=" + backend_name.encode("ascii"))
         return digest.hexdigest()
     except (OSError, ValueError):
         return f"transcribe.cpp-{TRANSCRIBE_CPP_VERSION}-{TRANSCRIBE_CPP_COMMIT[:12]}"

@@ -285,3 +285,23 @@ decorative meters are hidden from accessibility and transport icons are named.
 
 Sequential received-audio rereads also send heartbeats while skipping long quiet
 spans, so useful decode progress cannot look like a silent worker timeout.
+
+## GPU acceleration for Cohere on Linux
+
+The x86-64 Debian and Ubuntu builds include a Vulkan module. To try it,
+quit the running app completely and launch `ZIRMETO_COHERE_BACKEND=vulkan zirmeto`.
+Unset the variable to return to CPU. The default stays on CPU because
+driver startup can outweigh the gain on short recordings.
+
+The isolated worker reports the actual backend and numeric fallback status
+in its ready message. A missing module keeps the CPU path. The shared
+adapter retries recoverable GPU failures on CPU. If the driver terminates
+the worker during startup, the app starts a CPU worker once. A crash after
+work has begun can interrupt the job. Relaunch on CPU before retrying it.
+Speaker identification and voice detection remain on CPU.
+
+For source builds install Vulkan development headers and loader, glslc
+and SPIRV-Headers, then add `-Dtranscribe_vulkan=true` to the usual Meson
+configuration with transcription enabled. To compare CPU and Vulkan on a
+public sample before choosing, see the [offline selector](../third_party/zirmeto-inference/README.md#experimental-linux-gpu-backends).
+Custom bundles with CUDA or HIP modules can also request `cuda` or `rocm`.

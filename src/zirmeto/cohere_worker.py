@@ -49,7 +49,15 @@ def main(bundle, model_path, runtime_path):
     diarization_store = {}
     warm_diarizer = WarmDiarizer()
     try:
-        emit("ready", pid=os.getpid(), model=MODEL_TAG, modelIdentity=model_identity, version=model.version)
+        emit(
+            "ready",
+            pid=os.getpid(),
+            model=MODEL_TAG,
+            modelIdentity=model_identity,
+            version=model.version,
+            backend=model.backend,
+            fallbackStatus=model.fallback_status,
+        )
         while line := reader.readline():
             message = json.loads(line)
             msg_type = message.get("type")

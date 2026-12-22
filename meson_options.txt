@@ -19,7 +19,9 @@ option('sherpa', type: 'feature', value: 'disabled',
 option('sherpa_cache', type: 'string', value: '.sherpa-cache',
   description: 'Pinned sherpa build artifacts; Meson never downloads')
 option('transcribe', type: 'feature', value: 'disabled',
-  description: 'Build the private CPU runtime for Cohere Transcribe 2 Nano')
+  description: 'Build the private runtime for Cohere Transcribe 2 Nano')
+option('transcribe_vulkan', type: 'boolean', value: false,
+  description: 'Bundle the optional Vulkan module for Cohere Transcribe 2 Nano')
 option('transcribe_cache', type: 'string', value: '.transcribe-cache',
   description: 'Pinned transcribe.cpp source archive; Meson never downloads')
 
