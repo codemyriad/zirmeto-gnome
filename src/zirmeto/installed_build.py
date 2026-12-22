@@ -54,11 +54,12 @@ def _native_files(value):
     # this upgrade. They already include unknown fields in the build hash.
     baseline = value.get("nativeFiles", {})
     variants = value.get("nativeCpuModules", {})
-    if any(not isinstance(group, dict) or len(group) > 8 for group in (baseline, variants)):
+    gpu = value.get("nativeGpuModules", {})
+    if any(not isinstance(group, dict) or len(group) > 8 for group in (baseline, variants, gpu)):
         raise ValueError("Invalid native application identity")
-    if baseline.keys() & variants.keys():
+    if baseline.keys() & variants.keys() or gpu.keys() & (baseline.keys() | variants.keys()):
         raise ValueError("Duplicate native application identity path")
-    return baseline | variants
+    return baseline | variants | gpu
 
 
 def decode(raw):

@@ -81,7 +81,8 @@ def test_identity_is_deterministic_and_hashes_every_input(tmp_path):
     assert third["buildId"] != first["buildId"]
 
 
-def test_private_cpu_modules_keep_the_previous_schema_readable_and_verify_upgrades(tmp_path):
+@pytest.mark.parametrize("changed", ["libggml-cpu-haswell.so", "libggml-vulkan.so"])
+def test_private_modules_keep_the_previous_schema_readable_and_verify_upgrades(tmp_path, changed):
     from zirmeto.installed_build import verified
 
     _, root, launcher = payload(tmp_path)
@@ -98,7 +99,7 @@ def test_private_cpu_modules_keep_the_previous_schema_readable_and_verify_upgrad
         "LICENSE.ggml",
     }
     variants = {f"libggml-cpu-{cpu}.so" for cpu in ("sandybridge", "haswell", "alderlake", "cascadelake")}
-    for name in baseline | variants:
+    for name in baseline | variants | {"libggml-vulkan.so"}:
         (modules / name).write_bytes(b"kernel")
     spectro = build / "src/libzirmeto-spectro.so"
     spectro.write_bytes(b"spectro")
@@ -115,13 +116,14 @@ def test_private_cpu_modules_keep_the_previous_schema_readable_and_verify_upgrad
     assert len(first["nativeFiles"]) <= 8
     assert {Path(p).name for p in first["nativeFiles"]} == baseline | {spectro.name}
     assert {Path(p).name for p in first["nativeCpuModules"]} == variants
+    assert {Path(p).name for p in first["nativeGpuModules"]} == {"libggml-vulkan.so"}
     fields = {k: v for k, v in first.items() if k != "buildId"}
     assert (
         first["buildId"]
         == hashlib.sha256(json.dumps(fields, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
     )
     assert verified(decode(json.dumps(first).encode()), root, launcher)
-    module = modules / "libggml-cpu-haswell.so"
+    module = modules / changed
     module.write_bytes(b"updated kernel")
     second = generate()
     assert second["buildId"] != first["buildId"] and second["nativeFiles"] == first["nativeFiles"]
@@ -633,7 +635,7 @@ def test_native_only_patch_changes_identity_and_waits_for_complete_install(tmp_p
     assert running.changed()
 
 
-@pytest.mark.parametrize("group", ["nativeFiles", "nativeCpuModules"])
+@pytest.mark.parametrize("group", ["nativeFiles", "nativeCpuModules", "nativeGpuModules"])
 def test_native_identity_rejects_traversal_even_with_matching_manifest_digest(tmp_path, group):
     value, _, _ = payload(tmp_path)
     value[group] = {"../outside": "0" * 64}
