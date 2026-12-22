@@ -223,19 +223,16 @@ def compiled_helper(tmp_path_factory):
         compiler = shutil.which("cc")
         assert compiler, "Install a C compiler for the native audio conformance gate"
         path = tmp_path_factory.mktemp("spectro-c") / "libzirmeto-spectro.so"
+        sources = TESTS.parent / "src/native"
+        base = [compiler, "-fPIC", "-O3"]
+        obj = path.with_suffix(".o")
         subprocess.run(
-            [
-                compiler,
-                "-shared",
-                "-fPIC",
-                "-O3",
-                "-ffp-contract=off",
-                str(TESTS.parent / "src/native/spectro.c"),
-                str(TESTS.parent / "src/native/silero.c"),
-                "-lm",
-                "-o",
-                str(path),
-            ],
+            [*base, "-fno-fast-math", "-ffp-contract=off", "-c", sources / "silero.c", "-o", obj],
+            check=True,
+            timeout=30,
+        )
+        subprocess.run(
+            [*base, "-shared", sources / "spectro.c", obj, "-lm", "-o", path],
             check=True,
             timeout=30,
         )

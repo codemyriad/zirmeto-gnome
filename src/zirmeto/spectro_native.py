@@ -13,7 +13,7 @@ def helper_path():
         return Path(build) / "src/libzirmeto-spectro.so"
     try:
         return Path(json.loads(Path(__file__).with_name("paths.json").read_text())["spectro"])
-    except (OSError, ValueError, KeyError):
+    except (OSError, ValueError, KeyError, TypeError):
         return None
 
 

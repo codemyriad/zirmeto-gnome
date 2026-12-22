@@ -155,9 +155,10 @@ if any(not path.is_file() for path in required) or any(path.exists() or path.is_
 print("clean Zirmeto command, Python package, resource and schema verified")
 
 sys.path.insert(0, str(args.datadir))
-from zirmeto.spectro_native import helper  # noqa: E402
+from zirmeto.spectro_native import helper, native_silero_filter  # noqa: E402
 
 assert helper() is not None, "Recording indicator native helper missing"
+assert native_silero_filter() is not None, "Speech detection filter missing"
 print("recording indicator C helper ABI verified")
 
 from zirmeto import runtime  # noqa: E402

@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """D26.1 filtering belongs only to Silero, never the recognition buffers."""
 
+import struct
 from unittest.mock import Mock
 
 import pytest
@@ -60,11 +61,12 @@ def test_native_filter_matches_every_sample_and_state_across_resume(compiled_hel
     a, b = detector(), detector()
     rng = np.random.default_rng(108)
     frames = [
+        np.full(512, 1e-30, dtype="<f4"),
+        np.full(512, -0.0, dtype="<f4"),
         np.full(512, 16000 / 32768, dtype="<f4"),
         *rng.uniform(-1, 1, (12, 512)).astype("<f4"),
-        np.zeros(512, dtype="<f4"),
+        *np.zeros((7, 512), dtype="<f4"),
         np.full(512, 1e-30, dtype="<f4"),
-        np.zeros(512, dtype="<f4"),
     ]
     state = None
     for i, frame in enumerate(frames):
@@ -82,8 +84,10 @@ def test_native_filter_matches_every_sample_and_state_across_resume(compiled_hel
         assert frame.tobytes() == original
         assert a.session.inputs[-1].tobytes() == b.session.inputs[-1].tobytes()
         assert a.context.tobytes() == b.context.tobytes()
-        assert a.hpf == b.hpf
+        assert struct.pack("=4d", *a.hpf) == struct.pack("=4d", *b.hpf)
     assert native.call_count == len(frames)
+    assert not np.any(b.session.inputs[0])
+    assert not np.any(b.session.inputs[-1])
 
 
 def test_native_filter_accepts_only_contiguous_native_float32(monkeypatch):
@@ -129,3 +133,11 @@ def test_unloadable_audio_helper_keeps_speech_detection_working(monkeypatch):
         assert spectro_native.native_silero_filter() is None
     finally:
         spectro_native.native_silero_filter.cache_clear()
+
+
+def test_malformed_audio_helper_path_is_optional(monkeypatch):
+    from zirmeto import spectro_native
+
+    monkeypatch.delenv("ZIRMETO_TEST_BUILD", raising=False)
+    monkeypatch.setattr(spectro_native.Path, "read_text", lambda self: '{"spectro": null}')
+    assert spectro_native.helper_path() is None
