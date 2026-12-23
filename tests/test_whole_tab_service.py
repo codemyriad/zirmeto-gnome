@@ -174,9 +174,7 @@ def test_a_whole_tab_recording_without_webrtc_runs_past_ten_seconds_with_its_spe
         assert not [t for t in Tap.instances if t.kind in ("system", "microphone")]
 
         # The app's Stop ends it, and tells the browser which recording.
-        request("stop", path=service.path, id=row["id"])
-        wait_for(lambda: capture.finished, message="the whole-tab recording saved")
-        (stop,) = stops(companion)
+        (stop,) = _app_stop_last(service, companion, capture, row)
         assert stop["tabId"] == TAB and stop["captureId"] == "tab-1" and stop["reason"] == "user"
         manifest = json.loads((Path(row["path"]) / "session.json").read_text())
         assert manifest["state"] == "completed", manifest.get("problem")
