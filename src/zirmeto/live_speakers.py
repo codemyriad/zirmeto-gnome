@@ -32,6 +32,8 @@ from dataclasses import dataclass
 RATE = 16000
 WINDOW_SAMPLES = 28 * RATE
 HOP_SAMPLES = 14 * RATE
+# With a runtime that remembers speakers, each call reads the new audio and this much before it.
+MEMORY_OVERLAP_SAMPLES = 2 * RATE
 # A window shorter than this is not worth a model call (D24 skips < 0.2 s; a
 # meaningful speaker split needs a few seconds).
 MIN_WINDOW_SAMPLES = 4 * RATE
@@ -135,8 +137,8 @@ class WindowStitcher:
         self.committed_ms = 0
         self.mapping: dict[int, int] = {}  # The last window's local speaker -> live id
 
-    def stitch(self, window_turns, window_start_ms: int, window_end_ms: int) -> list[tuple[int, int, int]]:
-        """Commit one window's turns (absolute ms, local `speaker`) and return the new ones."""
+    @staticmethod
+    def _rows(window_turns, window_start_ms: int, window_end_ms: int) -> list[tuple[int, int, int]]:
         rows = []
         for turn in window_turns:
             try:
@@ -146,6 +148,15 @@ class WindowStitcher:
             start, end = max(start, window_start_ms), min(end, window_end_ms)
             if end > start and 0 <= local < MAX_SPEAKERS:
                 rows.append((start, end, local))
+        return rows
+
+    def follow(self, window_turns, window_start_ms: int, window_end_ms: int) -> list[tuple[int, int, int]]:
+        """Commit turns from a model that remembers its speakers: a number means the same person in every window."""
+        return self._commit(self._rows(window_turns, window_start_ms, window_end_ms), self.mapping, window_end_ms)
+
+    def stitch(self, window_turns, window_start_ms: int, window_end_ms: int) -> list[tuple[int, int, int]]:
+        """Commit one window's turns (absolute ms, local `speaker`) and return the new ones."""
+        rows = self._rows(window_turns, window_start_ms, window_end_ms)
         overlaps: dict[tuple[int, int], int] = {}
         for start, end, local in rows:
             if start >= self.committed_ms:
@@ -161,6 +172,9 @@ class WindowStitcher:
                 continue
             mapping[local] = live
             taken.add(live)
+        return self._commit(rows, mapping, window_end_ms)
+
+    def _commit(self, rows, mapping: dict[int, int], window_end_ms: int) -> list[tuple[int, int, int]]:
         fresh = []
         for start, end, local in sorted(rows):
             start = max(start, self.committed_ms)

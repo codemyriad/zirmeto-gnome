@@ -5,8 +5,9 @@ The session follower hands the masked 16 kHz audio of the one mixed track (the
 same track D24 would diarize, see SessionFollower) to a LiveWindow, which keeps
 only the newest WINDOW_SAMPLES (1.8 MB). When recognition has caught up, the
 follow loop lets the engine run the warm D24 Sortformer model once over the
-window every HOP_SAMPLES of new audio; WindowStitcher keeps speaker numbers
-stable across windows. When a live speaker has MIN_PRINT_MS of clean speech in
+window every HOP_SAMPLES of new audio. A runtime with speaker memory reads only
+the new audio and a short overlap, and keeps its speaker numbers for the whole
+track; otherwise WindowStitcher joins separate windows by their overlap. When a live speaker has MIN_PRINT_MS of clean speech in
 the window and voice prints are allowed, one CAM++ print is taken and sent to
 the app, which matches it against saved voices (the voice store never enters
 the child).
@@ -26,6 +27,7 @@ from collections import deque
 
 from .live_speakers import (
     HOP_SAMPLES,
+    MEMORY_OVERLAP_SAMPLES,
     MIN_PRINT_MS,
     MIN_WINDOW_SAMPLES,
     RATE,
@@ -121,6 +123,7 @@ class LiveSpeakerEngine:
         self.diarize = bool(diarize)
         self.voiceprints = bool(voiceprints)
         self.stitcher = WindowStitcher()
+        self._memory = None  # What the model remembers of this track's speakers; never leaves the child.
         # Digest and count of the committed turns (session ms) for the Stop report.
         self._turns_digest = hashlib.sha256()
         self.turn_count = 0
@@ -153,6 +156,7 @@ class LiveSpeakerEngine:
             self._pending.clear()
             self.printed.clear()
             self.stitcher.reset_window()
+            self._memory = None
             self._generation = generation
             if generation is not None:
                 self._sequence += 1
@@ -175,12 +179,19 @@ class LiveSpeakerEngine:
             else:
                 self.diarizer_checked = True
             return True
+        remembers = getattr(model, "remembers_speakers", False) is True
         first, samples = window.samples()
+        if remembers:
+            skipped = max(0, window.ran_to - MEMORY_OVERLAP_SAMPLES - first)
+            first, samples = first + skipped, samples[skipped:]
         window.ran_to = window.end
         if window.ended:
             window.flushed = True
         try:
-            result = model.infer(samples)
+            if remembers:
+                result, self._memory = model.infer_next(samples, self._memory)
+            else:
+                result = model.infer(samples)
         except Exception:
             LOG.warning("Live speakers stopped: the diarization model failed", exc_info=True)
             self.unavailable = True
@@ -197,7 +208,7 @@ class LiveSpeakerEngine:
             for turn in result.get("turns", ())
             if isinstance(turn, dict)
         ]
-        fresh = self.stitcher.stitch(local, window_start, window_end)
+        fresh = (self.stitcher.follow if remembers else self.stitcher.stitch)(local, window_start, window_end)
         # A silent replacement also invalidates labels on a rewound part of a track.
         if fresh or (self._sequence > 1 and not self._announced):
             self._announced = True
@@ -213,16 +224,23 @@ class LiveSpeakerEngine:
                 fromMs=window.to_session_ms(window.generation_start),
             )
         if self.voiceprints and self.voices is not None and not self._extractor_failed:
-            self._queue_prints(first, window.end, window_start, local)
+            if remembers:
+                # This call read only the newest audio. Earlier turns still in the buffer count towards a print too.
+                first = max(window.start, window.end - window.window)
+                window_start = window.to_session_ms(first)
+                rows = [(max(start, window_start), end, live) for start, end, live in self.stitcher.turns]
+                rows = [row for row in rows if row[1] > row[0]]
+            else:
+                rows = [
+                    (turn["startMs"], turn["endMs"], self.stitcher.mapping[turn["speaker"]])
+                    for turn in local
+                    if turn["speaker"] in self.stitcher.mapping
+                ]
+            self._queue_prints(first, window.end, window_start, rows)
         return True
 
-    def _queue_prints(self, first, last, window_start, local) -> None:
+    def _queue_prints(self, first, last, window_start, live_rows) -> None:
         # Window turns under their live ids, so prints use the whole window's speech.
-        live_rows = []
-        for turn in local:
-            live = self.stitcher.mapping.get(turn["speaker"])
-            if live is not None:
-                live_rows.append((turn["startMs"], turn["endMs"], live))
         for live in sorted({row[2] for row in live_rows} - self.printed):
             ranges = []
             for start, end in print_pieces(live_rows, live):

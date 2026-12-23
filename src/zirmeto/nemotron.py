@@ -41,6 +41,24 @@ class Nemotron:
         for name, (arguments, result) in signatures.items():
             function = getattr(api, "SherpaOnnx" + name)
             function.argtypes, function.restype = arguments, result
+        # Optional: runtimes built with the speaker memory calls. Without them live speakers join separate windows.
+        memory = {
+            "OfflineSpeakerDiarizationProcessStreamingChunk": (
+                [C.c_void_p, C.POINTER(C.c_float), C.c_int32],
+                C.c_void_p,
+            ),
+            "OfflineSpeakerDiarizationSaveStreamingState": ([C.c_void_p, C.POINTER(C.c_int32)], C.POINTER(C.c_float)),
+            "OfflineSpeakerDiarizationRestoreStreamingState": (
+                [C.c_void_p, C.POINTER(C.c_float), C.c_int32],
+                C.c_int32,
+            ),
+            "OfflineSpeakerDiarizationDestroyStreamingState": ([C.POINTER(C.c_float)], None),
+        }
+        self.remembers_speakers = all(hasattr(api, "SherpaOnnx" + name) for name in memory)
+        if self.remembers_speakers:
+            for name, (arguments, result) in memory.items():
+                function = getattr(api, "SherpaOnnx" + name)
+                function.argtypes, function.restype = arguments, result
         self.version = api.SherpaOnnxGetVersionStr().decode()
         if self.version != PINS["nativeVersion"] or ".nemotron-diarization-v2" not in self.version:
             raise ValueError("The pinned runtime does not support D24 diarization")
@@ -59,7 +77,7 @@ class Nemotron:
             self.close()
             raise ValueError("Nemotron sample rate differs from D24")
 
-    def infer(self, samples, notify=lambda *_: None):
+    def _check(self, samples):
         if (
             not self.handle
             or samples.ndim != 1
@@ -68,9 +86,12 @@ class Nemotron:
             or len(samples) > 0x7FFFFFFF
         ):
             raise ValueError("Expected contiguous mono float32 16kHz PCM and an open model")
+
+    def infer(self, samples, notify=lambda *_: None):
+        self._check(samples)
         if len(samples) < 3200:
             return dict(turns=[], speakerCount=0, inferenceSeconds=0)
-        api, result, segments = self.api, None, None
+        api = self.api
 
         @self.callback_type
         def callback(done, total, _context):
@@ -79,10 +100,55 @@ class Nemotron:
             return 0
 
         started = time.monotonic()
+        result = api.SherpaOnnxOfflineSpeakerDiarizationProcessWithCallback(
+            self.handle, samples.ctypes.data_as(C.POINTER(C.c_float)), len(samples), callback, None
+        )
+        return self._read(result, len(samples), started)
+
+    def infer_next(self, samples, memory=None):
+        """The next piece of one recording: (result, memory for the piece after it).
+
+        Speaker numbers are the model's own and stay the same while the caller passes the memory on. `None` starts
+        a recording. The caller owns the memory, so a reloaded model or another recording cannot change it.
+        """
+        self._check(samples)
+        if not self.remembers_speakers:
+            raise RuntimeError("The pinned runtime cannot keep speakers between calls")
+        if len(samples) < 3200:
+            return dict(turns=[], speakerCount=0, inferenceSeconds=0), memory
+        started = time.monotonic()
+        if memory is None:
+            # Version, embedding size and speaker count from what the model holds now, and no remembered frames.
+            held = self._memory()
+            memory = (C.c_float * 7)(*held[:3]) if held is not None else None
+        if memory is not None and not self.api.SherpaOnnxOfflineSpeakerDiarizationRestoreStreamingState(
+            self.handle, memory, len(memory)
+        ):
+            raise ValueError("Nemotron rejected its speaker memory")
+        result = self.api.SherpaOnnxOfflineSpeakerDiarizationProcessStreamingChunk(
+            self.handle, samples.ctypes.data_as(C.POINTER(C.c_float)), len(samples)
+        )
+        return self._read(result, len(samples), started), self._memory()
+
+    def _memory(self):
+        """A copy of the speaker memory, or None before the first piece."""
+        count = C.c_int32()
+        state = self.api.SherpaOnnxOfflineSpeakerDiarizationSaveStreamingState(self.handle, C.byref(count))
+        if not state:
+            raise RuntimeError("Nemotron returned no speaker memory")
         try:
-            result = api.SherpaOnnxOfflineSpeakerDiarizationProcessWithCallback(
-                self.handle, samples.ctypes.data_as(C.POINTER(C.c_float)), len(samples), callback, None
-            )
+            if count.value == 0:
+                return None
+            if not 7 <= count.value <= 200000:
+                raise ValueError("Invalid Nemotron speaker memory")
+            return (C.c_float * count.value)(*state[: count.value])
+        finally:
+            self.api.SherpaOnnxOfflineSpeakerDiarizationDestroyStreamingState(state)
+
+    def _read(self, result, length, started):
+        """Copy and free one native result."""
+        api, segments = self.api, None
+        try:
             if not result:
                 raise RuntimeError("Nemotron returned no result")
             count = api.SherpaOnnxOfflineSpeakerDiarizationResultGetNumSegments(result)
@@ -97,7 +163,7 @@ class Nemotron:
                 for i in range(count)
             ]
             return dict(
-                turns=normalize_turns(raw, len(samples) * 1000 // 16000),
+                turns=normalize_turns(raw, length * 1000 // 16000),
                 speakerCount=speakers,
                 inferenceSeconds=time.monotonic() - started,
             )

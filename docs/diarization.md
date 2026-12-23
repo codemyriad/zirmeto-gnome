@@ -127,9 +127,13 @@ On using the existing screenshot fixture mechanism; it never downloads weights.
   also keeps the newest 28 s of the one mixed track D24 would diarize (system
   audio, a shared tab, or a sole room microphone; never a named participant
   track) in memory, and every 14 s of new audio, once recognition has caught
-  up, runs the warm D24 model over that window. Window speakers are tied to
-  stable live ids by their overlap with the previous window, so lines read
-  "Speaker 1", "Speaker 2", …. When saved voices exist, one CAM++ print is
+  up, runs the warm D24 model. With a runtime that offers speaker memory, each
+  call reads the new audio and the 2 s before it, and the model keeps its
+  speaker numbers for the whole track. The child holds that memory and drops it
+  when the track restarts. Without those calls the model reads the whole window
+  afresh, and window speakers are tied to stable live ids by their overlap with
+  the previous window, so someone who returns after a longer silence gets a new
+  number. Lines read "Speaker 1", "Speaker 2", …. When saved voices exist, one CAM++ print is
   taken per live speaker once it has 4 s of clean speech; the app matches it
   against the voice store and, on an automatic match only, the speaker's lines
   read the saved name in place. The chip has a fixed width, so relabelling

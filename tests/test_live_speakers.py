@@ -459,6 +459,104 @@ def test_engine_emits_stable_live_turns_and_one_print_per_speaker():
     assert report["state"]["turnCount"] == 4 and len(report["state"]["turnsSHA256"]) == 64
 
 
+class RememberingModel(FakeModel):
+    """A runtime with speaker memory. The memory is the number of pieces it has heard."""
+
+    remembers_speakers = True
+
+    def __init__(self, script):
+        super().__init__(script)
+        self.memories = []
+
+    def infer(self, samples):
+        pytest.fail("a runtime with speaker memory must not start afresh for every window")
+
+    def infer_next(self, samples, memory=None):
+        self.memories.append(memory)
+        return FakeModel.infer(self, samples), (memory or 0) + 1
+
+
+def remembering_engine(script):
+    engine, events, _model, diarizer, extractor = engine_for([])
+    model = diarizer._model = RememberingModel(script)
+    return engine, events, model, diarizer, extractor
+
+
+def test_a_remembered_speaker_keeps_one_number_after_a_long_silence():
+    pytest.importorskip("numpy")
+    from zirmeto.live_diarizer import LiveWindow
+
+    engine, events, model, _diarizer, extractor = remembering_engine(
+        [
+            [turn(0, 3000, 2), turn(5000, 14000, 0)],
+            [turn(0, 16000, 0)],
+            [turn(0, 16000, 0)],
+            # Speaker 2 was last heard 39 s earlier. Separate windows would call this a new person.
+            [turn(1000, 2500, 0), turn(3000, 9000, 2)],
+            [turn(0, 2500, 1)],
+        ]
+    )
+    window = LiveWindow("sys", lambda sample: sample * 1000 // 16000)
+    for _ in range(4):
+        feed(window, 14)
+        assert drain_engine(engine, window)
+    feed(window, 1)
+    assert not engine.step(window)
+    window.ended = True
+    assert drain_engine(engine, window)
+    assert not engine.step(window)
+    # Each call reads the new audio and the 2 s before it, and passes the memory on.
+    assert model.calls == [14 * 16000, 16 * 16000, 16 * 16000, 16 * 16000, 3 * 16000]
+    assert model.memories == [None, 1, 2, 3, 4]
+    turns = [t for k, p in events if k == "follow-speakers" for t in p["turns"]]
+    # Nothing already labelled is repeated: the overlap's turns start at the previous end.
+    assert turns == [
+        [0, 3000, 0],
+        [5000, 14000, 1],
+        [14000, 28000, 1],
+        [28000, 42000, 1],
+        [42000, 42500, 1],
+        [43000, 49000, 0],
+        [56000, 56500, 2],
+    ]
+    # Speaker 0 had 3 s in the first piece, too little for a print, and gets one when enough speech is buffered.
+    assert [p["speaker"] for k, p in events if k == "follow-voiceprint"] == [1, 0]
+    assert len(extractor.calls) == 2
+
+
+def test_a_print_uses_speech_from_earlier_pieces_still_in_the_buffer():
+    pytest.importorskip("numpy")
+    from zirmeto.live_diarizer import LiveWindow
+
+    engine, events, _model, _diarizer, extractor = remembering_engine([[turn(11000, 14000, 0)], [turn(2000, 5000, 0)]])
+    window = LiveWindow("sys", lambda sample: sample * 1000 // 16000)
+    feed(window, 14)
+    assert drain_engine(engine, window)
+    assert extractor.calls == []
+    feed(window, 14)
+    assert drain_engine(engine, window)
+    assert [p["speaker"] for k, p in events if k == "follow-voiceprint"] == [0]
+    assert 4 * 16000 <= extractor.calls[0] < 6 * 16000
+
+
+def test_speaker_memory_starts_over_with_a_restarted_track_and_survives_a_reloaded_model():
+    pytest.importorskip("numpy")
+    from zirmeto.live_diarizer import LiveWindow
+
+    engine, events, model, diarizer, _extractor = remembering_engine([[turn(0, 14000, 0)]] * 3)
+    window = LiveWindow("sys", lambda sample: sample * 1000 // 16000)
+    feed(window, 14)
+    assert drain_engine(engine, window)
+    diarizer.model = None  # Stop or a low-memory pause closed the model.
+    feed(window, 14)
+    assert drain_engine(engine, window)
+    feed(window, 14, start=window.end + 160000)
+    assert drain_engine(engine, window)
+    assert model.memories == [None, 1, None]
+    speakers = [t[2] for k, p in events if k == "follow-speakers" for t in p["turns"]]
+    assert speakers == [0, 0, 1]  # Another track's speaker never takes a published number.
+
+
 def test_engine_prints_a_long_unbroken_turn_in_chunks_the_extractor_accepts():
     # Review of #515: one 14 s turn used to be one 13.6 s chunk, which CAM++ rejects, and
     # the failure switched live voice naming off for the rest of the recording.
