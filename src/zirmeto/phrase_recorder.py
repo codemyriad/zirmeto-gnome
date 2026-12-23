@@ -103,7 +103,10 @@ class PhraseRecorder(GObject.Object):
             # The bus watch outranks idle callbacks. Queue the stop behind the
             # levels already posted by the streaming thread before EOS.
             bus.connect("message::eos", lambda *_: GLib.idle_add(self.stop))
-            ok = pipeline.set_state(Gst.State.PLAYING) != Gst.StateChangeReturn.FAILURE
+            # Setup itself can stall. Check again before asking for the mic,
+            # without holding the recorder lock over the blocking state change.
+            if self.listening:
+                ok = pipeline.set_state(Gst.State.PLAYING) != Gst.StateChangeReturn.FAILURE
         except Exception:  # A worker that dies here would leave the dialog listening forever.
             LOG.exception("Could not open the voice sample microphone")
         with self._lock:
@@ -151,7 +154,7 @@ class PhraseRecorder(GObject.Object):
         return False
 
     def stop(self):
-        """Keep the take; `finished(True)` follows once the microphone is closed."""
+        """Seal the take and queue `finished(True)` while the microphone closes off GTK."""
         self._end(True)
         return False
 
@@ -187,6 +190,9 @@ class PhraseRecorder(GObject.Object):
 
         try:
             pipeline.get_bus().remove_signal_watch()
+        except Exception:
+            LOG.exception("Could not remove the voice sample bus watch")
+        try:
             pipeline.set_state(Gst.State.NULL)
         except Exception:
             LOG.exception("Could not close the voice sample microphone")
