@@ -3,7 +3,9 @@
 
 import hashlib
 import json
+import random
 import struct
+import time
 import wave
 from pathlib import Path
 
@@ -110,3 +112,68 @@ def test_silent_remote_counts_in_layout_and_keeps_its_participant_label(silent_f
         dict(id="quiet", kind="remote", silent=True, **silent_fields),
     ]
     assert d.group_tracks(tracks) == [dict(id="track-first", tracks=["speech"], eligible=False, durationMs=0)]
+
+
+def test_nearest_turn_after_an_interruption_or_a_tie():
+    turns = [
+        dict(startMs=0, endMs=500, speaker=2),
+        dict(startMs=90, endMs=500, speaker=0),
+        dict(startMs=150, endMs=200, speaker=1),
+        dict(startMs=700, endMs=800, speaker=3),
+    ]
+    words = [
+        dict(startMs=800, endMs=850),
+        dict(startMs=190, endMs=210),
+        dict(startMs=590, endMs=610),
+        dict(startMs=601, endMs=601),
+        dict(startMs=500, endMs=700),
+        dict(startMs=0, endMs=0),
+    ]
+    assert d.assign_words(words, turns) == [3, 2, 2, 3, 2, 2]
+
+
+def test_indexed_assignment_matches_all_turns_scan():
+    def full_scan(word, turns):
+        totals = {}
+        start, end = word["startMs"], word["endMs"]
+        for turn in turns:
+            overlap = min(end, turn["endMs"]) - max(start, turn["startMs"])
+            if overlap > 0:
+                speaker = turn["speaker"]
+                totals[speaker] = totals.get(speaker, 0) + overlap
+        if totals:
+            return max(totals, key=totals.get)
+        return min(turns, key=lambda t: max(t["startMs"] - end, start - t["endMs"], 0))["speaker"]
+
+    rng = random.Random(1673)
+    for _ in range(200):
+        turns = [
+            dict(startMs=start, endMs=start + rng.randrange(1, 21), speaker=rng.randrange(4))
+            for start in rng.choices(range(100), k=rng.randrange(1, 30))
+        ]
+        # Deliberately unsorted, including point words and reversed timestamps.
+        words = [dict(startMs=start, endMs=start + rng.randrange(-1, 10)) for start in rng.choices(range(130), k=40)]
+        union = d.union_turns(turns)
+        assert d.assign_words(words, turns) == [full_scan(word, union) for word in words]
+
+
+@pytest.mark.parametrize("monologue", [False, True])
+def test_eleven_hours_with_alternating_speakers_or_a_long_monologue(monologue):
+    duration = 11 * 60 * 60 * 1000
+    words = [dict(startMs=t, endMs=t + 280) for t in range(0, duration, 400)]
+    if monologue:
+        # A long turn overlaps every word. A short interjection every ten
+        # seconds must not be revisited for the rest of the meeting.
+        turns = [dict(startMs=0, endMs=duration, speaker=0)]
+        turns.extend(dict(startMs=t + 80, endMs=t + 600, speaker=1) for t in range(0, duration, 10000))
+        expected = [0] * len(words)
+    else:
+        turns = [dict(startMs=t, endMs=t + 10000, speaker=t // 10000 % 2) for t in range(0, duration, 10000)]
+        expected = [i // 25 % 2 for i in range(len(words))]
+    started = time.thread_time()
+    labels = d.assign_words(words, turns)
+    elapsed = time.thread_time() - started
+    assert labels == expected
+    # Generous CPU limit for 99,000 words and about 4,000 turns. A full
+    # scan would visit nearly 400 million pairs even for alternating voices.
+    assert elapsed < 3.0
