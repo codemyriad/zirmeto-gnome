@@ -926,7 +926,87 @@ class BlockedStateChange:
                 self.closed.set()
             return result
 
-        monkeypatch.setattr(Gst.Pipeline, "set_state", set_state)
+        # A previous take can still be closing after it reported completion.
+        # Observe only the pipeline created for the take under test.
+        launch = Gst.parse_launch
+
+        def prepare(description):
+            element = launch(description)
+            monkeypatch.setattr(element, "set_state", lambda state: set_state(element, state))
+            return element
+
+        monkeypatch.setattr(Gst, "parse_launch", prepare)
+
+
+def test_teardown_from_an_earlier_take_cannot_end_the_current_test(monkeypatch):
+    glib, gst = recorder_dependencies()
+    previous = gst.Pipeline.new(None)
+    block = BlockedStateChange(monkeypatch, glib, gst, gst.State.PLAYING)
+    closer = threading.Thread(target=previous.set_state, args=(gst.State.NULL,))
+    closer.start()
+    closer.join(20)
+    assert not closer.is_alive()
+    assert not block.closed.is_set() and not block.calls
+
+
+@pytest.mark.parametrize("end_take", ["cancel", "stop", "_open_timed_out"])
+def test_take_ended_during_setup_does_not_start_the_microphone(monkeypatch, end_take):
+    glib, gst = recorder_dependencies()
+    from zirmeto.phrase_recorder import PhraseRecorder
+
+    setting_up, release, closed = threading.Event(), threading.Event(), threading.Event()
+    calls = []
+    launch = gst.parse_launch
+
+    def prepare(description):
+        pipeline = launch(description)
+        real = pipeline.set_state
+
+        def state_change(state):
+            calls.append(state)
+            result = real(state)
+            if state == gst.State.NULL:
+                closed.set()
+            return result
+
+        monkeypatch.setattr(pipeline, "set_state", state_change)
+        setting_up.set()
+        assert release.wait(20)
+        return pipeline
+
+    monkeypatch.setattr(gst, "parse_launch", prepare)
+    recorder = PhraseRecorder("audiotestsrc is-live=true ! audio/x-raw,rate=16000")
+    done, loop = [], glib.MainLoop()
+    recorder.connect("finished", lambda _recorder, ok: done.append(ok))
+    recorder.start()
+    try:
+        assert setting_up.wait(20)
+        getattr(recorder, end_take)()
+        assert not recorder.listening
+        # The report is already queued. Drain it before setup completes.
+        glib.idle_add(loop.quit)
+        loop.run()
+        assert done == ([] if end_take == "cancel" else [end_take == "stop"])
+    finally:
+        release.set()
+    assert closed.wait(20)
+    assert calls == [gst.State.NULL]
+    assert not recorder.samples
+
+
+def test_failed_watch_removal_still_requests_microphone_shutdown():
+    _, gst = recorder_dependencies()
+    from zirmeto.phrase_recorder import PhraseRecorder
+
+    def fail():
+        raise RuntimeError("watch unavailable")
+
+    states = []
+    pipeline = SimpleNamespace(get_bus=lambda: SimpleNamespace(remove_signal_watch=fail), set_state=states.append)
+    worker = threading.Thread(target=PhraseRecorder()._close, args=(pipeline,))
+    worker.start()
+    worker.join(20)
+    assert not worker.is_alive() and states == [gst.State.NULL]
 
 
 def run_blocked_take(monkeypatch, blocked_state, on_enter=None, prepare=None, *, source=None, open_timeout_s=None):
