@@ -5,6 +5,7 @@ import hashlib
 import json
 import random
 import struct
+import time
 import wave
 from pathlib import Path
 
@@ -154,3 +155,25 @@ def test_indexed_assignment_matches_all_turns_scan():
         words = [dict(startMs=start, endMs=start + rng.randrange(-1, 10)) for start in rng.choices(range(130), k=40)]
         union = d.union_turns(turns)
         assert d.assign_words(words, turns) == [full_scan(word, union) for word in words]
+
+
+@pytest.mark.parametrize("monologue", [False, True])
+def test_eleven_hours_with_alternating_speakers_or_a_long_monologue(monologue):
+    duration = 11 * 60 * 60 * 1000
+    words = [dict(startMs=t, endMs=t + 280) for t in range(0, duration, 400)]
+    if monologue:
+        # A long turn overlaps every word. A short interjection every ten
+        # seconds must not be revisited for the rest of the meeting.
+        turns = [dict(startMs=0, endMs=duration, speaker=0)]
+        turns.extend(dict(startMs=t + 80, endMs=t + 600, speaker=1) for t in range(0, duration, 10000))
+        expected = [0] * len(words)
+    else:
+        turns = [dict(startMs=t, endMs=t + 10000, speaker=t // 10000 % 2) for t in range(0, duration, 10000)]
+        expected = [i // 25 % 2 for i in range(len(words))]
+    started = time.thread_time()
+    labels = d.assign_words(words, turns)
+    elapsed = time.thread_time() - started
+    assert labels == expected
+    # Generous CPU limit for 99,000 words and about 4,000 turns. A full
+    # scan would visit nearly 400 million pairs even for alternating voices.
+    assert elapsed < 3.0

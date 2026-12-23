@@ -10,9 +10,7 @@ import json
 import logging
 import math
 import struct
-from bisect import bisect_left, bisect_right
 from collections import Counter
-from itertools import accumulate
 
 LOG = logging.getLogger(__name__)
 
@@ -76,35 +74,48 @@ def voice_source(input_sha256, turns):
     return dict(inputSHA256=input_sha256, turnsSHA256=turns_sha256(turns))
 
 
-def _nearby_turns(turns, starts, furthest_ends, start, end):
-    """Keep every touching turn in tie order, or the two sides of a gap."""
-    if start > end:
-        return turns  # Keep the original distance rule for malformed word times.
-    # Starts are sorted. Ends are not, since two speakers can talk at once.
-    # The first running maximum reaching start is a turn that reaches it.
-    first = bisect_left(furthest_ends, start)
-    stop = bisect_right(starts, end)
-    if first < stop:
-        return turns[first:stop]
-    # Nothing touches the word. Ties on the left go to the first turn that
-    # attained the latest end, even if a shorter interruption began later.
-    nearest = []
-    if first:
-        nearest.append(turns[bisect_left(furthest_ends, furthest_ends[first - 1])])
-    if stop < len(turns):
-        nearest.append(turns[stop])
-    return nearest
+def _nearby_turns(ordered, turns):
+    """Sweep by word start. Yield touching turns in tie order, or the two sides of a gap."""
+    cursor, previous = 0, None
+    active = []
+    for index, word in ordered:
+        # Search the span even for reversed timestamps, but score the original endpoints below.
+        left, right = sorted((word["startMs"], word["endMs"]))
+        while cursor < len(turns) and turns[cursor]["startMs"] <= left:
+            active.append(turns[cursor])
+            cursor += 1
+
+        # Visit each turn once when it expires, and otherwise only for words
+        # it touches. A long monologue cannot keep expired interruptions alive.
+        remaining = []
+        for turn in active:
+            if turn["endMs"] >= left:
+                remaining.append(turn)
+            elif previous is None or turn["endMs"] > previous["endMs"]:
+                previous = turn  # Strictly later end. Keep the first on a tie.
+        active = remaining
+
+        # Some words outlast the next word. Look ahead without advancing the sweep.
+        nearby = active.copy()
+        for i in range(cursor, len(turns)):
+            if turns[i]["startMs"] > right:
+                break
+            nearby.append(turns[i])
+        if not nearby:
+            if previous is not None:
+                nearby.append(previous)
+            if cursor < len(turns):
+                nearby.append(turns[cursor])
+        yield index, word, nearby
 
 
 def assign_words(words, turns):
     union = union_turns(turns)
     if not union:
         return None
-    starts = [turn["startMs"] for turn in union]
-    furthest_ends = list(accumulate((turn["endMs"] for turn in union), max))
-    result = []
-    for word in words:
-        nearby = _nearby_turns(union, starts, furthest_ends, word["startMs"], word["endMs"])
+    ordered = sorted(enumerate(words), key=lambda item: min(item[1]["startMs"], item[1]["endMs"]))
+    result = [None] * len(ordered)
+    for index, word, nearby in _nearby_turns(ordered, union):
         sums = {}
         for turn in nearby:
             overlap = min(word["endMs"], turn["endMs"]) - max(word["startMs"], turn["startMs"])
@@ -112,10 +123,10 @@ def assign_words(words, turns):
                 speaker = turn["speaker"]
                 sums[speaker] = sums.get(speaker, 0) + overlap
         if sums:
-            result.append(max(sums, key=sums.get))  # First encountered wins a tie.
+            result[index] = max(sums, key=sums.get)  # First encountered wins a tie.
         else:
             nearest = min(nearby, key=lambda t: max(t["startMs"] - word["endMs"], word["startMs"] - t["endMs"], 0))
-            result.append(nearest["speaker"])
+            result[index] = nearest["speaker"]
     return result
 
 
