@@ -33,6 +33,16 @@ def test_policy_uses_usable_cpu_budget_with_minimum_and_cap(monkeypatch, cores, 
     assert speech_threads.recognition_threads() == expected
 
 
+@pytest.mark.parametrize(
+    "physical,available,expected",
+    [(1, 2, 1), (2, 4, 2), (4, 4, 2), (4, 8, 4), (6, 12, 6), (8, 8, 6), (8, 16, 8), (32, 64, 8)],
+)
+def test_parakeet_never_uses_more_threads_than_physical_cores(monkeypatch, physical, available, expected):
+    monkeypatch.setattr(speech_threads, "physical_cores", lambda: physical)
+    monkeypatch.setattr(speech_threads, "available_cpus", lambda: available)
+    assert speech_threads.parakeet_threads() == expected
+
+
 @pytest.mark.parametrize("override,expected", [(None, "6"), ("1", "1"), ("32", "32"), (" 4 ", "4")])
 def test_whistle_child_uses_policy_default_but_retains_explicit_override(monkeypatch, tmp_path, override, expected):
     monkeypatch.setattr(speech_threads, "available_cpus", lambda: 8)
