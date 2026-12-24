@@ -67,6 +67,7 @@ def test_whistle_rejects_invalid_override_as_before(monkeypatch, tmp_path, overr
 
 def test_parakeet_passes_policy_count_to_the_native_recognizer(monkeypatch, tmp_path):
     monkeypatch.setattr(speech_threads, "available_cpus", lambda: 8)
+    monkeypatch.setattr(speech_threads, "physical_cores", lambda: 8)
     monkeypatch.setenv("ORT_DISABLE_TELEMETRY", "1")
     monkeypatch.setenv("ZIRMETO_WHISTLE_THREADS", "1")
     monkeypatch.setattr(parakeet.parakeet_model, "verify_model", lambda _: None)
