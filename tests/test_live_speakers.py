@@ -377,8 +377,9 @@ class FakeExtractor:
 def feed(window, seconds, start=None):
     np = pytest.importorskip("numpy")
     first = window.end if start is None else start
-    for offset in range(0, seconds * 16000, 8192):
-        count = min(8192, seconds * 16000 - offset)
+    total = int(seconds * 16000)
+    for offset in range(0, total, 8192):
+        count = min(8192, total - offset)
         window.feed(first + offset, np.full(count, 0.1, dtype="<f4"))
 
 
@@ -478,7 +479,7 @@ class RememberingModel(FakeModel):
 
 def remembering_engine(script):
     engine, events, _model, diarizer, extractor = engine_for([])
-    model = diarizer._model = RememberingModel(script)
+    model = diarizer.model = diarizer._model = RememberingModel(script)
     return engine, events, model, diarizer, extractor
 
 
@@ -488,52 +489,75 @@ def test_a_remembered_speaker_keeps_one_number_after_a_long_silence():
 
     engine, events, model, _diarizer, extractor = remembering_engine(
         [
-            [turn(0, 3000, 2), turn(5000, 14000, 0)],
-            [turn(0, 16000, 0)],
-            [turn(0, 16000, 0)],
-            # Speaker 2 was last heard 39 s earlier. Separate windows would call this a new person.
+            [turn(0, 3000, 2), turn(5000, 12500, 0)],
+            [turn(0, 3000, 2), turn(5000, 25000, 0)],
+            [turn(0, 14500, 0)],
+            [turn(0, 27000, 0)],
+            # Speaker 2 was last heard 49 s earlier. Separate windows would call this a new person.
             [turn(1000, 2500, 0), turn(3000, 9000, 2)],
-            [turn(0, 2500, 1)],
+            [turn(14600, 15500, 1)],
         ]
     )
     window = LiveWindow("sys", lambda sample: sample * 1000 // 16000)
-    for _ in range(4):
-        feed(window, 14)
+    for _ in range(5):
+        feed(window, 12.5)
         assert drain_engine(engine, window)
     feed(window, 1)
     assert not engine.step(window)
     window.ended = True
     assert drain_engine(engine, window)
     assert not engine.step(window)
-    # Each call reads the new audio and the 2 s before it, and passes the memory on.
-    assert model.calls == [14 * 16000, 16 * 16000, 16 * 16000, 16 * 16000, 3 * 16000]
-    assert model.memories == [None, 1, 2, 3, 4]
+    # Halfway a call reads the piece so far; the next one reads all of it, and only that memory is passed on.
+    assert model.calls == [int(seconds * 16000) for seconds in (12.5, 25, 14.5, 27, 14.5, 15.5)]
+    assert model.memories == [None, None, 1, 1, 2, 2]
     turns = [t for k, p in events if k == "follow-speakers" for t in p["turns"]]
-    # Nothing already labelled is repeated: the overlap's turns start at the previous end.
+    # Nothing already labelled is repeated, although every piece is read twice.
     assert turns == [
         [0, 3000, 0],
-        [5000, 14000, 1],
-        [14000, 28000, 1],
-        [28000, 42000, 1],
-        [42000, 42500, 1],
-        [43000, 49000, 0],
-        [56000, 56500, 2],
+        [5000, 12500, 1],
+        [12500, 25000, 1],
+        [25000, 37500, 1],
+        [37500, 50000, 1],
+        [50000, 50500, 1],
+        [51000, 57000, 0],
+        [62600, 63500, 2],
     ]
     # Speaker 0 had 3 s in the first piece, too little for a print, and gets one when enough speech is buffered.
     assert [p["speaker"] for k, p in events if k == "follow-voiceprint"] == [1, 0]
     assert len(extractor.calls) == 2
 
 
+def test_a_delayed_speaker_model_still_reads_whole_pieces():
+    pytest.importorskip("numpy")
+    from zirmeto.live_diarizer import LiveWindow
+
+    engine, _events, model, _diarizer, _extractor = remembering_engine([[turn(0, 9000, 0)]] * 6)
+    window = LiveWindow("sys", lambda sample: sample * 1000 // 16000)
+    feed(window, 12.5)
+    assert drain_engine(engine, window)
+    feed(window, 25)  # Recognition kept the child busy: a piece and a half is waiting.
+    assert drain_engine(engine, window)
+    assert model.calls == [int(seconds * 16000) for seconds in (12.5, 25, 14.5)]
+    assert model.memories == [None, None, 1]
+    assert window.saved_to == 25 * 16000 and window.ran_to == window.end
+    feed(window, 60)  # Longer than the buffer: the oldest audio is lost, and whole pieces start again after it.
+    first = window.start
+    assert drain_engine(engine, window)
+    assert first > 25 * 16000 and window.saved_to == first + 25 * 16000
+    assert model.calls[3] == 25 * 16000 and model.memories[3:] == [1, 2]
+    assert window.ran_to == window.end
+
+
 def test_a_print_uses_speech_from_earlier_pieces_still_in_the_buffer():
     pytest.importorskip("numpy")
     from zirmeto.live_diarizer import LiveWindow
 
-    engine, events, _model, _diarizer, extractor = remembering_engine([[turn(11000, 14000, 0)], [turn(2000, 5000, 0)]])
+    engine, events, _model, _diarizer, extractor = remembering_engine([[turn(9000, 12000, 0)], [turn(13000, 16000, 0)]])
     window = LiveWindow("sys", lambda sample: sample * 1000 // 16000)
-    feed(window, 14)
+    feed(window, 12.5)
     assert drain_engine(engine, window)
     assert extractor.calls == []
-    feed(window, 14)
+    feed(window, 12.5)
     assert drain_engine(engine, window)
     assert [p["speaker"] for k, p in events if k == "follow-voiceprint"] == [0]
     assert 4 * 16000 <= extractor.calls[0] < 6 * 16000
@@ -543,18 +567,34 @@ def test_speaker_memory_starts_over_with_a_restarted_track_and_survives_a_reload
     pytest.importorskip("numpy")
     from zirmeto.live_diarizer import LiveWindow
 
-    engine, events, model, diarizer, _extractor = remembering_engine([[turn(0, 14000, 0)]] * 3)
+    engine, events, model, diarizer, _extractor = remembering_engine([[turn(0, 14000, 0)]] * 4)
     window = LiveWindow("sys", lambda sample: sample * 1000 // 16000)
-    feed(window, 14)
+    feed(window, 12.5)
     assert drain_engine(engine, window)
     diarizer.model = None  # Stop or a low-memory pause closed the model.
-    feed(window, 14)
+    feed(window, 12.5)
     assert drain_engine(engine, window)
-    feed(window, 14, start=window.end + 160000)
+    feed(window, 12.5)
     assert drain_engine(engine, window)
-    assert model.memories == [None, 1, None]
+    feed(window, 12.5, start=window.end + 160000)
+    assert drain_engine(engine, window)
+    assert model.memories == [None, None, 1, None]
     speakers = [t[2] for k, p in events if k == "follow-speakers" for t in p["turns"]]
-    assert speakers == [0, 0, 1]  # Another track's speaker never takes a published number.
+    assert speakers == [0, 0, 0, 1]  # Another track's speaker never takes a published number.
+
+
+def test_a_model_that_loads_with_the_first_window_still_saves_whole_pieces():
+    pytest.importorskip("numpy")
+    from zirmeto.live_diarizer import LiveWindow
+
+    engine, _events, model, diarizer, _extractor = remembering_engine([[turn(0, 9000, 0)]] * 3)
+    diarizer.model = None
+    window = LiveWindow("sys", lambda sample: sample * 1000 // 16000)
+    for seconds in (14, 11, 12.5):
+        feed(window, seconds)
+        assert drain_engine(engine, window)
+    assert model.calls == [int(seconds * 16000) for seconds in (14, 25, 14.5)]
+    assert model.memories == [None, None, 1]
 
 
 def test_engine_prints_a_long_unbroken_turn_in_chunks_the_extractor_accepts():

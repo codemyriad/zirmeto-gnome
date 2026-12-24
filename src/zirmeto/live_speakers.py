@@ -32,8 +32,14 @@ from dataclasses import dataclass
 RATE = 16000
 WINDOW_SAMPLES = 28 * RATE
 HOP_SAMPLES = 14 * RATE
-# With a runtime that remembers speakers, each call reads the new audio and this much before it.
+# A runtime that remembers speakers saves its memory only after pieces of this length: with 14 s pieces one person
+# sometimes got a second number. Halfway through a piece a call labels the audio so far and its memory is dropped.
+MEMORY_PIECE_SAMPLES = 25 * RATE
+MEMORY_HOP_SAMPLES = MEMORY_PIECE_SAMPLES // 2
+# Each call also reads this much before its piece. Together they stay below the 27.2 s of one native model call.
 MEMORY_OVERLAP_SAMPLES = 2 * RATE
+# Audio kept so that a piece is still whole when recognition holds the speaker model up.
+MEMORY_BUFFER_SAMPLES = 40 * RATE
 # A window shorter than this is not worth a model call (D24 skips < 0.2 s; a
 # meaningful speaker split needs a few seconds).
 MIN_WINDOW_SAMPLES = 4 * RATE

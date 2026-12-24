@@ -5,9 +5,9 @@ The session follower hands the masked 16 kHz audio of the one mixed track (the
 same track D24 would diarize, see SessionFollower) to a LiveWindow, which keeps
 only the newest WINDOW_SAMPLES (1.8 MB). When recognition has caught up, the
 follow loop lets the engine run the warm D24 Sortformer model once over the
-window every HOP_SAMPLES of new audio. A runtime with speaker memory reads only
-the new audio and a short overlap, and keeps its speaker numbers for the whole
-track; otherwise WindowStitcher joins separate windows by their overlap. When a live speaker has MIN_PRINT_MS of clean speech in
+window every HOP_SAMPLES of new audio. A runtime with speaker memory reads the
+audio since the memory was saved and a short overlap, and keeps its speaker
+numbers for the whole track; otherwise WindowStitcher joins separate windows by their overlap. When a live speaker has MIN_PRINT_MS of clean speech in
 the window and voice prints are allowed, one CAM++ print is taken and sent to
 the app, which matches it against saved voices (the voice store never enters
 the child).
@@ -27,7 +27,10 @@ from collections import deque
 
 from .live_speakers import (
     HOP_SAMPLES,
+    MEMORY_BUFFER_SAMPLES,
+    MEMORY_HOP_SAMPLES,
     MEMORY_OVERLAP_SAMPLES,
+    MEMORY_PIECE_SAMPLES,
     MIN_PRINT_MS,
     MIN_WINDOW_SAMPLES,
     RATE,
@@ -52,6 +55,8 @@ class LiveWindow:
         self.to_session_ms = to_session_ms
         self.window = int(window)
         self.hop = int(hop)
+        self.keep = self.window
+        self.saved_to = 0  # Track sample up to which the speaker memory is saved.
         self.generation = object()
         self.generation_start = 0
         self._blocks: deque = deque()
@@ -75,10 +80,11 @@ class LiveWindow:
         if not self._length:
             self.start = start
             self.generation_start = start
+            self.saved_to = start
         self._blocks.append(block)
         self._length += len(block)
         self.end = start + len(block)
-        while self._blocks and self._length - len(self._blocks[0]) >= self.window:
+        while self._blocks and self._length - len(self._blocks[0]) >= self.keep:
             dropped = self._blocks.popleft()
             self._length -= len(dropped)
             self.start += len(dropped)
@@ -87,7 +93,25 @@ class LiveWindow:
         fresh = self.end - self.ran_to
         if fresh <= 0 or self._length < MIN_WINDOW_SAMPLES:
             return False
-        return fresh >= self.hop or (self.ended and not self.flushed)
+        return fresh >= self.hop or self._piece_complete() or (self.ended and not self.flushed)
+
+    def _piece_complete(self) -> bool:
+        return self.keep > self.window and self.end - self.saved_to >= MEMORY_PIECE_SAMPLES
+
+    def remember(self) -> None:
+        """Read pieces for a model that remembers speakers, instead of whole windows."""
+        self.hop = MEMORY_HOP_SAMPLES
+        self.keep = max(self.window, MEMORY_BUFFER_SAMPLES)
+
+    def piece(self):
+        """(first track sample, contiguous <f4 array) since the memory was saved: at most one whole piece."""
+        import numpy as np
+
+        self.saved_to = max(self.saved_to, self.start)  # Audio that left the buffer is lost.
+        first = max(self.start, self.saved_to - MEMORY_OVERLAP_SAMPLES)
+        last = min(self.end, self.saved_to + MEMORY_PIECE_SAMPLES)
+        joined = np.concatenate(list(self._blocks))
+        return first, np.ascontiguousarray(joined[first - self.start : last - self.start], dtype="<f4")
 
     def samples(self):
         """(first track sample, contiguous <f4 array) of at most the newest window."""
@@ -163,6 +187,8 @@ class LiveSpeakerEngine:
                 self._announced = False
         if window is None or not self.diarize or self.unavailable:
             return False
+        if _remembers(getattr(self.diarizer, "model", None)):
+            window.remember()
         if not window.due():
             return self._step_print(window)
 
@@ -179,17 +205,16 @@ class LiveSpeakerEngine:
             else:
                 self.diarizer_checked = True
             return True
-        remembers = getattr(model, "remembers_speakers", False) is True
-        first, samples = window.samples()
-        if remembers:
-            skipped = max(0, window.ran_to - MEMORY_OVERLAP_SAMPLES - first)
-            first, samples = first + skipped, samples[skipped:]
-        window.ran_to = window.end
-        if window.ended:
+        remembers = _remembers(model)
+        first, samples = window.piece() if remembers else window.samples()
+        window.ran_to = first + len(samples)
+        if window.ended and window.ran_to == window.end:
             window.flushed = True
         try:
             if remembers:
-                result, self._memory = model.infer_next(samples, self._memory)
+                result, memory = model.infer_next(samples, self._memory)
+                if window.ran_to - window.saved_to >= MEMORY_PIECE_SAMPLES:
+                    self._memory, window.saved_to = memory, window.ran_to
             else:
                 result = model.infer(samples)
         except Exception:
@@ -225,7 +250,7 @@ class LiveSpeakerEngine:
             )
         if self.voiceprints and self.voices is not None and not self._extractor_failed:
             if remembers:
-                # This call read only the newest audio. Earlier turns still in the buffer count towards a print too.
+                # A piece can start later than the buffer. Earlier turns still in the buffer count towards a print too.
                 first = max(window.start, window.end - window.window)
                 window_start = window.to_session_ms(first)
                 rows = [(max(start, window_start), end, live) for start, end, live in self.stitcher.turns]
@@ -329,6 +354,10 @@ class LiveSpeakerEngine:
     def close(self) -> None:
         self._pending.clear()
         self._close_extractor()
+
+
+def _remembers(model) -> bool:
+    return getattr(model, "remembers_speakers", False) is True
 
 
 def _speaker_extractor(voices):
