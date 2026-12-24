@@ -100,6 +100,15 @@ def final_diarization_threads():
     return min(4, physical_cores(), recognition_threads())
 
 
+def parakeet_threads():
+    """Use the logical budget, but never more threads than physical cores.
+
+    With four cores and eight hardware threads, six threads were about 20%
+    slower than four and used three quarters more processor time.
+    """
+    return min(physical_cores(), recognition_threads())
+
+
 def cohere_threads():
     """Keep ggml's spin barriers within the worker's physical cores."""
     cores = physical_cores()
