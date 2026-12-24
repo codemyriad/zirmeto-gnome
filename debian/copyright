@@ -67,7 +67,7 @@ Files: sherpa/libsherpa-onnx-c-api.so
 Copyright: 2023 Xiaomi Corporation and contributors
 License: Apache-2.0
 Comment: Not in the source tree: the Zirmeto fork C API at
- https://raw.githubusercontent.com/codemyriad/sherpa-onnx-go-linux/03a94bc4bfc1e1bd455cd2fa62b93e8d73817a85/
+ https://raw.githubusercontent.com/codemyriad/sherpa-onnx-go-linux/26614c9be76317ba9a15396156ce97d514533e0d/
  fetched at build time, pinned by size and SHA256 in
  src/zirmeto/sherpa-pins.json, installed unstripped in
  /usr/lib/<multiarch>/zirmeto/sherpa. No model weights are packaged.

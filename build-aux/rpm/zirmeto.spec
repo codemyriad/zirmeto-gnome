@@ -38,9 +38,9 @@ Source5:        https://files.pythonhosted.org/packages/30/2e/5c6ec7e26a097e97ee
 %endif
 
 # D16 Zirmeto C API and its private native ONNX Runtime; no model weights.
-Source6:        https://raw.githubusercontent.com/codemyriad/sherpa-onnx-go-linux/03a94bc4bfc1e1bd455cd2fa62b93e8d73817a85/lib/x86_64-unknown-linux-gnu/libonnxruntime.so
-Source7:        https://raw.githubusercontent.com/codemyriad/sherpa-onnx-go-linux/03a94bc4bfc1e1bd455cd2fa62b93e8d73817a85/lib/x86_64-unknown-linux-gnu/libsherpa-onnx-c-api.so
-Source8:        https://raw.githubusercontent.com/codemyriad/sherpa-onnx-go-linux/03a94bc4bfc1e1bd455cd2fa62b93e8d73817a85/CASSINI-SHA256SUMS
+Source6:        https://raw.githubusercontent.com/codemyriad/sherpa-onnx-go-linux/26614c9be76317ba9a15396156ce97d514533e0d/lib/x86_64-unknown-linux-gnu/libonnxruntime.so
+Source7:        https://raw.githubusercontent.com/codemyriad/sherpa-onnx-go-linux/26614c9be76317ba9a15396156ce97d514533e0d/lib/x86_64-unknown-linux-gnu/libsherpa-onnx-c-api.so
+Source8:        https://raw.githubusercontent.com/codemyriad/sherpa-onnx-go-linux/26614c9be76317ba9a15396156ce97d514533e0d/CASSINI-SHA256SUMS
 Source9:        https://github.com/handy-computer/transcribe.cpp/archive/fcdf11ce393741db1bf7a84c9d3b6d74c6684866.tar.gz#/transcribe.cpp.tar.gz
 # The engine is a pinned glibc x86_64 binary.
 ExclusiveArch:  x86_64

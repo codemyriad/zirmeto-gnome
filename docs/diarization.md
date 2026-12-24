@@ -107,6 +107,8 @@ Parakeet. The container has no network, a read-only root, two CPUs and 2 GiB RAM
 The shared checker requires two voices, at least 98% frozen-word agreement and
 turn boundaries within 160 ms. It also checks cache reuse and the production
 queue, including keeping a typed speaker name and capture bytes on retry.
+`live_probe.py` checks live labels with the real model: a reader who returns after
+more than a whole window of someone else keeps the same number.
 
 `tests/ui/diarization-models.py`, through `build-aux/ux-screenshot.sh`, drives the
 real model store against tiny loopback fixture weights. Only its native
@@ -127,9 +129,15 @@ On using the existing screenshot fixture mechanism; it never downloads weights.
   also keeps the newest 28 s of the one mixed track D24 would diarize (system
   audio, a shared tab, or a sole room microphone; never a named participant
   track) in memory, and every 14 s of new audio, once recognition has caught
-  up, runs the warm D24 model over that window. Window speakers are tied to
-  stable live ids by their overlap with the previous window, so lines read
-  "Speaker 1", "Speaker 2", …. When saved voices exist, one CAM++ print is
+  up, runs the warm D24 model. With a runtime that offers speaker memory, the
+  model keeps its speaker numbers for the whole track. It runs every 12.5 s on
+  the audio since the memory was last saved and the 2 s before that, and the
+  memory is saved only after 25 s: saved after shorter pieces, one person could
+  get a second number. For this the child keeps the newest 40 s. It drops the
+  memory when the track restarts. Without those calls the model reads the whole window
+  afresh, and window speakers are tied to stable live ids by their overlap with
+  the previous window, so someone who returns after a longer silence gets a new
+  number. Lines read "Speaker 1", "Speaker 2", …. When saved voices exist, one CAM++ print is
   taken per live speaker once it has 4 s of clean speech; the app matches it
   against the voice store and, on an automatic match only, the speaker's lines
   read the saved name in place. The chip has a fixed width, so relabelling

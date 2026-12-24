@@ -12,7 +12,7 @@ PINS = json.loads((ROOT / "whistle/pins.json").read_text())
 ARTIFACTS = PINS["artifacts"]
 SHERPA = json.loads((ROOT / "src/zirmeto/sherpa-pins.json").read_text())["sherpa-onnx-go-linux"]
 SHERPA_FILES = {Path(n).name: pin for n, pin in SHERPA["files"].items() if not n.endswith("cxx-api.so")}
-SHERPA_SUMS_SHA = "fa59734ebf92a17c5edc6793b74c8f8e0a184df640597d62f1208ceb0d66ca78"
+SHERPA_SUMS_SHA = "14aa0d35dbc308f1e82c9636fb79b6a18556d2f01208c5edccf91d14e518b7ea"
 TRANSCRIBE_CACHE = (ROOT / "build-aux/transcribe-cache.sh").read_text()
 TRANSCRIBE_COMMIT = re.search(r"^commit=([0-9a-f]{40})$", TRANSCRIBE_CACHE, re.M).group(1)
 TRANSCRIBE_SHA = re.search(r"^digest=([0-9a-f]{64})$", TRANSCRIBE_CACHE, re.M).group(1)

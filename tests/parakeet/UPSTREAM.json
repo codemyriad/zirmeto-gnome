@@ -1,7 +1,7 @@
 {
   "coordinator": "7177f1f7cd3876a379042ac8bd2905a4c57a8422",
   "sha256": {
-    "pins.json": "6aea80f4368a38d73289fbf739cf1a7d5d1d50cea18034f5de18af3cb792d697",
+    "pins.json": "ce3a046d6814d822f993d8f223d573c72fdd1dc4c0dacd605fa0d6306d18fa68",
     "SHA256SUMS": "a43164c024a380dc28f65d0f0a87ed9aadbc4e5d384cd59d7a10bb725c4c31e4",
     "parakeet-golden.json": "07c7d1f01bfc156cac9a37b03af98de941c851008eb88c92359a5a01634382e9",
     "parakeet-pipeline-golden.json": "7d267ef19f66193c96491e3ea4693c19ab28f843cc37903af2f3cf479e5c4e6e",
@@ -25,6 +25,10 @@
     "sileroSha256": "f6f4407b41e05e277e7f5cfd9b9ae957b1dfe763c6076a934734c0b448e09b31",
     "segmentsFrom": "codemyriad/cassini-ux ea365e28f06faf19a15a4aafaafe6e3de31b82bf vectors/parakeet (segment boundaries and inputSha256 identical)",
     "pipeline": "GNOME ParakeetClient worker with the D86 parakeet-ultra-0.6b-int8-v2 model; pinned runtime unchanged; words from linux-x86_64 CI runners (AMD EPYC Genoa, Intel Xeon), identical across all five package jobs"
+  },
+  "runtimeUpdate": {
+    "tag": "v1.13.7-cassini.9",
+    "note": "pins.json only. The runtime adds speaker memory calls; the goldens were made with cassini.8 and must still match"
   },
   "runnerVariants": {
     "decision": "D16 §10, D11.6",
