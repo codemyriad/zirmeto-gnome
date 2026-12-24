@@ -65,9 +65,10 @@ def test_whistle_rejects_invalid_override_as_before(monkeypatch, tmp_path, overr
         whistle_client.WhistleClient(tmp_path).worker_environment()
 
 
-def test_parakeet_passes_policy_count_to_the_native_recognizer(monkeypatch, tmp_path):
+@pytest.mark.parametrize("physical,expected", [(4, 4), (8, 6)])
+def test_parakeet_passes_policy_count_to_the_native_recognizer(monkeypatch, tmp_path, physical, expected):
     monkeypatch.setattr(speech_threads, "available_cpus", lambda: 8)
-    monkeypatch.setattr(speech_threads, "physical_cores", lambda: 8)
+    monkeypatch.setattr(speech_threads, "physical_cores", lambda: physical)
     monkeypatch.setenv("ORT_DISABLE_TELEMETRY", "1")
     monkeypatch.setenv("ZIRMETO_WHISTLE_THREADS", "1")
     monkeypatch.setattr(parakeet.parakeet_model, "verify_model", lambda _: None)
@@ -92,7 +93,7 @@ def test_parakeet_passes_policy_count_to_the_native_recognizer(monkeypatch, tmp_
     )
     monkeypatch.setattr(parakeet.C, "CDLL", lambda *_args, **_kwargs: api)
     model = parakeet.Parakeet(tmp_path, tmp_path)
-    assert counts == [6]
+    assert counts == [expected]
     model.close()
     api.SherpaOnnxDestroyOfflineRecognizer.assert_called_once_with(1)
 
