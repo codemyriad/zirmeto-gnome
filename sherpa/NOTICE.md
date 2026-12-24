@@ -1,6 +1,7 @@
 Zirmeto bundles the sherpa-onnx C API from codemyriad/sherpa-onnx-go-linux
-03a94bc4bfc1e1bd455cd2fa62b93e8d73817a85 (v1.13.7-cassini.8), built from
-codemyriad/sherpa-onnx 0c2ee3f3f5f16bb06d234a0f98632810296ba0eb.
+26614c9be76317ba9a15396156ce97d514533e0d (v1.13.7-cassini.9), built from
+codemyriad/sherpa-onnx 0c2ee3f3f5f16bb06d234a0f98632810296ba0eb with the
+speaker memory patches in that repository's scripts/patches.
 
 sherpa-onnx: Copyright (c) 2023 Xiaomi Corporation and contributors.
 Apache License, Version 2.0; see LICENSE-sherpa-Apache-2.0.txt.

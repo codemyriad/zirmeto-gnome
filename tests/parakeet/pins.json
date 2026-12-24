@@ -1,6 +1,6 @@
 {
-  "tag": "v1.13.7-cassini.8",
-  "chosenBecause": "newest cassini.N tag on both repos; gocassini pins it on origin/chore/sherpa-cassini-7-parakeet-ultra (linux, macos, windows); gocassini origin/main still pins linux cassini.6, which cannot load the dist Ultra export",
+  "tag": "v1.13.7-cassini.9",
+  "chosenBecause": "newest Linux tag; it adds the speaker memory calls that live labels use. The macOS entry stays at cassini.8, which has no newer build",
   "source": {
     "repo": "codemyriad/sherpa-onnx",
     "commit": "0c2ee3f3f5f16bb06d234a0f98632810296ba0eb",
@@ -8,16 +8,16 @@
   },
   "nativeVersion": "1.13.7+cassini-parakeet-v3-reference-v1.nemotron-diarization-v2.parakeet-ultra-v1",
   "sherpa-onnx-go-linux": {
-    "tagObject": "6d57641b51cbe976daa37f95bfc3ec8abec0a551",
-    "commit": "03a94bc4bfc1e1bd455cd2fa62b93e8d73817a85",
+    "tagObject": "4b93731cdcebbee8b45bb8e6c738c37ebcc12256",
+    "commit": "26614c9be76317ba9a15396156ce97d514533e0d",
     "files": {
       "lib/x86_64-unknown-linux-gnu/libonnxruntime.so": {
         "size": 26407985,
         "sha256": "c85f471e1bd5059a4556038f7f5288fa41141647613688452ae7de4879150903"
       },
       "lib/x86_64-unknown-linux-gnu/libsherpa-onnx-c-api.so": {
-        "size": 3569104,
-        "sha256": "9f461c6b5bb2c57567971cde1fc6fd7762a395427f4063d0ee9b8611c3e1fddc"
+        "size": 3580040,
+        "sha256": "a0058f0028b2c89d7aaab9d9746deb28df74a3c5c648cd505de8378ef2d6f5e1"
       },
       "lib/x86_64-unknown-linux-gnu/libsherpa-onnx-cxx-api.so": {
         "size": 261792,

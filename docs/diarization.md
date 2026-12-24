@@ -107,6 +107,8 @@ Parakeet. The container has no network, a read-only root, two CPUs and 2 GiB RAM
 The shared checker requires two voices, at least 98% frozen-word agreement and
 turn boundaries within 160 ms. It also checks cache reuse and the production
 queue, including keeping a typed speaker name and capture bytes on retry.
+`live_probe.py` checks live labels with the real model: a reader who returns after
+more than a whole window of someone else keeps the same number.
 
 `tests/ui/diarization-models.py`, through `build-aux/ux-screenshot.sh`, drives the
 real model store against tiny loopback fixture weights. Only its native
