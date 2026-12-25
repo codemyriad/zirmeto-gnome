@@ -31,10 +31,11 @@ class DiarizationModels(SpeechModels):
     pin = nemotron_model
     invalid_notice = removed_notice = None
 
-    def __init__(self, bundle, changed, *, store, client_factory=DiarizationProbe, defer_inspect=False):
+    def __init__(
+        self, bundle, changed, *, store, client_factory=DiarizationProbe, defer_inspect=False, speed_store=None
+    ):
         self.bundle = bundle
         self._probe = None
-        self._factor = 0.05
         super().__init__(
             "whistle",
             lambda _value: None,
@@ -43,7 +44,10 @@ class DiarizationModels(SpeechModels):
             client_factory=client_factory,
             cohere_available=lambda: False,
             defer_inspect=defer_inspect,
+            speed_store=speed_store,
         )
+        # Keep __init__ free of disk I/O (safe on GTK startup); _inspect() and request() load off-thread.
+        self._factor = self.speed_store.get_cached(self.pin.MODEL_ID, default=0.05)
 
     def snapshot(self):
         state = super().snapshot()
@@ -83,6 +87,7 @@ class DiarizationModels(SpeechModels):
 
     def _inspect(self):
         super()._inspect()
+        self._factor = self.speed_store.get(self.pin.MODEL_ID, default=0.05)
         if not self.store._directory(self.pin.MODEL_ID, self.pin.REVISION).exists():
             self._change(downloaded=False, ready=False)
 
@@ -138,6 +143,7 @@ class DiarizationModels(SpeechModels):
             if model is None:
                 self._invalid()
                 return None
+            self._factor = self.speed_store.get(self.pin.MODEL_ID, default=self._factor)
             return dict(
                 modelPath=str(model),
                 runtimePath=str(runtime_path()),
@@ -150,7 +156,9 @@ class DiarizationModels(SpeechModels):
         import math
 
         if type(factor) in (int, float) and math.isfinite(factor) and factor > 0:
-            self._factor = factor
+            updated = self.speed_store.record(self.pin.MODEL_ID, factor)
+            if updated is not None:
+                self._factor = updated
 
     def close(self):
         super().close()

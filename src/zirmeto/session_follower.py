@@ -313,6 +313,17 @@ class _SpanBuffer:
             self.base += drop
 
 
+def _knots_prefix_preserved(old_knots, new_knots) -> bool:
+    """True when `new_knots` only extends (or keeps) `old_knots` without altering any earlier knot."""
+    if old_knots is None:
+        return new_knots is None
+    if new_knots is None:
+        return False
+    old_j, old_p = old_knots
+    new_j, new_p = new_knots
+    return len(new_j) >= len(old_j) and new_j[: len(old_j)] == old_j and new_p[: len(old_p)] == old_p
+
+
 class _IncrementalSpanMapping:
     """O(1)-per-anchor incremental clock mapping matching `mixdown.Mapping` bit-for-bit."""
 
@@ -324,6 +335,7 @@ class _IncrementalSpanMapping:
         self.origin = mixdown.frame(start_ms_local, RATE_48K)
         self.shift = self.origin
         self._raw_count = 0
+        self._raw_anchors: list[tuple[int, int]] = []
         self._last_raw: tuple[int, int] | None = None
         self._kept_raw: list[tuple[int, int]] = []
         self.j_list: list[float] = []
@@ -370,6 +382,11 @@ class _IncrementalSpanMapping:
         from .library_v2 import mixdown
 
         self._raw_count = len(anchors)
+        self._raw_anchors = [
+            (item[0], item[1])
+            for item in anchors
+            if isinstance(item, (list, tuple)) and len(item) == 2 and type(item[0]) is int and type(item[1]) is int
+        ]
         self._last_raw = (
             (anchors[-1][0], anchors[-1][1])
             if anchors and isinstance(anchors[-1], (list, tuple)) and len(anchors[-1]) == 2
@@ -392,53 +409,63 @@ class _IncrementalSpanMapping:
         self.p_list = [self.origin + (t - self._at_zero) * RATE_48K for _, t in knots]
         self._refresh_knots_snapshot()
 
-    def sync(self, anchors, count: int) -> None:
-        """Synchronize mapping against `anchors[:count]` in O(1) when monotonically appended."""
+    def _prefix_raw_matches(self, anchors, length: int) -> bool:
+        if length != len(self._raw_anchors):
+            return False
+        for idx in range(length):
+            item = anchors[idx]
+            if not isinstance(item, (list, tuple)) or len(item) != 2 or (item[0], item[1]) != self._raw_anchors[idx]:
+                return False
+        return True
+
+    def sync(self, anchors, count: int) -> bool:
+        """Synchronize mapping against `anchors[:count]`.
+
+        Returns True when any previously synced knot/mapping changed retroactively
+        (i.e. anything other than extending an unchanged knot prefix).
+        """
+        old_knots = self.knots_snapshot
         if count == 0:
             if self._raw_count != 0:
                 self._raw_count = 0
+                self._raw_anchors.clear()
                 self._last_raw = None
                 self._kept_raw.clear()
                 self.j_list.clear()
                 self.p_list.clear()
                 self._at_zero = None
                 self.knots_snapshot = None
-            return
-        if count == self._raw_count:
-            tail = anchors[count - 1]
-            if isinstance(tail, (list, tuple)) and len(tail) == 2 and (tail[0], tail[1]) == self._last_raw:
-                return
-        if count > self._raw_count:
-            prefix_ok = self._raw_count == 0
-            if not prefix_ok:
-                prev = anchors[self._raw_count - 1]
-                prefix_ok = isinstance(prev, (list, tuple)) and len(prev) == 2 and (prev[0], prev[1]) == self._last_raw
-            if prefix_ok:
-                prev_key = self._last_raw
-                monotonic = True
-                parsed_new = []
-                for item in anchors[self._raw_count : count]:
-                    if (
-                        isinstance(item, (list, tuple))
-                        and len(item) == 2
-                        and type(item[0]) is int
-                        and type(item[1]) is int
-                        and 0 <= item[0] <= 2**63
-                        and 0 <= item[1] <= 2**63
-                    ):
-                        pair = (item[0], item[1])
-                        if prev_key is not None and pair < prev_key:
-                            monotonic = False
-                            break
-                        prev_key = pair
-                        parsed_new.append(pair)
-                if monotonic:
-                    for index, ns in parsed_new:
-                        self._append_valid(index, ns)
-                    self._raw_count = count
-                    self._last_raw = prev_key
-                    return
+            return not _knots_prefix_preserved(old_knots, self.knots_snapshot)
+        if count == self._raw_count and self._prefix_raw_matches(anchors, count):
+            return False
+        if count > self._raw_count and self._prefix_raw_matches(anchors, self._raw_count):
+            prev_key = self._last_raw
+            monotonic = True
+            parsed_new = []
+            for item in anchors[self._raw_count : count]:
+                if (
+                    isinstance(item, (list, tuple))
+                    and len(item) == 2
+                    and type(item[0]) is int
+                    and type(item[1]) is int
+                    and 0 <= item[0] <= 2**63
+                    and 0 <= item[1] <= 2**63
+                ):
+                    pair = (item[0], item[1])
+                    if prev_key is not None and pair < prev_key:
+                        monotonic = False
+                        break
+                    prev_key = pair
+                    parsed_new.append(pair)
+            if monotonic:
+                for index, ns in parsed_new:
+                    self._append_valid(index, ns)
+                self._raw_count = count
+                self._raw_anchors.extend(parsed_new)
+                self._last_raw = prev_key
+                return not _knots_prefix_preserved(old_knots, self.knots_snapshot)
         self._rebuild(anchors[:count])
+        return not _knots_prefix_preserved(old_knots, self.knots_snapshot)
 
     def source(self, positions):
         import numpy as np
@@ -490,6 +517,7 @@ class _PrefixCheckpoint:
     detector_state: object
     gate_state: object
     open_start: int | None
+    spans_prov: object = None
 
 
 class TrackFollower:
@@ -571,9 +599,28 @@ class TrackFollower:
         self._open_pieces: list = []
         self._block_hashes: list[bytes] = []
         self._latest_checkpoint: _PrefixCheckpoint | None = None
+        self._segment_cache: dict[tuple[int, int], tuple[str, str]] = {}
+        self._cache_model: str | None = None
+        self._cache_style: str | None = None
 
         # Bounded queue of closed segments awaiting ASR (typically length 0 or 1).
         self.ready_segments: deque[_ReadySegment] = deque()
+
+    def record_segment_cache(
+        self,
+        start_sample: int,
+        end_sample: int,
+        cache_key: str,
+        input_sha256: str,
+        *,
+        model_identity: str,
+        transcript_style: str | None = None,
+    ) -> None:
+        if self._cache_model != model_identity or self._cache_style != transcript_style:
+            self._segment_cache.clear()
+            self._cache_model = model_identity
+            self._cache_style = transcript_style
+        self._segment_cache[(int(start_sample), int(end_sample))] = (cache_key, input_sha256)
 
     def _reset_sealed_span_caches(self) -> None:
         self._inspected_spans.clear()
@@ -616,6 +663,30 @@ class TrackFollower:
                     self.prefix_invalidated = True
         if offset_changed or len(self._rows) < self._sealed_span_count:
             self._reset_sealed_span_caches()
+        # Check whether any already-consumed span had its clock anchors retroactively altered.
+        if self._span_buffers:
+            for idx, row in enumerate(self._rows):
+                fname = row.get("file")
+                if not isinstance(fname, str):
+                    continue
+                buf = self._span_buffers.get(fname)
+                if buf is None or buf.read_cursor <= 0:
+                    continue
+                mapping = self._span_mappings.get(fname)
+                if mapping is None or mapping._raw_count == 0:
+                    continue
+                anchors = row.get("clockAnchors") if isinstance(row.get("clockAnchors"), list) else []
+                span_ended = (
+                    self._session_ended or self._track_ended or bool(row.get("ended")) or (idx < len(self._rows) - 1)
+                )
+                effective_count = len(anchors) if span_ended else (len(anchors) - 1 if len(anchors) >= 2 else 0)
+                if (
+                    effective_count < mapping._raw_count or not mapping._prefix_raw_matches(anchors, mapping._raw_count)
+                ) and mapping.sync(anchors, effective_count):
+                    self.prefix_invalidated = True
+                    self.unsupported = True
+                    self._reset_sealed_span_caches()
+                    break
         new_ownership = ownership_windows(self.kind, events) if self.offset_ms is not None else None
         if new_ownership != self._ownership or offset_changed:
             new_mask = FrameMask(new_ownership, RATE_16K, self.origin_16k / 16)
@@ -892,8 +963,14 @@ class TrackFollower:
                 continue
 
             # Clock-anchored native span.
+            buf = self._span_buffers.get(span["file"])
+            had_consumed = buf is not None and buf.read_cursor > 0
             if span["ended"]:
-                mapping.sync(anchors, len(anchors))
+                if mapping.sync(anchors, len(anchors)) and had_consumed:
+                    self.prefix_invalidated = True
+                    self.unsupported = True
+                    self.detach_diarization_stager()
+                    return None, 0, False
                 self._plan_specs.append((span, mapping, committed))
                 span_start = float(mapping.shift) if mapping.knots is None else float(mapping.end(0))
                 if last_start_48k is not None and span_start < last_start_48k:
@@ -917,7 +994,11 @@ class TrackFollower:
             else:
                 # Live anchored span: only anchors[:-1] are permanently fixed.
                 fixed_count = len(anchors) - 1 if len(anchors) >= 2 else 0
-                mapping.sync(anchors, fixed_count)
+                if mapping.sync(anchors, fixed_count) and had_consumed:
+                    self.prefix_invalidated = True
+                    self.unsupported = True
+                    self.detach_diarization_stager()
+                    return None, 0, False
                 if mapping.knots is None:
                     # Wait until at least one 60 s interval is permanently anchored.
                     safe_end = min(safe_end, max(0, shift_48k - 1)) if idx > 0 else 0
@@ -1085,19 +1166,21 @@ class TrackFollower:
                     self._prefix_hash_buf.extend(piece.tobytes())
                     if len(self._prefix_hash_buf) == block_bytes:
                         self._block_hashes.append(hashlib.sha256(self._prefix_hash_buf).digest())
+                        staged_samples = len(self._block_hashes) * PREFIX_BLOCK_SAMPLES
+                        spans_prov = self._build_staged_spans_provenance(staged_samples)
                         stager = self._diarization_stager
-                        if stager is not None:
-                            staged_samples = len(self._block_hashes) * PREFIX_BLOCK_SAMPLES
-                            spans_prov = self._build_staged_spans_provenance(staged_samples)
-                            if spans_prov is None or not stager.append_block(
+                        if stager is not None and (
+                            spans_prov is None
+                            or not stager.append_block(
                                 self._prefix_hash_buf,
                                 origin_16k=self.origin_16k,
                                 samples=staged_samples,
                                 ownership_windows=self._ownership,
                                 spans=spans_prov,
                                 estimated_total_ms=self._last_total_end_ms,
-                            ):
-                                self.detach_diarization_stager()
+                            )
+                        ):
+                            self.detach_diarization_stager()
                         self._prefix_hash_buf.clear()
                         self._latest_checkpoint = _PrefixCheckpoint(
                             block_count=len(self._block_hashes),
@@ -1110,6 +1193,7 @@ class TrackFollower:
                             detector_state=self._detector.snapshot(),
                             gate_state=self._gate.snapshot(),
                             open_start=self._open_start,
+                            spans_prov=spans_prov,
                         )
                 elif self._diarization_stager is not None:
                     self.detach_diarization_stager()
@@ -1209,14 +1293,29 @@ class TrackFollower:
             return True
         return False
 
-    def export_prefix(self):
+    def export_prefix(self, *, session_dir: str | None = None):
         from .speech_pipeline import PREFIX_BLOCK_SAMPLES, SegmentationPrefix
 
         cp = self._latest_checkpoint
         if self.prefix_invalidated or self.unsupported or cp is None:
             return None
+        prefix_samples = cp.block_count * PREFIX_BLOCK_SAMPLES
+        spans = cp.spans_prov
+        if (
+            isinstance(spans, tuple)
+            and len(spans) == 3
+            and isinstance(spans[0], list)
+            and type(spans[1]) is int
+            and isinstance(spans[2], tuple)
+        ):
+            spans = (*spans[0][: spans[1]], *spans[2])
+        cached_segments = tuple(
+            (start, end, cache_key, input_sha256)
+            for (start, end), (cache_key, input_sha256) in self._segment_cache.items()
+            if end <= prefix_samples
+        )
         return SegmentationPrefix(
-            samples=cp.block_count * PREFIX_BLOCK_SAMPLES,
+            samples=prefix_samples,
             block_hashes=tuple(self._block_hashes[: cp.block_count]),
             ownership_windows=cp.ownership_windows,
             offset_ms=cp.offset_ms,
@@ -1227,6 +1326,12 @@ class TrackFollower:
             meter_codes=bytes(self._meter.codes[: cp.meter_code_count]),
             closed_ranges=tuple(dict(r) for r in self._closed_ranges[: cp.closed_range_count]),
             open_start=cp.open_start,
+            session_dir=session_dir,
+            origin_16k=self.origin_16k,
+            spans=spans,
+            cached_segments=cached_segments,
+            cache_model=self._cache_model,
+            cache_style=self._cache_style,
         )
 
 
@@ -1510,15 +1615,24 @@ class SessionFollower:
             and np.isfinite(samples).all()
             and recognition_cache.is_valid_model_identity(self.model_identity)
         ):
-            key = recognition_cache.samples_key(
-                self.model_identity, samples, getattr(self.model, "transcript_style", None)
-            )
+            style = getattr(self.model, "transcript_style", None)
+            input_sha256 = hashlib.sha256(samples.tobytes()).hexdigest()
+            key = recognition_cache.segment_key(self.model_identity, input_sha256, len(samples), style)
             if key not in self._cached_keys:
                 raw = transcribe_raw(self.model, samples)
                 if recognition_cache.valid_entry(key, raw):
                     self._cached_keys.add(key)
                     self.segments_decoded += 1
                     self.on_cache_entry(dict(raw, key=key))
+            if key in self._cached_keys:
+                chosen.record_segment_cache(
+                    ready.start_sample,
+                    ready.end_sample,
+                    key,
+                    input_sha256,
+                    model_identity=self.model_identity,
+                    transcript_style=style,
+                )
             if key in self._cached_keys and self.on_segment is not None:
                 segment = dict(
                     key=key,
@@ -1542,7 +1656,7 @@ class SessionFollower:
     def export_prefixes(self) -> dict:
         prefixes = {}
         for track in self.tracks.values():
-            prefix = track.export_prefix()
+            prefix = track.export_prefix(session_dir=self.resolved_dir)
             if prefix is None:
                 continue
             prefixes[(self.resolved_dir, track.track_id)] = prefix
@@ -1674,7 +1788,7 @@ def run_follow_loop(
         if warm_diarizer is not None:
             warm_diarizer.close()
 
-    def maybe_prewarm_diarizer() -> bool:
+    def maybe_prewarm_diarizer(*, for_final: bool = False) -> bool:
         """Yield to controls and speech after loading or validating the model."""
         nonlocal warm_attempted
         if (
@@ -1688,7 +1802,13 @@ def run_follow_loop(
         warm_attempted = True
         if engine is not None and engine.diarizer_checked:
             return False
-        loaded = warm_diarizer.warm(diarization_options)
+        from .speech_threads import final_diarization_threads
+        from .worker_diarization import WarmDiarizer
+
+        if isinstance(warm_diarizer, WarmDiarizer) and (engine is None or for_final):
+            loaded = warm_diarizer.warm(diarization_options, threads=final_diarization_threads())
+        else:
+            loaded = warm_diarizer.warm(diarization_options)
         if engine is not None:
             engine.diarizer_checked = loaded
             if not loaded:
@@ -1714,7 +1834,7 @@ def run_follow_loop(
             # plus the client's extra second for handoff. Otherwise D24 loads
             # in the pipeline, safely outside the three-second Stop timeout.
             if deadline - time.monotonic() >= 1.0:
-                maybe_prewarm_diarizer()
+                maybe_prewarm_diarizer(for_final=True)
             report = live_report()
             close_engine()
             exported = follower.export_prefixes()
@@ -1800,7 +1920,7 @@ def run_follow_loop(
             # Share one attempt with due windows. After capture and ASR drain,
             # prepare final D24 during publication even if speakers stayed off.
             drained = follower.all_drained()
-            if (engine is None or engine.diarize or drained) and maybe_prewarm_diarizer():
+            if (engine is None or engine.diarize or drained) and maybe_prewarm_diarizer(for_final=drained):
                 continue
             if engine is not None:
                 try:

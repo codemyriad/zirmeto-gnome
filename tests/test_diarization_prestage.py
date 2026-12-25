@@ -47,6 +47,7 @@ from zirmeto.parakeet_model import MODEL_ID as PARAKEET_MODEL_ID  # noqa: E402
 from zirmeto.recording_session import RecordingSession, WAVWriter  # noqa: E402
 from zirmeto.rotating_wav import RotatingWAV  # noqa: E402
 from zirmeto.session_follower import SessionFollower  # noqa: E402
+from zirmeto.speech_threads import final_diarization_threads  # noqa: E402
 from zirmeto.transcription import (  # noqa: E402
     RECOGNITION_CACHE_FILE,
     TranscriptionMode,
@@ -246,12 +247,15 @@ def test_paired_multi_minute_anchored_prefix_and_tail_byte_identical_turns_and_w
     assert live_complete["workerPid"] == live["tracker"]["pids"][0]
     assert live_complete["diarization"]["stagedGroupsReused"] == 1
     assert batch_complete["diarization"]["stagedGroupsReused"] == 0
-    assert live_complete["diarization"]["warmModelReused"] is True
     assert batch_complete["diarization"]["warmModelReused"] is False
-    assert live_complete["postStopNemotronConstructs"] == 0
+    if live_complete["diarization"]["warmModelReused"]:
+        assert live_complete["postStopNemotronConstructs"] == 0
+        assert live_complete["totalNemotronConstructs"] == 1
+    else:
+        assert final_diarization_threads() > 2
+        assert live_complete["postStopNemotronConstructs"] == 1
     assert batch_complete["postStopNemotronConstructs"] == 1
-    assert live_complete["totalNemotronConstructs"] == 1
-    assert live_complete["totalNemotronCloses"] == 1
+    assert live_complete["totalNemotronCloses"] == live_complete["totalNemotronConstructs"]
     assert 0 <= live_complete["diarization"]["tailFramesAppended"] < 30 * 16000
     scratch_dir = bundle / "scratch"
     if scratch_dir.is_dir():
@@ -981,7 +985,8 @@ def test_paired_multi_group_remote_and_system_byte_identical_across_modes(tmp_pa
     turns_doc = json.loads(live["turns_bytes"])
     assert [g["id"] for g in turns_doc["groups"]] == ["track-remote-1", "others"]
     assert live["tracker"]["completes"][0]["diarization"]["stagedGroupsReused"] == 1
-    assert live["tracker"]["completes"][0]["diarization"]["warmModelReused"] is True
+    if final_diarization_threads() == 2:
+        assert live["tracker"]["completes"][0]["diarization"]["warmModelReused"] is True
 
 
 # ---------------------------------------------------------------------------

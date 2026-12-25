@@ -234,6 +234,8 @@ class _WorkerClient:
             message["diarization"] = self.diarization
         if getattr(self, "recognition_cache", None) is not None:
             message["recognitionCache"] = self.recognition_cache
+        if getattr(self, "initial_realtime_factor", None) is not None:
+            message["initialRealtimeFactor"] = self.initial_realtime_factor
         packet = json.dumps(message).encode() + b"\n"
         if len(packet) > 512 * 1024:
             raise ValueError("Worker request exceeds limit")

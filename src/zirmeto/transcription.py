@@ -20,6 +20,7 @@ from .library import LibraryScanner, library_root, meeting_id, track_identity, t
 from .library_edits import mutation, transaction
 from .live_transcript import LiveSegment, LiveTranscripts, segment_text
 from .meeting_store import atomic_json, read_metadata, saved_transcript, transcript_snapshot, update_metadata
+from .processing_speed import ProcessingSpeedStore
 from .storage_compat import META
 from .strings import text
 from .transcript_publish import TranscriptPublisher
@@ -653,6 +654,7 @@ class TranscriptionQueue:
         follow_poll_interval_ms=50,
         resource_gate=None,
         live_changed=lambda _directory: None,
+        speed_store=None,
     ):
         self.changed, self.finished = changed, finished
         # D-1283: None runs the follower whenever it may (tests, tools); the app passes a
@@ -676,6 +678,14 @@ class TranscriptionQueue:
         self.models = models
         self.diarization_models = diarization_models
         self.voice_models, self.voice_store = voice_models, voice_store
+        if speed_store is not None:
+            self._speed_store = speed_store
+        elif getattr(models, "speed_store", None) is not None:
+            self._speed_store = models.speed_store
+        elif self._explicit_root:
+            self._speed_store = ProcessingSpeedStore(path=None)
+        else:
+            self._speed_store = ProcessingSpeedStore()
         self.client_model = None
         self.preparer = ThreadPoolExecutor(max_workers=1, thread_name_prefix="ct-queue-meta")
         self.executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="ct-transcr")
@@ -1569,6 +1579,44 @@ class TranscriptionQueue:
             if getattr(self._context, "directory", None) == token:
                 self._context.aliases = getattr(self._context, "aliases", frozenset()) | merged
 
+    def _estimate_initial_eta(self, meeting, directory: Path, selected_model: str | None) -> int | None:
+        """Compute immediate initial ETA (minutes) from uncached audio duration and persisted speeds."""
+        tracks = getattr(meeting, "tracks", ()) or ()
+        audio_seconds = 0.0
+        for track in tracks:
+            frames = getattr(track, "frames", 0) or 0
+            rate = getattr(track, "sample_rate", 0) or 0
+            if frames > 0 and rate > 0:
+                audio_seconds += frames / rate
+        if audio_seconds <= 0.0:
+            duration_ms = max(0, int(getattr(meeting, "duration_ms", 0) or 0))
+            if duration_ms <= 0:
+                return None
+            audio_seconds = duration_ms / 1000.0
+        cached_seconds = 0.0
+        live_segments, _cursor, _reset = self.live.since(directory)
+        live_keys = {seg.key for seg in live_segments}
+        if live_keys and selected_model and recognition_cache.present(directory):
+            cache_model = recognition_cache_model(selected_model, self.bundle)
+            if recognition_cache.is_valid_model_identity(cache_model):
+                entries = recognition_cache.read(directory / RECOGNITION_CACHE_FILE, cache_model)
+                cached_seconds = (
+                    sum(entry["sampleCount"] for key, entry in entries.items() if key in live_keys) / 16000.0
+                )
+        uncached_seconds = max(0.0, audio_seconds - cached_seconds)
+        asr_factor = self._speed_store.get(selected_model)
+        extra_seconds = 0.0
+        diar_ready = self.diarization_models is not None and (
+            self.diarization_models.snapshot().get("ready") if hasattr(self.diarization_models, "snapshot") else True
+        )
+        if diar_ready:
+            diar_duration_s = max(0, int(getattr(meeting, "duration_ms", 0) or 0)) / 1000.0 or audio_seconds
+            diar_factor = getattr(self.diarization_models, "_factor", 0.05)
+            if type(diar_factor) in (int, float) and math.isfinite(diar_factor) and diar_factor > 0:
+                extra_seconds = diar_duration_s * diar_factor
+        total_seconds = uncached_seconds * asr_factor + extra_seconds
+        return math.ceil(total_seconds / 60) if total_seconds > 0 else 0
+
     def _mark_queued_locked(self, raw_directory, canonical, resume):
         self._check_open()
         self._record_job_alias(raw_directory, canonical)
@@ -1618,12 +1666,13 @@ class TranscriptionQueue:
         partial_style = tx.pop("partialStyle", prior.get("jobStyle"))
         reset_partial = prior["status"] == "failed" and partial_style != tx.get("jobStyle")
         metadata = dict(metadata, transcript=tx)
+        initial_eta = self._estimate_initial_eta(meeting, directory, tx["queuedModel"])
         if root_for(directory) is not None and meeting.published_file is None:
             if meeting.capture_state in ("completed", "interrupted"):
                 update_metadata(
                     directory,
                     transcript=dict(metadata["transcript"], status="queued", reference=REFERENCE),
-                    etaMinutes=None,
+                    etaMinutes=initial_eta,
                     error=None,
                     before_commit=self._check_open,
                     transient=True,
@@ -1667,7 +1716,7 @@ class TranscriptionQueue:
             directory,
             transcript=dict(metadata["transcript"], status="queued", reference=REFERENCE),
             transient=True,
-            etaMinutes=None,
+            etaMinutes=initial_eta,
             error=None,
             before_commit=self._check_open,
         )
@@ -1678,12 +1727,19 @@ class TranscriptionQueue:
         # starts (_retained_count), not from these words: a published meeting shows
         # its file's words. An explicit retry follows the same rule as auto-resume.
         meeting = next(m for m in scanner.scan(changed_directories={canonical}).meetings if m.directory == canonical)
-        if meeting.words or recognition_cache.present(canonical):
+        is_resuming = bool(meeting.words) or recognition_cache.present(canonical)
+        if initial_eta is not None or is_resuming:
             # D121 (D-1411): Resume says Resuming from the first frame, before the job starts.
             with self.lock:
                 for key in (raw_directory, canonical):
-                    if (queued := self._progress.get(key)) is not None and not queued.resuming:
-                        self._progress[key] = replace(queued, resuming=True)
+                    if (queued := self._progress.get(key)) is not None:
+                        updated_queued = replace(
+                            queued,
+                            resuming=queued.resuming or is_resuming,
+                            eta_minutes=initial_eta if queued.eta_minutes is None else queued.eta_minutes,
+                        )
+                        if updated_queued != queued:
+                            self._progress[key] = updated_queued
         return meeting, metadata
 
     def _prepared(self, directory, future):
@@ -1891,12 +1947,14 @@ class TranscriptionQueue:
         # D121 (D-1411): kept words or a warm recognition cache make this a resume:
         # "Resuming", and Audio done never drops back to 0:00 above Words so far.
         resuming = bool(meeting.words) or recognition_cache.present(directory)
+        queued_model = metadata["transcript"].get("queuedModel")
+        initial_eta = self._estimate_initial_eta(meeting, directory, queued_model)
         run_progress = TranscriptionProgress(
             step="reading",
             fraction=0.02,
             audio_done_ms=min(duration_ms, initial_done_ms) if duration_ms > 0 else initial_done_ms,
             words_so_far=len(meeting.words),
-            eta_minutes=None,
+            eta_minutes=initial_eta,
             resuming=resuming,
         )
         self._set_progress(directory, run_progress, key=progress_key, notify=False, reset=True)
@@ -1930,7 +1988,7 @@ class TranscriptionQueue:
                 directory,
                 transcript=dict(status="running", reference=REFERENCE, model=tag, **job),
                 transient=True,
-                etaMinutes=None,
+                etaMinutes=initial_eta,
                 error=None,
                 before_commit=self._check_open,
             )
@@ -2102,9 +2160,13 @@ class TranscriptionQueue:
         self.client.recognition_cache = (
             dict(path=str(directory / RECOGNITION_CACHE_FILE), model=cache_model) if cache_model else None
         )
+        worker_ready = getattr(self.client, "ready", None)
+        worker_backend = worker_ready.get("backend") if isinstance(worker_ready, dict) else None
+        self.client.initial_realtime_factor = self._speed_store.get(self.client_model, worker_backend)
         turn_groups = {}
         reused_groups = set()
         recognised_summary = None
+        measured_asr_factor = None
         replacement = job.get("replacingDefault") is True
         recognised_names = {}
         sources = {}
@@ -2173,7 +2235,7 @@ class TranscriptionQueue:
             return 0.90 + (speakers_end - 0.90) * (done_ms / total_ms)
 
         def progress(value):
-            nonlocal recognised_summary
+            nonlocal recognised_summary, measured_asr_factor
             if self.closed or directory in self._cancelled_meetings or directory in self._stopping_meetings:
                 raise CancelledError()
             if "cacheEntry" in value:
@@ -2248,6 +2310,9 @@ class TranscriptionQueue:
                 )
                 return
             if msg_type == "progress":
+                factor = value.get("realtimeFactor")
+                if type(factor) in (int, float) and math.isfinite(factor) and factor > 0:
+                    measured_asr_factor = float(factor)
                 track_id = value["trackId"]
                 track = by_track[track_id]
                 for word in value["words"]:
@@ -2324,6 +2389,13 @@ class TranscriptionQueue:
             if not self.closed and directory not in self._cancelled_meetings:
                 flush_cache()
             self._check_open()
+            asr_factor = measured_asr_factor
+            if asr_factor is None and isinstance(complete, dict):
+                candidate = complete.get("realtimeFactor")
+                if type(candidate) in (int, float) and math.isfinite(candidate) and candidate > 0:
+                    asr_factor = float(candidate)
+            if self.client_model and asr_factor is not None:
+                self._speed_store.record(self.client_model, asr_factor, backend=worker_backend)
             if diarization is not None and complete.get("diarization"):
                 from .diarization import apply_transcript, voice_source
                 from .worker_diarization import FORMAT, valid_group

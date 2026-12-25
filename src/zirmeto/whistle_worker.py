@@ -256,6 +256,7 @@ def main(bundle):
                             detector=detector,
                             prefix_store=prefix_store,
                             on_prefix_mismatch=lambda tr: discard_staged_for_track(diarization_store, tr),
+                            initial_realtime_factor=message.get("initialRealtimeFactor"),
                         )
                     finally:
                         prefix_store.clear()

@@ -30,7 +30,8 @@ from dataclasses import dataclass
 # Rolling window and hop of the live Sortformer pass, in 16 kHz samples. The
 # overlap (window − hop) is what ties one window's speakers to the next.
 RATE = 16000
-WINDOW_SAMPLES = 28 * RATE
+# Capped at <= 27.19 s (435,040 samples at 16 kHz) to match iOS/Android and stay within one native Sortformer call.
+WINDOW_SAMPLES = 435_040
 HOP_SAMPLES = 14 * RATE
 # A runtime that remembers speakers saves its memory only after pieces of this length: with 14 s pieces one person
 # sometimes got a second number. Halfway through a piece a call labels the audio so far and its memory is dropped.

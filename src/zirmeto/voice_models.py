@@ -69,9 +69,26 @@ class VoiceJobClient(VoiceProbe):
 class VoiceModels(DiarizationModels):
     pin = campplus_model
 
-    def __init__(self, bundle, changed, *, store, enabled=lambda: True, client_factory=VoiceProbe, defer_inspect=False):
+    def __init__(
+        self,
+        bundle,
+        changed,
+        *,
+        store,
+        enabled=lambda: True,
+        client_factory=VoiceProbe,
+        defer_inspect=False,
+        speed_store=None,
+    ):
         self.enabled = enabled
-        super().__init__(bundle, changed, store=store, client_factory=client_factory, defer_inspect=defer_inspect)
+        super().__init__(
+            bundle,
+            changed,
+            store=store,
+            client_factory=client_factory,
+            defer_inspect=defer_inspect,
+            speed_store=speed_store,
+        )
 
     def _supported(self, info):
         return (

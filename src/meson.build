@@ -250,6 +250,7 @@ talk_sources = files(
   'zirmeto/screenshot.py',
   'zirmeto/player.py',
   'zirmeto/placement.py',
+  'zirmeto/processing_speed.py',
   'zirmeto/folder_player.py',
   'zirmeto/recorder.py',
   'zirmeto/native_recorder.py',

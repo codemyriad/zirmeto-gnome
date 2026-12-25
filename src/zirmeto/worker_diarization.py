@@ -47,6 +47,7 @@ class WarmDiarizer:
         self.runtime_path: str | None = None
         self.model_sig: tuple | None = None
         self.runtime_sig: tuple | None = None
+        self.threads: int | None = None
 
     def _signatures_match(self, model_path: str, runtime_path: str, model_sig, runtime_sig) -> bool:
         if model_sig is not None and not model_signature_matches(model_path, model_sig):
@@ -56,10 +57,10 @@ class WarmDiarizer:
     def revalidate(self, options, *, statvfs=None, mem_available=None) -> bool:
         """Check a carried handle even when live work is disabled. Never load a model here."""
         return self.model is not None and self.warm(
-            options, statvfs=statvfs, mem_available=mem_available, allow_load=False
+            options, statvfs=statvfs, mem_available=mem_available, allow_load=False, threads=self.threads
         )
 
-    def warm(self, options, *, statvfs=None, mem_available=None, allow_load=True) -> bool:
+    def warm(self, options, *, statvfs=None, mem_available=None, allow_load=True, threads: int | None = None) -> bool:
         from .scratch_budget import live_recordings, shortfall
 
         if not isinstance(options, dict):
@@ -76,10 +77,12 @@ class WarmDiarizer:
         if shortfall(0, scratch=options.get("scratch"), statvfs=statvfs, recordings=live_recordings(options)):
             self.close()
             return False
+        requested_threads = 2 if threads is None else int(threads)
         if (
             self.model is not None
             and self.model_path == model_path
             and self.runtime_path == runtime_path
+            and (threads is None or self.threads == requested_threads)
             and self._signatures_match(model_path, runtime_path, self.model_sig, self.runtime_sig)
         ):
             return True
@@ -89,7 +92,7 @@ class WarmDiarizer:
         try:
             from .nemotron import Nemotron
 
-            instance = Nemotron(model_path, runtime_path)
+            instance = Nemotron(model_path, runtime_path, requested_threads)
         except Exception:
             return False
         self.model = instance
@@ -97,14 +100,16 @@ class WarmDiarizer:
         self.runtime_path = runtime_path
         self.model_sig = getattr(instance, "_model_sig", None)
         self.runtime_sig = getattr(instance, "_runtime_sig", None)
+        self.threads = int(getattr(instance, "threads", requested_threads))
         return True
 
-    def take(self, options):
+    def take(self, options, *, threads: int | None = None):
         instance, self.model = self.model, None
         model_path, self.model_path = self.model_path, None
         runtime_path, self.runtime_path = self.runtime_path, None
         model_sig, self.model_sig = self.model_sig, None
         runtime_sig, self.runtime_sig = self.runtime_sig, None
+        instance_threads, self.threads = self.threads, None
         if instance is None:
             return None
         if (
@@ -113,6 +118,7 @@ class WarmDiarizer:
             and runtime_path == options.get("runtimePath")
             and model_path is not None
             and runtime_path is not None
+            and (threads is None or instance_threads == int(threads))
             and self._signatures_match(model_path, runtime_path, model_sig, runtime_sig)
         ):
             return instance
@@ -126,6 +132,7 @@ class WarmDiarizer:
         self.runtime_path = None
         self.model_sig = None
         self.runtime_sig = None
+        self.threads = None
         if instance is not None:
             with contextlib.suppress(Exception):
                 instance.close()
@@ -337,18 +344,15 @@ def run(tracks, options, notify, *, statvfs=None, diarization_store=None, warm_d
                         elif frames < 3200:
                             turns, reused = [], False
                         else:
+                            target_threads = final_diarization_threads()
                             if model is None and warm_diarizer is not None:
-                                model = warm_diarizer.take(options)
+                                model = warm_diarizer.take(options, threads=target_threads)
                                 if model is not None:
                                     warm_model_reused = True
                             if model is None:
                                 from .nemotron import Nemotron
 
-                                # Only a fresh session can change thread count. Reuse an
-                                # already warm live session without reloading the model.
-                                model = Nemotron(
-                                    options["modelPath"], options["runtimePath"], final_diarization_threads()
-                                )
+                                model = Nemotron(options["modelPath"], options["runtimePath"], target_threads)
                             import numpy as np
 
                             # Mapping stays owned by this block, and all C pointers
