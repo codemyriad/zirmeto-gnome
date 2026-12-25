@@ -569,7 +569,7 @@ def _masked_tail_chunks(tail_iter, after_mask, start_cursor):
             local_cursor += len(block)
 
 
-def _segment_ranges_with_prefix_detail(track, detector, meter, offset, heartbeat=None, *, prefix=None):
+def _segment_ranges_with_prefix_detail(track, detector, meter, offset, heartbeat=None, *, prefix=None, clock=None):
     """Plan segments, reusing a cryptographically verified SegmentationPrefix when exact.
 
     When `prefix` carries raw on-disk WAV span provenance (`spans`, `session_dir`,
@@ -647,6 +647,8 @@ def _segment_ranges_with_prefix_detail(track, detector, meter, offset, heartbeat
             samples=prefix.samples,
             ownership_windows=prefix.ownership_windows,
             spans=prefix.spans,
+            heartbeat=heartbeat,
+            clock=clock,
         )
         if verified is None:
             meter.codes.clear()
@@ -707,10 +709,10 @@ def _segment_ranges_with_prefix_detail(track, detector, meter, offset, heartbeat
         return ranges, True, None
 
 
-def segment_ranges_with_prefix(track, detector, meter, offset, heartbeat=None, *, prefix=None):
+def segment_ranges_with_prefix(track, detector, meter, offset, heartbeat=None, *, prefix=None, clock=None):
     """Plan segments, reusing a cryptographically verified SegmentationPrefix when exact."""
     ranges, reused, tail_plan = _segment_ranges_with_prefix_detail(
-        track, detector, meter, offset, heartbeat, prefix=prefix
+        track, detector, meter, offset, heartbeat, prefix=prefix, clock=clock
     )
     _TAIL_PLAN_TLS.value = tail_plan
     return ranges, reused
@@ -951,10 +953,6 @@ def process_tracks(
         if (o, s["startSample"], s["endSample"]) in verified_hits
     )
     remaining = max(0.0, total_plan_seconds - verified_hit_seconds)
-    unverified_cached_seconds = 0.0
-    if cache_enabled and cached_segments and remaining > 0:
-        total_cache_seconds = sum(entry["sampleCount"] for entry in cached_segments.values()) / RATE
-        unverified_cached_seconds = min(remaining, max(0.0, total_cache_seconds - verified_hit_seconds))
 
     if (
         type(initial_realtime_factor) in (int, float)
@@ -970,8 +968,7 @@ def process_tracks(
 
     def eta():
         factor = elapsed / processed if processed else initial_factor
-        effective_remaining = max(0.0, remaining - unverified_cached_seconds)
-        return math.ceil((effective_remaining * factor + extra_seconds) / 60)
+        return math.ceil((remaining * factor + extra_seconds) / 60)
 
     notify(
         "planned",
@@ -998,7 +995,7 @@ def process_tracks(
     }
 
     def recognise(order, track, segment, offset, samples, audio_end):
-        nonlocal elapsed, processed, remaining, unverified_cached_seconds
+        nonlocal elapsed, processed, remaining
         samples = np.asarray(samples, dtype="<f4")
         input_hash = hashlib.sha256(samples.tobytes()).hexdigest()
         presence = track.get("sessionPresence")
@@ -1028,8 +1025,6 @@ def process_tracks(
             if cache_enabled and cache.valid_entry(cache_key, fresh[0]):
                 cached_segments[cache_key] = fresh[0]
                 notify("planning", trackId=track["id"], cacheEntry=dict(fresh[0], key=cache_key))
-        else:
-            unverified_cached_seconds = max(0.0, unverified_cached_seconds - seconds)
         remaining = max(0, remaining - seconds)
         factor = (elapsed / processed) if processed > 0 else None
         # D63 #3: a word outside its track's presence is never written, on either

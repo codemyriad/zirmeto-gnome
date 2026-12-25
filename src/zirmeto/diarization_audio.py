@@ -316,6 +316,8 @@ def _verify_wav_pcm_prefix(
     expected_sha256: str,
     *,
     require_exact_frames: bool,
+    heartbeat=None,
+    clock=None,
 ) -> int | None:
     """Verify WAV header geometry and SHA-256 over PCM payload [44, 44 + consumed_frames * align)."""
     from .session_follower import read_wav_committed
@@ -334,6 +336,8 @@ def _verify_wav_pcm_prefix(
     digest = hashlib.sha256()
     buf = bytearray(262144)
     view = memoryview(buf)
+    clock = clock or time.monotonic
+    last_notice = clock()
     try:
         with regular(dir_fd, safe_name) as (stream, _stat):
             stream.seek(44)
@@ -344,6 +348,9 @@ def _verify_wav_pcm_prefix(
                     return None
                 digest.update(view[:got])
                 remaining -= got
+                if heartbeat is not None and clock() - last_notice >= 1:
+                    heartbeat()
+                    last_notice = clock()
     except (OSError, ValueError):
         return None
     if digest.hexdigest() != expected_sha256:
@@ -463,6 +470,8 @@ def verify_wav_prefix_and_plan_tail(
     samples: int,
     ownership_windows,
     spans: tuple[StagedSpanProvenance, ...],
+    heartbeat=None,
+    clock=None,
 ):
     """Verify raw on-disk WAV PCM SHA-256, clock knots and ownershipWindows over [0, samples).
 
@@ -542,6 +551,8 @@ def verify_wav_prefix_and_plan_tail(
                 sp.consumed_frames,
                 sp.raw_sha256,
                 require_exact_frames=sp.ended,
+                heartbeat=heartbeat,
+                clock=clock,
             )
         finally:
             os.close(dir_fd)
@@ -623,6 +634,8 @@ def verify_wav_prefix_and_plan_tail(
                 sp.consumed_frames,
                 sp.raw_sha256,
                 require_exact_frames=sp.ended,
+                heartbeat=heartbeat,
+                clock=clock,
             )
             if committed is None or committed != final_span.info.frames:
                 return None
@@ -646,7 +659,7 @@ def verify_wav_prefix_and_plan_tail(
     )
 
 
-def _verify_staged_and_plan_tail(track: dict, staged: StagedDiarization):
+def _verify_staged_and_plan_tail(track: dict, staged: StagedDiarization, *, heartbeat=None, clock=None):
     """Strictly verify staged prefix against finalized track/audio/clock/ownership and return tail iterator."""
     if staged.closed or staged.stream is None or staged.samples <= 0 or staged.samples % PREFIX_BLOCK_SAMPLES != 0:
         return None
@@ -663,6 +676,8 @@ def _verify_staged_and_plan_tail(track: dict, staged: StagedDiarization):
         samples=staged.samples,
         ownership_windows=staged.ownership_windows,
         spans=staged.spans,
+        heartbeat=heartbeat,
+        clock=clock,
     )
     if verified is None:
         return None
@@ -736,7 +751,7 @@ def rejoin_with_staged(
 
         verified = None
         try:
-            verified = _verify_staged_and_plan_tail(tracks[0], staged)
+            verified = _verify_staged_and_plan_tail(tracks[0], staged, heartbeat=heartbeat)
             if verified is not None:
                 tail_iter, after_mask = verified
                 last_notice = time.monotonic()

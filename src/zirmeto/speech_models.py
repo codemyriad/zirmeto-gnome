@@ -64,7 +64,10 @@ class SpeechModels:
         self.speed_store = (
             speed_store
             if speed_store is not None
-            else ProcessingSpeedStore(store_root.parent / "processing-speed.json" if store_root is not None else None)
+            else ProcessingSpeedStore(
+                store_root.parent / "processing-speed.json" if store_root is not None else None,
+                defer_load=defer_inspect,
+            )
         )
         self.preference = preference
         self.legacy_whistle = legacy_whistle
@@ -374,6 +377,7 @@ class SpeechModels:
         self._unavailable(cohere_model.MODEL_ID)
 
     def _inspect(self):
+        self.speed_store.load()
         # A busy revision lock or an unwritable About copy should not hide
         # the other model or trigger cleanup of verified weights.
         for inspect, change in (

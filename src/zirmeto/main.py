@@ -298,7 +298,11 @@ class ZirmetoApplication(Adw.Application):
                 from .transcription import bundle_path
 
                 self.diarization_models = DiarizationModels(
-                    bundle_path(), lambda: GLib.idle_add(self._models_changed), store=store, defer_inspect=True
+                    bundle_path(),
+                    lambda: GLib.idle_add(self._models_changed),
+                    store=store,
+                    defer_inspect=True,
+                    speed_store=self.speech_models.speed_store,
                 )
                 from .voice_models import VoiceModels
 
@@ -308,6 +312,7 @@ class ZirmetoApplication(Adw.Application):
                     store=store,
                     enabled=lambda: bool(self.diarization_models.snapshot().get("ready")),
                     defer_inspect=True,
+                    speed_store=self.speech_models.speed_store,
                 )
         self._schedule_startup_fallback(500)
         import threading

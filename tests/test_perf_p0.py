@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
 import threading
 import types
@@ -352,9 +353,70 @@ def test_diarization_models_persists_nemotron_factor_across_instances(tmp_path):
 
     second = DiarizationModels(tmp_path / "bundle", lambda: None, store=store, defer_inspect=True)
     try:
+        # Constructor must not read disk synchronously; serves in-memory default until inspection runs.
+        assert second._factor == pytest.approx(0.05)
+        second._inspect()
         assert second._factor == pytest.approx(expected)
     finally:
         second.close()
+
+
+def test_deferred_speed_store_performs_zero_disk_io_during_construction(tmp_path, monkeypatch):
+    from zirmeto.speech_models import SpeechModels
+
+    store = ModelStore(tmp_path / "models", user_agent="CassiniTalk/test")
+    speed_path = tmp_path / "processing-speed.json"
+    seed = ProcessingSpeedStore(speed_path)
+    seed.record(cohere_model.MODEL_ID, 0.22, backend="vulkan")
+    seed.record(nemotron_model.MODEL_ID, 0.031)
+
+    real_stat = os.stat
+    real_read_text = Path.read_text
+    disk_reads: list[str] = []
+
+    def guarded_stat(path, *args, **kwargs):
+        if Path(path) == speed_path:
+            disk_reads.append("stat")
+        return real_stat(path, *args, **kwargs)
+
+    def guarded_read_text(self, *args, **kwargs):
+        if self == speed_path:
+            disk_reads.append("read_text")
+        return real_read_text(self, *args, **kwargs)
+
+    monkeypatch.setattr(os, "stat", guarded_stat)
+    monkeypatch.setattr(Path, "read_text", guarded_read_text)
+
+    speech = SpeechModels(
+        "",
+        lambda _v: None,
+        lambda: None,
+        store=store,
+        parakeet_available=lambda: False,
+        cohere_available=lambda: False,
+        defer_inspect=True,
+    )
+    diar = DiarizationModels(
+        tmp_path / "bundle",
+        lambda: None,
+        store=store,
+        defer_inspect=True,
+        speed_store=speech.speed_store,
+    )
+    try:
+        # Zero disk I/O during GTK-side construction; in-memory defaults served.
+        assert disk_reads == []
+        assert speech.speed_store.get_cached(cohere_model.MODEL_ID, "vulkan") == pytest.approx(0.1)
+        assert diar._factor == pytest.approx(0.05)
+
+        # Background inspection loads the shared store once and updates persisted factors.
+        diar._inspect()
+        assert disk_reads
+        assert speech.speed_store.get_cached(cohere_model.MODEL_ID, "vulkan") == pytest.approx(0.22)
+        assert diar._factor == pytest.approx(0.031)
+    finally:
+        diar.close()
+        speech.close()
 
 
 def test_planned_eta_subtracts_cached_segments(tmp_path):
@@ -377,7 +439,7 @@ def test_planned_eta_subtracts_cached_segments(tmp_path):
     )
     cold_eta = [p["etaMinutes"] for ev, p in cold_events if ev == "planned"][0]
 
-    # 2) Warm prefix + .recognition-cache.json: prefix segments subtracted -> lower ETA.
+    # 2) Warm prefix + .recognition-cache.json: verified prefix hits subtracted -> lower ETA.
     warm_events = []
     speech_pipeline.process_tracks(
         DeterministicRecognizer("whistle"),
@@ -391,22 +453,226 @@ def test_planned_eta_subtracts_cached_segments(tmp_path):
     )
     warm_eta = [p["etaMinutes"] for ev, p in warm_events if ev == "planned"][0]
 
-    # 3) Cold restart (no prefix) + .recognition-cache.json: cached sampleCount subtracted -> same reduced ETA.
-    resume_events = []
+    assert cold_eta >= 3
+    assert warm_eta < cold_eta
+
+
+def test_populated_cache_with_zero_matching_keys_never_reduces_eta(tmp_path):
+    _session, track, _prefixes, model_id, cache_path, _entries = _make_followed_session(
+        tmp_path,
+        tail_spec=[(1.2, 610.0, 0.3), (0.9, 0.0, 0.0)],
+    )
+    # Overwrite cache with huge stale entries whose keys do not match any audio segment.
+    stale_key = "b" * 64
+    stale_entry = dict(
+        sampleCount=600 * 16000,
+        text="stale",
+        language="en",
+        relativeWords=[dict(startMs=0, endMs=500, text="stale")],
+    )
+    atomic_json(cache_path, recognition_cache.document(model_id, {stale_key: stale_entry}))
+
+    factor = 50.0
+    events = []
     speech_pipeline.process_tracks(
         DeterministicRecognizer("whistle"),
         [track],
         None,
-        lambda ev, **p: resume_events.append((ev, p)),
+        lambda ev, **p: events.append((ev, p)),
         recognition_cache=dict(path=str(cache_path), model=model_id),
         detector=DeterministicDetector(),
         initial_realtime_factor=factor,
     )
-    resume_eta = [p["etaMinutes"] for ev, p in resume_events if ev == "planned"][0]
+    planned_eta = [p["etaMinutes"] for ev, p in events if ev == "planned"][0]
+    progress_etas = [p["etaMinutes"] for ev, p in events if ev == "progress"]
+    assert planned_eta >= 3
+    assert len(progress_etas) >= 2
+    assert progress_etas[0] > 0
 
-    assert cold_eta >= 3
-    assert warm_eta < cold_eta
-    assert resume_eta == warm_eta
+
+def test_clock_knot_correction_invalidates_prefix_and_matches_cold_transcript(tmp_path):
+    """Blocker #1 regression: a 1.5 ms clock-knot edit invalidates prefix/stager and never reuses wrong audio."""
+    from zirmeto.library_publication import capture_parent
+
+    lib = tmp_path / "lib"
+    lib.mkdir()
+    session = RecordingSession(capture_parent(lib), "Knot Correction Test", source="gnome")
+    session.add_track("system", None, "system", 48000, 1, filename="track-system.wav")
+    drift_ppm = 100
+    # 135 s recording with speech bursts in minute 1 and minute 2.
+    spec = [
+        (1.2, 430.0, 0.3),
+        (58.0, 0.0, 0.0),
+        (1.2, 570.0, 0.3),
+        (74.6, 0.0, 0.0),
+    ]
+    pcm = make_speech_pcm16(48000, 1, spec)
+    block_frames = 48000 * 5
+    frame_bytes = 2
+    total_frames = len(pcm) // frame_bytes
+    cursor = 0
+    # Write 125 s so 3 anchors exist (anchors[:-1] = 2 fixed knots covering [0..60 s]).
+    while cursor < 48000 * 125:
+        take = min(block_frames, 48000 * 125 - cursor)
+        chunk = pcm[cursor * frame_bytes : (cursor + take) * frame_bytes]
+        offset_ms = cursor * 1000.0 / 48000.0
+        host_ns = session._native_clock_origin_ns + round(offset_ms * (1_000_000 + drift_ppm))
+        session.append_native("system", chunk, offset_ms, host_ns=host_ns)
+        cursor += take
+    session.checkpoint()
+
+    model_id = "whistle@" + "c" * 64
+    cache_entries: dict[str, dict] = {}
+    scratch_dir = tmp_path / "scratch"
+    scratch_dir.mkdir()
+
+    def on_cache(entry):
+        key = entry["key"]
+        cache_entries[key] = {k: entry[k] for k in ("sampleCount", "text", "language", "relativeWords")}
+
+    follower = session_follower.SessionFollower(
+        session.directory,
+        DeterministicRecognizer("whistle"),
+        model_id,
+        DeterministicDetector(),
+        on_cache_entry=on_cache,
+        diarization_options=dict(scratch=str(scratch_dir)),
+    )
+    assert follower.refresh()
+    while follower.step():
+        pass
+    assert len(cache_entries) >= 1
+    assert follower.export_prefixes()
+    assert follower.staged_diarization_count() == 1
+
+    # Append remaining audio and retroactively apply a 1.5 ms clock correction to anchor[1] in session.json!
+    while cursor < total_frames:
+        take = min(block_frames, total_frames - cursor)
+        chunk = pcm[cursor * frame_bytes : (cursor + take) * frame_bytes]
+        offset_ms = cursor * 1000.0 / 48000.0
+        host_ns = session._native_clock_origin_ns + round(offset_ms * (1_000_000 + drift_ppm))
+        session.append_native("system", chunk, offset_ms, host_ns=host_ns)
+        cursor += take
+    session.checkpoint()
+
+    manifest_path = session.directory / "session.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    track_row = manifest["tracks"][0]
+    anchors = track_row.get("clockAnchors") or track_row["spans"][0]["clockAnchors"]
+    assert len(anchors) >= 3
+    anchors[1][1] += 1_500_000  # +1.5 ms retroactive knot correction
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+
+    # Force mtime/size change detection and refresh follower.
+    follower._manifest_sig = None
+    assert follower.refresh()
+    while follower.step():
+        pass
+    tr = follower.tracks["system"]
+    assert tr.prefix_invalidated is True
+    assert follower.export_prefixes() == {}
+    assert follower.staged_diarization_count() == 0
+
+    # Compare final pipeline output using the follower's cache+prefixes vs a completely cold run.
+    cache_path = session.directory / recognition_cache.FILE
+    atomic_json(cache_path, recognition_cache.document(model_id, cache_entries))
+    track_path = session.directory / "track-system.wav"
+    with wave.open(str(track_path), "rb") as wav:
+        frames = wav.getnframes()
+        rate = wav.getframerate()
+    track = dict(
+        id="track-system.wav",
+        captureTrackId="system",
+        path=str(track_path),
+        sessionDirectory=str(session.directory),
+        offsetMs=0,
+        speaker="others",
+        kind="system",
+        frames=frames,
+        sampleRate=rate,
+        channels=1,
+        clockAnchors=anchors,
+    )
+
+    warm_events = []
+    speech_pipeline.process_tracks(
+        DeterministicRecognizer("whistle"),
+        [track],
+        None,
+        lambda ev, **p: warm_events.append((ev, p)),
+        recognition_cache=dict(path=str(cache_path), model=model_id),
+        detector=DeterministicDetector(),
+        prefix_store=follower.export_prefixes(),
+    )
+    cold_events = []
+    speech_pipeline.process_tracks(
+        DeterministicRecognizer("whistle"),
+        [track],
+        None,
+        lambda ev, **p: cold_events.append((ev, p)),
+        detector=DeterministicDetector(),
+    )
+    warm_words = [w for ev, p in warm_events if ev == "progress" for w in p["words"]]
+    cold_words = [w for ev, p in cold_events if ev == "progress" for w in p["words"]]
+    assert warm_words == cold_words and len(cold_words) >= 4
+
+
+def test_raw_prefix_verification_emits_periodic_heartbeats(tmp_path):
+    """Major #3 regression: raw WAV prefix hashing emits periodic heartbeats on slow I/O."""
+    session = RecordingSession(tmp_path, "Heartbeat Test", source="gnome")
+    session.add_track("microphone", None, "microphone", 48000, 1, filename="track-microphone.wav")
+    # 10 s at 48 kHz mono = 960,000 bytes (> 3 x 256 KiB read chunks).
+    pcm = make_speech_pcm16(48000, 1, [(1.2, 440.0, 0.3), (8.8, 0.0, 0.0)])
+    _append_pcm_chunks(session, "microphone", pcm, rate=48000, channels=1, start_ms=0.0)
+    session.checkpoint()
+
+    model_id = "whistle@" + "d" * 64
+    follower = session_follower.SessionFollower(
+        session.directory,
+        DeterministicRecognizer("whistle"),
+        model_id,
+        DeterministicDetector(),
+        on_cache_entry=lambda _e: None,
+    )
+    assert follower.refresh()
+    while follower.step():
+        pass
+    prefixes = follower.export_prefixes()
+    prefix = next(iter(prefixes.values()))
+    session.finish()
+
+    track_path = session.directory / "track-microphone.wav"
+    with wave.open(str(track_path), "rb") as wav:
+        frames = wav.getnframes()
+        rate = wav.getframerate()
+    track = dict(
+        id="track-microphone.wav",
+        captureTrackId="microphone",
+        path=str(track_path),
+        sessionDirectory=str(session.directory),
+        offsetMs=0,
+        speaker="me",
+        kind="microphone",
+        frames=frames,
+        sampleRate=rate,
+    )
+
+    from zirmeto import recognition_fallback as fallback
+
+    ticks = iter([0.0, 1.5, 3.0, 4.5, 6.0, 7.5, 9.0])
+    beats = []
+    meter = fallback.ActivityMeter(None)
+    _ranges, reused = speech_pipeline.segment_ranges_with_prefix(
+        track,
+        DeterministicDetector(),
+        meter,
+        0,
+        heartbeat=lambda: beats.append(1),
+        prefix=prefix,
+        clock=lambda: next(ticks, 10.0),
+    )
+    assert reused is True
+    assert len(beats) >= 3
 
 
 def test_enqueue_mark_queued_emits_immediate_eta_from_uncached_duration(tmp_path):
@@ -469,8 +735,8 @@ def test_enqueue_mark_queued_emits_immediate_eta_from_uncached_duration(tmp_path
         gate.set()
         queue.close()
 
-    # 2) Pre-populate 12 s in .recognition-cache.json -> immediate ETA drops to ceil(12 * 10 / 60) == 2.
-    session2 = RecordingSession(lib, "Immediate ETA Cached Test", source="gnome")
+    # 2) Stale .recognition-cache.json with zero matching live keys must NOT falsely reduce ETA (still 4 min).
+    session2 = RecordingSession(lib, "Immediate ETA Stale Cache Test", source="gnome")
     session2.add_track("microphone", None, "microphone", 16000, 1, filename="track-microphone.wav")
     _append_pcm_chunks(session2, "microphone", pcm, rate=16000, channels=1, start_ms=0.0)
     session2.checkpoint()
@@ -514,10 +780,56 @@ def test_enqueue_mark_queued_emits_immediate_eta_from_uncached_duration(tmp_path
         assert queue2.enqueue(session2.directory)
         assert started2.wait(timeout=5.0)
         meta2 = read_metadata(session2.directory)
-        assert meta2["etaMinutes"] == 2
+        assert meta2["etaMinutes"] == 4
     finally:
         gate2.set()
         queue2.close()
+
+    # 3) Verified live-followed keys in queue.live matching .recognition-cache.json DO reduce ETA to 2 min.
+    from zirmeto.live_transcript import LiveSegment
+
+    session3 = RecordingSession(lib, "Immediate ETA Live Cached Test", source="gnome")
+    session3.add_track("microphone", None, "microphone", 16000, 1, filename="track-microphone.wav")
+    _append_pcm_chunks(session3, "microphone", pcm, rate=16000, channels=1, start_ms=0.0)
+    session3.checkpoint()
+    session3.finish()
+    atomic_json(session3.directory / recognition_cache.FILE, recognition_cache.document(cache_model, {key: entry}))
+
+    gate3 = threading.Event()
+    started3 = threading.Event()
+    speed_store3 = ProcessingSpeedStore(tmp_path / "speed3.json")
+    speed_store3.record("whistle", 10.0)
+
+    class BlockingClient3(BlockingClient):
+        def process_tracks(self, tracks, progress):
+            started3.set()
+            gate3.wait(timeout=5.0)
+            return dict(language="en", diagnostics=[], segments=0)
+
+        def cancel(self):
+            gate3.set()
+
+        def close(self):
+            gate3.set()
+
+    queue3 = TranscriptionQueue(
+        lambda _d: None,
+        lambda _d: None,
+        bundle=bundle,
+        root=lib,
+        client_factory=BlockingClient3,
+        mode=TranscriptionMode.AFTER_STOP,
+        speed_store=speed_store3,
+    )
+    try:
+        queue3.live.add([session3.directory], LiveSegment(0, "microphone", key=key, text="hello", duration_ms=12000))
+        assert queue3.enqueue(session3.directory)
+        assert started3.wait(timeout=5.0)
+        meta3 = read_metadata(session3.directory)
+        assert meta3["etaMinutes"] == 2
+    finally:
+        gate3.set()
+        queue3.close()
 
 
 # ---------------------------------------------------------------------------

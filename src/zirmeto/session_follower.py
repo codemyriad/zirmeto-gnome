@@ -313,6 +313,17 @@ class _SpanBuffer:
             self.base += drop
 
 
+def _knots_prefix_preserved(old_knots, new_knots) -> bool:
+    """True when `new_knots` only extends (or keeps) `old_knots` without altering any earlier knot."""
+    if old_knots is None:
+        return new_knots is None
+    if new_knots is None:
+        return False
+    old_j, old_p = old_knots
+    new_j, new_p = new_knots
+    return len(new_j) >= len(old_j) and new_j[: len(old_j)] == old_j and new_p[: len(old_p)] == old_p
+
+
 class _IncrementalSpanMapping:
     """O(1)-per-anchor incremental clock mapping matching `mixdown.Mapping` bit-for-bit."""
 
@@ -324,6 +335,7 @@ class _IncrementalSpanMapping:
         self.origin = mixdown.frame(start_ms_local, RATE_48K)
         self.shift = self.origin
         self._raw_count = 0
+        self._raw_anchors: list[tuple[int, int]] = []
         self._last_raw: tuple[int, int] | None = None
         self._kept_raw: list[tuple[int, int]] = []
         self.j_list: list[float] = []
@@ -370,6 +382,11 @@ class _IncrementalSpanMapping:
         from .library_v2 import mixdown
 
         self._raw_count = len(anchors)
+        self._raw_anchors = [
+            (item[0], item[1])
+            for item in anchors
+            if isinstance(item, (list, tuple)) and len(item) == 2 and type(item[0]) is int and type(item[1]) is int
+        ]
         self._last_raw = (
             (anchors[-1][0], anchors[-1][1])
             if anchors and isinstance(anchors[-1], (list, tuple)) and len(anchors[-1]) == 2
@@ -392,53 +409,63 @@ class _IncrementalSpanMapping:
         self.p_list = [self.origin + (t - self._at_zero) * RATE_48K for _, t in knots]
         self._refresh_knots_snapshot()
 
-    def sync(self, anchors, count: int) -> None:
-        """Synchronize mapping against `anchors[:count]` in O(1) when monotonically appended."""
+    def _prefix_raw_matches(self, anchors, length: int) -> bool:
+        if length != len(self._raw_anchors):
+            return False
+        for idx in range(length):
+            item = anchors[idx]
+            if not isinstance(item, (list, tuple)) or len(item) != 2 or (item[0], item[1]) != self._raw_anchors[idx]:
+                return False
+        return True
+
+    def sync(self, anchors, count: int) -> bool:
+        """Synchronize mapping against `anchors[:count]`.
+
+        Returns True when any previously synced knot/mapping changed retroactively
+        (i.e. anything other than extending an unchanged knot prefix).
+        """
+        old_knots = self.knots_snapshot
         if count == 0:
             if self._raw_count != 0:
                 self._raw_count = 0
+                self._raw_anchors.clear()
                 self._last_raw = None
                 self._kept_raw.clear()
                 self.j_list.clear()
                 self.p_list.clear()
                 self._at_zero = None
                 self.knots_snapshot = None
-            return
-        if count == self._raw_count:
-            tail = anchors[count - 1]
-            if isinstance(tail, (list, tuple)) and len(tail) == 2 and (tail[0], tail[1]) == self._last_raw:
-                return
-        if count > self._raw_count:
-            prefix_ok = self._raw_count == 0
-            if not prefix_ok:
-                prev = anchors[self._raw_count - 1]
-                prefix_ok = isinstance(prev, (list, tuple)) and len(prev) == 2 and (prev[0], prev[1]) == self._last_raw
-            if prefix_ok:
-                prev_key = self._last_raw
-                monotonic = True
-                parsed_new = []
-                for item in anchors[self._raw_count : count]:
-                    if (
-                        isinstance(item, (list, tuple))
-                        and len(item) == 2
-                        and type(item[0]) is int
-                        and type(item[1]) is int
-                        and 0 <= item[0] <= 2**63
-                        and 0 <= item[1] <= 2**63
-                    ):
-                        pair = (item[0], item[1])
-                        if prev_key is not None and pair < prev_key:
-                            monotonic = False
-                            break
-                        prev_key = pair
-                        parsed_new.append(pair)
-                if monotonic:
-                    for index, ns in parsed_new:
-                        self._append_valid(index, ns)
-                    self._raw_count = count
-                    self._last_raw = prev_key
-                    return
+            return not _knots_prefix_preserved(old_knots, self.knots_snapshot)
+        if count == self._raw_count and self._prefix_raw_matches(anchors, count):
+            return False
+        if count > self._raw_count and self._prefix_raw_matches(anchors, self._raw_count):
+            prev_key = self._last_raw
+            monotonic = True
+            parsed_new = []
+            for item in anchors[self._raw_count : count]:
+                if (
+                    isinstance(item, (list, tuple))
+                    and len(item) == 2
+                    and type(item[0]) is int
+                    and type(item[1]) is int
+                    and 0 <= item[0] <= 2**63
+                    and 0 <= item[1] <= 2**63
+                ):
+                    pair = (item[0], item[1])
+                    if prev_key is not None and pair < prev_key:
+                        monotonic = False
+                        break
+                    prev_key = pair
+                    parsed_new.append(pair)
+            if monotonic:
+                for index, ns in parsed_new:
+                    self._append_valid(index, ns)
+                self._raw_count = count
+                self._raw_anchors.extend(parsed_new)
+                self._last_raw = prev_key
+                return not _knots_prefix_preserved(old_knots, self.knots_snapshot)
         self._rebuild(anchors[:count])
+        return not _knots_prefix_preserved(old_knots, self.knots_snapshot)
 
     def source(self, positions):
         import numpy as np
@@ -636,6 +663,27 @@ class TrackFollower:
                     self.prefix_invalidated = True
         if offset_changed or len(self._rows) < self._sealed_span_count:
             self._reset_sealed_span_caches()
+        # Check whether any already-synced span had its clock anchors retroactively altered.
+        if self._emitted_16k > 0 or self._tl_cursor_48k > 0:
+            for idx, row in enumerate(self._rows):
+                fname = row.get("file")
+                if not isinstance(fname, str):
+                    continue
+                mapping = self._span_mappings.get(fname)
+                if mapping is None or mapping._raw_count == 0:
+                    continue
+                anchors = row.get("clockAnchors") if isinstance(row.get("clockAnchors"), list) else []
+                span_ended = (
+                    self._session_ended or self._track_ended or bool(row.get("ended")) or (idx < len(self._rows) - 1)
+                )
+                effective_count = len(anchors) if span_ended else (len(anchors) - 1 if len(anchors) >= 2 else 0)
+                if (
+                    effective_count < mapping._raw_count or not mapping._prefix_raw_matches(anchors, mapping._raw_count)
+                ) and mapping.sync(anchors, effective_count):
+                    self.prefix_invalidated = True
+                    self.unsupported = True
+                    self._reset_sealed_span_caches()
+                    break
         new_ownership = ownership_windows(self.kind, events) if self.offset_ms is not None else None
         if new_ownership != self._ownership or offset_changed:
             new_mask = FrameMask(new_ownership, RATE_16K, self.origin_16k / 16)
@@ -912,8 +960,17 @@ class TrackFollower:
                 continue
 
             # Clock-anchored native span.
+            had_consumed = (
+                self._emitted_16k > 0
+                or self._tl_cursor_48k > 0
+                or ((buf := self._span_buffers.get(span["file"])) is not None and buf.read_cursor > 0)
+            )
             if span["ended"]:
-                mapping.sync(anchors, len(anchors))
+                if mapping.sync(anchors, len(anchors)) and had_consumed:
+                    self.prefix_invalidated = True
+                    self.unsupported = True
+                    self.detach_diarization_stager()
+                    return None, 0, False
                 self._plan_specs.append((span, mapping, committed))
                 span_start = float(mapping.shift) if mapping.knots is None else float(mapping.end(0))
                 if last_start_48k is not None and span_start < last_start_48k:
@@ -937,7 +994,11 @@ class TrackFollower:
             else:
                 # Live anchored span: only anchors[:-1] are permanently fixed.
                 fixed_count = len(anchors) - 1 if len(anchors) >= 2 else 0
-                mapping.sync(anchors, fixed_count)
+                if mapping.sync(anchors, fixed_count) and had_consumed:
+                    self.prefix_invalidated = True
+                    self.unsupported = True
+                    self.detach_diarization_stager()
+                    return None, 0, False
                 if mapping.knots is None:
                     # Wait until at least one 60 s interval is permanently anchored.
                     safe_end = min(safe_end, max(0, shift_48k - 1)) if idx > 0 else 0

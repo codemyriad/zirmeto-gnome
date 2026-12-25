@@ -1594,11 +1594,15 @@ class TranscriptionQueue:
                 return None
             audio_seconds = duration_ms / 1000.0
         cached_seconds = 0.0
-        if selected_model and recognition_cache.present(directory):
+        live_segments, _cursor, _reset = self.live.since(directory)
+        live_keys = {seg.key for seg in live_segments}
+        if live_keys and selected_model and recognition_cache.present(directory):
             cache_model = recognition_cache_model(selected_model, self.bundle)
             if recognition_cache.is_valid_model_identity(cache_model):
                 entries = recognition_cache.read(directory / RECOGNITION_CACHE_FILE, cache_model)
-                cached_seconds = sum(entry["sampleCount"] for entry in entries.values()) / 16000.0
+                cached_seconds = (
+                    sum(entry["sampleCount"] for key, entry in entries.items() if key in live_keys) / 16000.0
+                )
         uncached_seconds = max(0.0, audio_seconds - cached_seconds)
         asr_factor = self._speed_store.get(selected_model)
         extra_seconds = 0.0

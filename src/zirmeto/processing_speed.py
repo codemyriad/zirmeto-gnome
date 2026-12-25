@@ -59,7 +59,7 @@ def _valid_factor(value) -> float | None:
 class ProcessingSpeedStore:
     """Thread-safe atomic JSON store for EMA processing realtime factors."""
 
-    def __init__(self, path: Path | str | None = _UNSET, *, alpha: float = EMA_ALPHA):
+    def __init__(self, path: Path | str | None = _UNSET, *, alpha: float = EMA_ALPHA, defer_load: bool = False):
         if path is _UNSET:
             self.path: Path | None = default_speed_path()
         elif path is None:
@@ -70,13 +70,21 @@ class ProcessingSpeedStore:
         self._lock = threading.Lock()
         self._speeds: dict[str, float] = {}
         self._stat: tuple[int, int, int, int] | None = None
-        if self.path is not None:
+        self._loaded = self.path is None
+        if self.path is not None and not defer_load:
             with self._lock:
                 self._reload_locked()
 
+    def load(self) -> None:
+        """Load persisted speeds from disk (call off the GTK main thread)."""
+        with self._lock:
+            self._reload_locked()
+
     def _reload_locked(self) -> None:
         if self.path is None:
+            self._loaded = True
             return
+        self._loaded = True
         try:
             info = os.stat(self.path)
         except OSError:
@@ -126,6 +134,19 @@ class ProcessingSpeedStore:
             LOG.warning("Could not persist processing speed state", exc_info=True)
             with contextlib.suppress(OSError):
                 tmp.unlink(missing_ok=True)
+
+    def get_cached(self, model_id: str | None, backend: str | None = None, *, default: float | None = None) -> float:
+        """Pure in-memory lookup (zero disk I/O; safe on GTK main thread before background load)."""
+        with self._lock:
+            if isinstance(model_id, str) and model_id.strip():
+                if isinstance(backend, str) and backend.strip():
+                    exact = self._speeds.get(speed_key(model_id, backend))
+                    if exact is not None:
+                        return exact
+                base = self._speeds.get(speed_key(model_id))
+                if base is not None:
+                    return base
+        return float(default) if default is not None else default_factor(model_id)
 
     def get(self, model_id: str | None, backend: str | None = None, *, default: float | None = None) -> float:
         with self._lock:

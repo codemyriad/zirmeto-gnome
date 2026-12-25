@@ -46,7 +46,8 @@ class DiarizationModels(SpeechModels):
             defer_inspect=defer_inspect,
             speed_store=speed_store,
         )
-        self._factor = self.speed_store.get(self.pin.MODEL_ID, default=0.05)
+        # Keep __init__ free of disk I/O (safe on GTK startup); _inspect() and request() load off-thread.
+        self._factor = self.speed_store.get_cached(self.pin.MODEL_ID, default=0.05)
 
     def snapshot(self):
         state = super().snapshot()
@@ -86,6 +87,7 @@ class DiarizationModels(SpeechModels):
 
     def _inspect(self):
         super()._inspect()
+        self._factor = self.speed_store.get(self.pin.MODEL_ID, default=0.05)
         if not self.store._directory(self.pin.MODEL_ID, self.pin.REVISION).exists():
             self._change(downloaded=False, ready=False)
 
@@ -141,6 +143,7 @@ class DiarizationModels(SpeechModels):
             if model is None:
                 self._invalid()
                 return None
+            self._factor = self.speed_store.get(self.pin.MODEL_ID, default=self._factor)
             return dict(
                 modelPath=str(model),
                 runtimePath=str(runtime_path()),
