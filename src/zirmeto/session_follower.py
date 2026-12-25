@@ -663,11 +663,14 @@ class TrackFollower:
                     self.prefix_invalidated = True
         if offset_changed or len(self._rows) < self._sealed_span_count:
             self._reset_sealed_span_caches()
-        # Check whether any already-synced span had its clock anchors retroactively altered.
-        if self._emitted_16k > 0 or self._tl_cursor_48k > 0:
+        # Check whether any already-consumed span had its clock anchors retroactively altered.
+        if self._span_buffers:
             for idx, row in enumerate(self._rows):
                 fname = row.get("file")
                 if not isinstance(fname, str):
+                    continue
+                buf = self._span_buffers.get(fname)
+                if buf is None or buf.read_cursor <= 0:
                     continue
                 mapping = self._span_mappings.get(fname)
                 if mapping is None or mapping._raw_count == 0:
@@ -960,11 +963,8 @@ class TrackFollower:
                 continue
 
             # Clock-anchored native span.
-            had_consumed = (
-                self._emitted_16k > 0
-                or self._tl_cursor_48k > 0
-                or ((buf := self._span_buffers.get(span["file"])) is not None and buf.read_cursor > 0)
-            )
+            buf = self._span_buffers.get(span["file"])
+            had_consumed = buf is not None and buf.read_cursor > 0
             if span["ended"]:
                 if mapping.sync(anchors, len(anchors)) and had_consumed:
                     self.prefix_invalidated = True
