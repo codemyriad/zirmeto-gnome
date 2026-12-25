@@ -2162,6 +2162,7 @@ class TranscriptionQueue:
         turn_groups = {}
         reused_groups = set()
         recognised_summary = None
+        measured_asr_factor = None
         replacement = job.get("replacingDefault") is True
         recognised_names = {}
         sources = {}
@@ -2230,7 +2231,7 @@ class TranscriptionQueue:
             return 0.90 + (speakers_end - 0.90) * (done_ms / total_ms)
 
         def progress(value):
-            nonlocal recognised_summary
+            nonlocal recognised_summary, measured_asr_factor
             if self.closed or directory in self._cancelled_meetings or directory in self._stopping_meetings:
                 raise CancelledError()
             if "cacheEntry" in value:
@@ -2305,6 +2306,9 @@ class TranscriptionQueue:
                 )
                 return
             if msg_type == "progress":
+                factor = value.get("realtimeFactor")
+                if type(factor) in (int, float) and math.isfinite(factor) and factor > 0:
+                    measured_asr_factor = float(factor)
                 track_id = value["trackId"]
                 track = by_track[track_id]
                 for word in value["words"]:
@@ -2381,13 +2385,13 @@ class TranscriptionQueue:
             if not self.closed and directory not in self._cancelled_meetings:
                 flush_cache()
             self._check_open()
-            if (
-                isinstance(complete, dict)
-                and self.client_model
-                and complete.get("realtimeFactor") is not None
-                and (complete.get("processedSeconds") is None or complete.get("processedSeconds", 0) > 0)
-            ):
-                self._speed_store.record(self.client_model, complete["realtimeFactor"], backend=worker_backend)
+            asr_factor = measured_asr_factor
+            if asr_factor is None and isinstance(complete, dict):
+                candidate = complete.get("realtimeFactor")
+                if type(candidate) in (int, float) and math.isfinite(candidate) and candidate > 0:
+                    asr_factor = float(candidate)
+            if self.client_model and asr_factor is not None:
+                self._speed_store.record(self.client_model, asr_factor, backend=worker_backend)
             if diarization is not None and complete.get("diarization"):
                 from .diarization import apply_transcript, voice_source
                 from .worker_diarization import FORMAT, valid_group

@@ -709,10 +709,29 @@ def _segment_ranges_with_prefix_detail(track, detector, meter, offset, heartbeat
 
 def segment_ranges_with_prefix(track, detector, meter, offset, heartbeat=None, *, prefix=None):
     """Plan segments, reusing a cryptographically verified SegmentationPrefix when exact."""
-    ranges, reused, _tail_plan = _segment_ranges_with_prefix_detail(
+    ranges, reused, tail_plan = _segment_ranges_with_prefix_detail(
         track, detector, meter, offset, heartbeat, prefix=prefix
     )
+    _TAIL_PLAN_TLS.value = tail_plan
     return ranges, reused
+
+
+class _TailPlanTLS:
+    def __init__(self):
+        import threading
+
+        self._local = threading.local()
+
+    @property
+    def value(self):
+        return getattr(self._local, "tail_plan", None)
+
+    @value.setter
+    def value(self, item):
+        self._local.tail_plan = item
+
+
+_TAIL_PLAN_TLS = _TailPlanTLS()
 
 
 def read_recognition_cache(options):
@@ -882,7 +901,8 @@ def process_tracks(
         meter = fallback.ActivityMeter(fallback.track_ranges(track.get("sessionPresence"), offset))
         meters[order] = meter
         prefix = _lookup_prefix(prefix_store, track)
-        segments, reused, tail_plan = _segment_ranges_with_prefix_detail(
+        _TAIL_PLAN_TLS.value = None
+        segments, reused = segment_ranges_with_prefix(
             track,
             detector,
             meter,
@@ -890,6 +910,8 @@ def process_tracks(
             lambda track=track: notify("planning", trackId=track["id"]),
             prefix=prefix,
         )
+        tail_plan = _TAIL_PLAN_TLS.value
+        _TAIL_PLAN_TLS.value = None
         if reused and prefix is not None:
             prefixes_reused += 1
             reused_prefixes[order] = prefix
@@ -1009,7 +1031,7 @@ def process_tracks(
         else:
             unverified_cached_seconds = max(0.0, unverified_cached_seconds - seconds)
         remaining = max(0, remaining - seconds)
-        factor = elapsed / processed if processed else initial_factor
+        factor = (elapsed / processed) if processed > 0 else None
         # D63 #3: a word outside its track's presence is never written, on either
         # path, so it neither counts as a VAD word nor joins a fallback window.
         kept = present_words(words, presence, starts=presence_starts.get(order))
@@ -1033,7 +1055,7 @@ def process_tracks(
         kept = present_words(words, presence, starts=presence_starts.get(order))
         if len(kept) != len(words):
             words, value = kept, dict(value, text=" ".join(word["text"] for word in kept))
-        factor = elapsed / processed if processed else initial_factor
+        factor = (elapsed / processed) if processed > 0 else None
         return dict(
             inputSha256=input_hash,
             trackId=track["id"],
@@ -1209,14 +1231,7 @@ def process_tracks(
                 for event in events:
                     if event["trackOrder"] == member:
                         emit(event)
-    result = dict(
-        language=language,
-        diagnostics=diagnostics,
-        segments=len(plan),
-        vad=detector.runtime,
-        realtimeFactor=(elapsed / processed) if processed > 0 else None,
-        processedSeconds=processed,
-    )
+    result = dict(language=language, diagnostics=diagnostics, segments=len(plan), vad=detector.runtime)
     if cohere_final:
         from .cohere_model import CJK_PROFILE, FINAL_PROFILE
 
