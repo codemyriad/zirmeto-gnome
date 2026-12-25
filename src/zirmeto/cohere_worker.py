@@ -152,6 +152,7 @@ def main(bundle, model_path, runtime_path):
                         cohere_final=True,
                         prefix_store=prefix_store,
                         on_prefix_mismatch=lambda tr: discard_staged_for_track(diarization_store, tr),
+                        initial_realtime_factor=message.get("initialRealtimeFactor"),
                     )
                 finally:
                     prefix_store.clear()

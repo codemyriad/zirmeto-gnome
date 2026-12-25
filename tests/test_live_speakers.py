@@ -443,21 +443,21 @@ def test_engine_emits_stable_live_turns_and_one_print_per_speaker():
     assert not engine.step(window)  # nothing buffered yet
     feed(window, 28)
     assert drain_engine(engine, window)
-    assert diarizer.warmed == 1 and model.calls == [28 * 16000]
+    assert diarizer.warmed == 1 and model.calls == [live_speakers.WINDOW_SAMPLES]
     assert not engine.step(window)  # not due again until a hop of new audio
     feed(window, 14)
     assert drain_engine(engine, window)
     speakers = [p for k, p in events if k == "follow-speakers"]
-    assert speakers[0]["turns"] == [[60000, 70000, 0], [70000, 80000, 1], [80000, 88000, 0]]
-    # Window 2 starts at 74 s and numbers the voices the other way round: its speaker 0 is live 0.
-    assert speakers[1]["turns"] == [[88000, 102000, 0]]
+    assert speakers[0]["turns"] == [[60810, 70810, 0], [70810, 80810, 1], [80810, 88000, 0]]
+    # Window 2 starts at 74.81 s and numbers the voices the other way round: its speaker 0 is live 0.
+    assert speakers[1]["turns"] == [[88000, 88810, 0], [88810, 102000, 0]]
     prints = [p for k, p in events if k == "follow-voiceprint"]
     assert sorted(p["speaker"] for p in prints) == [0, 1]
     assert all(len(p["embedding"]) == voices_logic.DIMENSION and p["track"] == "sys" for p in prints)
     assert len(extractor.calls) == 2  # never printed twice
     report = engine.report()
     assert report["runs"] == 2 and report["state"]["windowed"] is True
-    assert report["state"]["turnCount"] == 4 and len(report["state"]["turnsSHA256"]) == 64
+    assert report["state"]["turnCount"] == 5 and len(report["state"]["turnsSHA256"]) == 64
 
 
 class RememberingModel(FakeModel):
@@ -611,8 +611,8 @@ def test_engine_prints_a_long_unbroken_turn_in_chunks_the_extractor_accepts():
     prints = [p for k, p in events if k == "follow-voiceprint"]
     assert sorted(p["speaker"] for p in prints) == [0, 1]
     assert not engine._extractor_failed and not extractor.closed
-    # Each 13.6 s clean turn goes in whole, as consecutive chunks of at most 10 s.
-    assert extractor.chunks == [[160000, 57600], [160000, 57600]]
+    # Each clean turn goes in whole (bounded by the 27.19 s window), as consecutive chunks of at most 10 s.
+    assert extractor.chunks == [[160000, 57600], [160000, 47840]]
 
 
 def test_engine_sheds_prints_then_speakers_and_frees_the_print_model():
@@ -817,7 +817,7 @@ def test_new_window_generation_does_not_inherit_committed_turns_or_prints(restar
     drain_engine(engine, window)
 
     assert [p["track"] for kind, p in events if kind == "follow-speakers"] == ["sys", window.track_id]
-    assert [p["turns"] for kind, p in events if kind == "follow-speakers"] == [[[0, 28000, 0]], [[0, 28000, 1]]]
+    assert [p["turns"] for kind, p in events if kind == "follow-speakers"] == [[[810, 28000, 0]], [[810, 28000, 1]]]
     assert [(p["track"], p["speaker"]) for kind, p in events if kind == "follow-voiceprint"] == [
         ("sys", 0),
         (window.track_id, 1),
@@ -841,7 +841,7 @@ def test_new_window_generation_does_not_inherit_committed_turns_or_prints(restar
             assert len(prints) == 1
             live.name_speakers([folder], matched_live_names(prints, voices), generation=generation)
     _, snapshot = live.speakers(folder)
-    assert snapshot.speaker_at(window.track_id, 200, 2000) == 1
+    assert snapshot.speaker_at(window.track_id, 1000, 2000) == 1
     assert snapshot.names[(window.track_id, 1)] == "Alex"
     if restart == "rewind":
         assert ("sys", 0) not in snapshot.names
@@ -883,7 +883,7 @@ def test_silent_rewind_still_retires_stale_labels():
     drain_engine(engine, window)
     feed(window, 28, start=0)
     drain_engine(engine, window)
-    assert [event["turns"] for _, event in events] == [[[0, 28000, 0]], []]
+    assert [event["turns"] for _, event in events] == [[[810, 28000, 0]], []]
     assert events[-1][1]["fromMs"] == 0
 
 
@@ -927,11 +927,11 @@ def test_continuous_speaker_gets_one_print_as_full_window_rolls():
         assert not engine.step(window)
         feed(window, 13)
     assert len(model.calls) == 20
-    assert extractor.calls == [25800 * 16]  # 2 s rolled out, 200 ms trimmed at the end
+    assert extractor.calls == [25190 * 16]  # 27.19 s window, 2 s rolled out, 200 ms trimmed at the end
     assert [p["speaker"] for k, p in events if k == "follow-voiceprint"] == [0]
 
 
-@pytest.mark.parametrize(("advance", "expected_ms"), [(1, [12800, 13600]), (10, [13600])])
+@pytest.mark.parametrize(("advance", "expected_ms"), [(1, [12800, 12990]), (10, [12990])])
 def test_pending_prints_are_bounded_by_one_window(advance, expected_ms):
     from zirmeto.live_diarizer import LiveWindow
 

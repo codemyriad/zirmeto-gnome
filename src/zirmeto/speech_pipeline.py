@@ -437,7 +437,7 @@ class SpeechGate:
 
 @dataclass(frozen=True)
 class SegmentationPrefix:
-    """Block-verified 16 kHz PCM prefix + VAD/SpeechGate/ActivityMeter checkpoint."""
+    """Verified 16 kHz PCM prefix + VAD/SpeechGate/ActivityMeter checkpoint."""
 
     samples: int
     block_hashes: tuple[bytes, ...]
@@ -450,6 +450,12 @@ class SegmentationPrefix:
     meter_codes: bytes
     closed_ranges: tuple[dict, ...]
     open_start: int | None
+    session_dir: str | None = None
+    origin_16k: int | None = None
+    spans: tuple | None = None
+    cached_segments: tuple[tuple[int, int, str, str], ...] = ()
+    cache_model: str | None = None
+    cache_style: str | None = None
 
 
 def ownership_prefix_compatible(prefix: SegmentationPrefix, final_ownership, final_offset) -> bool:
@@ -516,13 +522,62 @@ def segment_ranges(path, detector, heartbeat=None, *, chunks=None):
     return ranges
 
 
-def segment_ranges_with_prefix(track, detector, meter, offset, heartbeat=None, *, prefix=None):
+def _audio_segments_from_chunks(source_iter, segments, start_cursor=0, heartbeat=None, *, clock=None):
+    """Extract sequential speech segments from a 16 kHz chunk iterator starting at `start_cursor`."""
+    import time
+
+    clock = clock or time.monotonic
+    last_notice = clock()
+    with closing(source_iter) as source:
+        current, cursor = np.empty(0, dtype="<f4"), int(start_cursor)
+        for segment in segments:
+            start, end = segment["startSample"], segment["endSample"]
+            if not 0 < end - start <= 16 * RATE or start < cursor:
+                raise ValueError("Invalid or overlapping speech segment")
+            pieces = []
+            while cursor < end:
+                if not len(current):
+                    current = next(source, None)
+                    if current is None:
+                        raise ValueError("Received audio ended before its planned segment")
+                if heartbeat is not None and clock() - last_notice >= 1:
+                    heartbeat()
+                    last_notice = clock()
+                take = min(len(current), end - cursor)
+                offset = max(0, start - cursor)
+                if offset < take:
+                    pieces.append(current[offset:take])
+                current = current[take:]
+                cursor += take
+            yield np.concatenate(pieces)
+
+
+def _masked_tail_chunks(tail_iter, after_mask, start_cursor):
+    local_cursor = int(start_cursor)
+    with closing(tail_iter) as source:
+        for block in source:
+            block = np.asarray(block, dtype="<f4")
+            if not len(block):
+                continue
+            sections = after_mask.sections(local_cursor, len(block))
+            if sections != [(0, len(block))]:
+                selected = np.zeros_like(block)
+                for left, right in sections:
+                    selected[left:right] = block[left:right]
+                block = selected
+            yield block
+            local_cursor += len(block)
+
+
+def _segment_ranges_with_prefix_detail(track, detector, meter, offset, heartbeat=None, *, prefix=None):
     """Plan segments, reusing a cryptographically verified SegmentationPrefix when exact.
 
-    Verifies every PREFIX_BLOCK_SAMPLES block of audio_chunks(track) over
-    [0, prefix.samples) via SHA-256 and checks ownershipWindows compatibility.
-    On any mismatch or missing snapshot capability, falls back cleanly to full
-    segment_ranges. Returns (ranges, prefix_reused).
+    When `prefix` carries raw on-disk WAV span provenance (`spans`, `session_dir`,
+    `origin_16k`), verifies the raw WAV PCM SHA-256, clock knots and ownershipWindows
+    directly via `diarization_audio.verify_wav_prefix_and_plan_tail()` without
+    decoding or resampling `[0, prefix.samples)`. Otherwise falls back to verifying
+    16 kHz `block_hashes` (for synthetic/legacy prefixes). On any mismatch, falls
+    back cleanly to full `segment_ranges`. Returns `(ranges, prefix_reused, tail_plan)`.
     """
     import time
 
@@ -540,7 +595,73 @@ def segment_ranges_with_prefix(track, detector, meter, offset, heartbeat=None, *
         return (
             segment_ranges(path, detector, heartbeat, chunks=meter.wrap(audio_chunks(track))),
             False,
+            None,
         )
+
+    def _restore_and_gate_tail(source, leftover=None):
+        detector.restore(prefix.detector_state)
+        gate = SpeechGate(detector)
+        gate.restore(prefix.gate_state)
+        meter.codes = bytearray(prefix.meter_codes)
+        meter.samples = prefix.samples
+        meter._tail = np.empty(0, dtype="<f4")
+        meter._inside = []
+        ranges = [dict(item) for item in prefix.closed_ranges]
+        start = prefix.open_start
+
+        def collect(chunks):
+            nonlocal start
+            for chunk in chunks:
+                if start is None:
+                    start = chunk.start_sample
+                if chunk.end:
+                    ranges.append(
+                        dict(startSample=start, endSample=chunk.start_sample + len(chunk.samples), reason=chunk.reason)
+                    )
+                    start = None
+
+        last_notice = time.monotonic()
+        if leftover is not None and len(leftover):
+            meter._feed(leftover)
+            collect(gate.feed(leftover))
+        for block in source:
+            block = np.asarray(block, dtype="<f4")
+            if len(block):
+                meter._feed(block)
+                collect(gate.feed(block))
+            if heartbeat is not None and time.monotonic() - last_notice >= 1:
+                heartbeat()
+                last_notice = time.monotonic()
+        collect(gate.flush())
+        return ranges
+
+    # Fast path: verify raw on-disk WAV PCM SHA-256 over [0, prefix.samples) without
+    # re-decoding or re-resampling the prefix via 97-tap FIR.
+    if prefix.spans is not None and prefix.session_dir is not None and prefix.origin_16k is not None:
+        from .diarization_audio import verify_wav_prefix_and_plan_tail
+
+        verified = verify_wav_prefix_and_plan_tail(
+            track,
+            session_dir=prefix.session_dir,
+            origin_16k=prefix.origin_16k,
+            samples=prefix.samples,
+            ownership_windows=prefix.ownership_windows,
+            spans=prefix.spans,
+        )
+        if verified is None:
+            meter.codes.clear()
+            meter.samples = 0
+            meter._tail = np.empty(0, dtype="<f4")
+            meter._inside = []
+            return (
+                segment_ranges(path, detector, heartbeat, chunks=meter.wrap(audio_chunks(track))),
+                False,
+                None,
+            )
+        tail_iter, after_mask, tail_factory = verified
+        with closing(_masked_tail_chunks(tail_iter, after_mask, prefix.samples)) as masked_tail:
+            ranges = _restore_and_gate_tail(masked_tail)
+        return ranges, True, (tail_factory, after_mask)
 
     last_notice = time.monotonic()
     matched = True
@@ -579,43 +700,19 @@ def segment_ranges_with_prefix(track, detector, meter, offset, heartbeat=None, *
             return (
                 segment_ranges(path, detector, heartbeat, chunks=meter.wrap(audio_chunks(track))),
                 False,
+                None,
             )
 
-        # Prefix matched bit-for-bit: restore VAD/gate/meter state and gate only the tail.
-        detector.restore(prefix.detector_state)
-        gate = SpeechGate(detector)
-        gate.restore(prefix.gate_state)
-        meter.codes = bytearray(prefix.meter_codes)
-        meter.samples = prefix.samples
-        meter._tail = np.empty(0, dtype="<f4")
-        meter._inside = []
-        ranges = [dict(item) for item in prefix.closed_ranges]
-        start = prefix.open_start
+        ranges = _restore_and_gate_tail(source, leftover=leftover)
+        return ranges, True, None
 
-        def collect(chunks):
-            nonlocal start
-            for chunk in chunks:
-                if start is None:
-                    start = chunk.start_sample
-                if chunk.end:
-                    ranges.append(
-                        dict(startSample=start, endSample=chunk.start_sample + len(chunk.samples), reason=chunk.reason)
-                    )
-                    start = None
 
-        if len(leftover):
-            meter._feed(leftover)
-            collect(gate.feed(leftover))
-        for block in source:
-            block = np.asarray(block, dtype="<f4")
-            if len(block):
-                meter._feed(block)
-                collect(gate.feed(block))
-            if heartbeat is not None and time.monotonic() - last_notice >= 1:
-                heartbeat()
-                last_notice = time.monotonic()
-        collect(gate.flush())
-        return ranges, True
+def segment_ranges_with_prefix(track, detector, meter, offset, heartbeat=None, *, prefix=None):
+    """Plan segments, reusing a cryptographically verified SegmentationPrefix when exact."""
+    ranges, reused, _tail_plan = _segment_ranges_with_prefix_detail(
+        track, detector, meter, offset, heartbeat, prefix=prefix
+    )
+    return ranges, reused
 
 
 def read_recognition_cache(options):
@@ -747,6 +844,7 @@ def process_tracks(
     prefix_store=None,
     on_prefix_mismatch=None,
     cohere_final=False,
+    initial_realtime_factor=None,
 ):
     """One complete queue job; all inference and floating PCM stay in the child."""
     import time
@@ -775,6 +873,8 @@ def process_tracks(
     diagnostics = []
     decided = {}  # R71/D52.4 provenance by track order: the tracks of each firing speaker
     prefixes_reused = 0
+    reused_prefixes: dict[int, SegmentationPrefix] = {}
+    tail_plans: dict[int, tuple] = {}
     # D56: the parent measured these; they are never decoded, planned or recognised.
     audible = [(order, track) for order, track in enumerate(tracks) if track.get("silent") is not True]
     for order, track in audible:
@@ -782,7 +882,7 @@ def process_tracks(
         meter = fallback.ActivityMeter(fallback.track_ranges(track.get("sessionPresence"), offset))
         meters[order] = meter
         prefix = _lookup_prefix(prefix_store, track)
-        segments, reused = segment_ranges_with_prefix(
+        segments, reused, tail_plan = _segment_ranges_with_prefix_detail(
             track,
             detector,
             meter,
@@ -790,26 +890,74 @@ def process_tracks(
             lambda track=track: notify("planning", trackId=track["id"]),
             prefix=prefix,
         )
-        if reused:
+        if reused and prefix is not None:
             prefixes_reused += 1
+            reused_prefixes[order] = prefix
+            if tail_plan is not None:
+                tail_plans[order] = tail_plan
         elif prefix is not None and on_prefix_mismatch is not None:
             on_prefix_mismatch(track)
         plan.extend((order, track, segment, offset) for segment in segments)
-    remaining = sum((s["endSample"] - s["startSample"]) / RATE for _, _, s, _ in plan)
-    initial_factor = getattr(model, "initial_realtime_factor", 0.15)
-    notify(
-        "planned",
-        etaMinutes=math.ceil((remaining * initial_factor + extra_seconds) / 60),
-        segments=len(plan),
-        diagnostics=diagnostics,
-        prefixesReused=prefixes_reused,
+
+    model_style = getattr(model, "transcript_style", None)
+    verified_hits: dict[tuple[int, int, int], tuple[dict, str]] = {}
+    if cache_enabled and reused_prefixes:
+        prefix_maps = {
+            order: {(start, end): (ckey, sha) for start, end, ckey, sha in pref.cached_segments}
+            for order, pref in reused_prefixes.items()
+            if pref.cached_segments and pref.cache_model == cache_model and pref.cache_style == model_style
+        }
+        for order, _track, segment, _offset in plan:
+            seg_map = prefix_maps.get(order)
+            if not seg_map:
+                continue
+            start_s, end_s = segment["startSample"], segment["endSample"]
+            if end_s > reused_prefixes[order].samples:
+                continue
+            hit_info = seg_map.get((start_s, end_s))
+            if hit_info is None:
+                continue
+            cache_key, input_sha256 = hit_info
+            raw = cache.lookup(cached_segments, cache_key, end_s - start_s)
+            if raw is not None:
+                verified_hits[(order, start_s, end_s)] = (raw, input_sha256)
+
+    total_plan_seconds = sum((s["endSample"] - s["startSample"]) / RATE for _, _, s, _ in plan)
+    verified_hit_seconds = sum(
+        (s["endSample"] - s["startSample"]) / RATE
+        for o, _, s, _ in plan
+        if (o, s["startSample"], s["endSample"]) in verified_hits
     )
+    remaining = max(0.0, total_plan_seconds - verified_hit_seconds)
+    unverified_cached_seconds = 0.0
+    if cache_enabled and cached_segments and remaining > 0:
+        total_cache_seconds = sum(entry["sampleCount"] for entry in cached_segments.values()) / RATE
+        unverified_cached_seconds = min(remaining, max(0.0, total_cache_seconds - verified_hit_seconds))
+
+    if (
+        type(initial_realtime_factor) in (int, float)
+        and math.isfinite(initial_realtime_factor)
+        and initial_realtime_factor > 0
+    ):
+        initial_factor = float(initial_realtime_factor)
+    else:
+        initial_factor = getattr(model, "initial_realtime_factor", 0.15)
+
     elapsed = processed = 0.0
     language = "und"
 
     def eta():
         factor = elapsed / processed if processed else initial_factor
-        return math.ceil((remaining * factor + extra_seconds) / 60)
+        effective_remaining = max(0.0, remaining - unverified_cached_seconds)
+        return math.ceil((effective_remaining * factor + extra_seconds) / 60)
+
+    notify(
+        "planned",
+        etaMinutes=eta(),
+        segments=len(plan),
+        diagnostics=diagnostics,
+        prefixesReused=prefixes_reused,
+    )
 
     def emit(event):
         # Only events actually sent decide the summary language, never a
@@ -828,7 +976,7 @@ def process_tracks(
     }
 
     def recognise(order, track, segment, offset, samples, audio_end):
-        nonlocal elapsed, processed, remaining
+        nonlocal elapsed, processed, remaining, unverified_cached_seconds
         samples = np.asarray(samples, dtype="<f4")
         input_hash = hashlib.sha256(samples.tobytes()).hexdigest()
         presence = track.get("sessionPresence")
@@ -858,6 +1006,8 @@ def process_tracks(
             if cache_enabled and cache.valid_entry(cache_key, fresh[0]):
                 cached_segments[cache_key] = fresh[0]
                 notify("planning", trackId=track["id"], cacheEntry=dict(fresh[0], key=cache_key))
+        else:
+            unverified_cached_seconds = max(0.0, unverified_cached_seconds - seconds)
         remaining = max(0, remaining - seconds)
         factor = elapsed / processed if processed else initial_factor
         # D63 #3: a word outside its track's presence is never written, on either
@@ -865,6 +1015,25 @@ def process_tracks(
         kept = present_words(words, presence, starts=presence_starts.get(order))
         if len(kept) != len(words):
             words, value = kept, dict(value, text=" ".join(word["text"] for word in kept))
+        return dict(
+            inputSha256=input_hash,
+            trackId=track["id"],
+            trackOrder=order,
+            segment=value,
+            words=words,
+            language=detected,
+            etaMinutes=eta(),
+            realtimeFactor=factor,
+        )
+
+    def recognise_cached(order, track, segment, offset, raw, input_hash, audio_end):
+        sample_count = segment["endSample"] - segment["startSample"]
+        value, words, detected = place_words(raw, segment, sample_count, offset, audio_end)
+        presence = track.get("sessionPresence")
+        kept = present_words(words, presence, starts=presence_starts.get(order))
+        if len(kept) != len(words):
+            words, value = kept, dict(value, text=" ".join(word["text"] for word in kept))
+        factor = elapsed / processed if processed else initial_factor
         return dict(
             inputSha256=input_hash,
             trackId=track["id"],
@@ -945,9 +1114,38 @@ def process_tracks(
         meter = meters[order]
         offset = entries[0][3] if entries else track.get("offsetMs") or 0
         context[order] = offset, _source_end(track)
-        with closing(audio_segments(track, [entry[2] for entry in entries], partial(heartbeat, track))) as source:
-            for (order, track, segment, offset), samples in zip(entries, source, strict=True):
-                event = recognise(order, track, segment, offset, samples, context[order][1])
+        miss_segments = [
+            entry[2]
+            for entry in entries
+            if (order, entry[2]["startSample"], entry[2]["endSample"]) not in verified_hits
+        ]
+        if not miss_segments:
+            miss_iter = (_ for _ in ())
+        elif (
+            streamed(track)
+            and order in tail_plans
+            and order in reused_prefixes
+            and miss_segments[0]["startSample"] >= reused_prefixes[order].samples
+        ):
+            tail_factory, after_mask = tail_plans[order]
+            start_16k = miss_segments[0]["startSample"]
+            miss_iter = _audio_segments_from_chunks(
+                _masked_tail_chunks(tail_factory(start_16k), after_mask, start_16k),
+                miss_segments,
+                start_cursor=start_16k,
+                heartbeat=partial(heartbeat, track),
+            )
+        else:
+            miss_iter = audio_segments(track, miss_segments, partial(heartbeat, track))
+        with closing(miss_iter) as source:
+            for order, track, segment, offset in entries:
+                hit = verified_hits.get((order, segment["startSample"], segment["endSample"]))
+                if hit is not None:
+                    raw, input_hash = hit
+                    event = recognise_cached(order, track, segment, offset, raw, input_hash, context[order][1])
+                else:
+                    samples = next(source)
+                    event = recognise(order, track, segment, offset, samples, context[order][1])
                 facts[order]["vadWords"] += len(event["words"])
                 spoken[speaker] += len(event["words"])
                 if speaker not in held:
@@ -1011,7 +1209,14 @@ def process_tracks(
                 for event in events:
                     if event["trackOrder"] == member:
                         emit(event)
-    result = dict(language=language, diagnostics=diagnostics, segments=len(plan), vad=detector.runtime)
+    result = dict(
+        language=language,
+        diagnostics=diagnostics,
+        segments=len(plan),
+        vad=detector.runtime,
+        realtimeFactor=(elapsed / processed) if processed > 0 else None,
+        processedSeconds=processed,
+    )
     if cohere_final:
         from .cohere_model import CJK_PROFILE, FINAL_PROFILE
 

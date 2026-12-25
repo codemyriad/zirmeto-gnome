@@ -12,6 +12,7 @@ from .file_checks import check_cancelled
 from .model_download import SMALL_LIMIT, IntegrityError, _write, metadata_path
 from .model_manifest import NOTICE
 from .parakeet_client import ParakeetClient
+from .processing_speed import ProcessingSpeedStore
 from .received import regular_input
 from .sherpa_runtime import runtime_path
 from .transcribe_runtime import available as default_cohere_available
@@ -55,9 +56,16 @@ class SpeechModels:
         capable=None,
         legacy_whistle=False,
         defer_inspect=False,
+        speed_store=None,
     ):
         # D54: the app builds one ModelStore with its User-Agent and shares it.
         self.store = store
+        store_root = getattr(store, "root", None)
+        self.speed_store = (
+            speed_store
+            if speed_store is not None
+            else ProcessingSpeedStore(store_root.parent / "processing-speed.json" if store_root is not None else None)
+        )
         self.preference = preference
         self.legacy_whistle = legacy_whistle
         self.persist_preference = persist_preference
@@ -139,6 +147,13 @@ class SpeechModels:
     def snapshot(self):
         with self.lock:
             return dict(self._state, selected=self._selected, cohere=dict(self._cohere))
+
+    def speed_factor(self, model_id=None, backend=None):
+        target = model_id if model_id is not None else self.snapshot().get("selected")
+        return self.speed_store.get(target, backend)
+
+    def measured_speed(self, model_id, factor, *, backend=None):
+        return self.speed_store.record(model_id, factor, backend=backend)
 
     def _change(self, **values):
         with self.lock:

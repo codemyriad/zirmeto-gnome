@@ -455,50 +455,59 @@ def _mapped_48k_tail_chunks(session_dir: Path, spans: list, mappings: list, star
         os.close(dir_fd)
 
 
-def _verify_staged_and_plan_tail(track: dict, staged: StagedDiarization):
-    """Strictly verify staged prefix against finalized track/audio/clock/ownership and return tail iterator."""
+def verify_wav_prefix_and_plan_tail(
+    track: dict,
+    *,
+    session_dir: str,
+    origin_16k: int,
+    samples: int,
+    ownership_windows,
+    spans: tuple[StagedSpanProvenance, ...],
+):
+    """Verify raw on-disk WAV PCM SHA-256, clock knots and ownershipWindows over [0, samples).
+
+    Returns `(tail_iter, after_mask, tail_factory)` where `tail_iter` yields unmasked
+    16 kHz <f4 blocks starting at `samples`, `after_mask` is the final `FrameMask`,
+    and `tail_factory(start_16k)` returns a fresh unmasked 16 kHz iterator starting at
+    any `start_16k >= samples` without reading prefix WAV frames. Returns None on any
+    mismatch so callers fall back cleanly to full decode.
+    """
     import numpy as np
 
     from . import mapped_audio
     from .library_v2 import mixdown
     from .speech_pipeline import resampled_chunks
 
-    if staged.closed or staged.stream is None or staged.samples <= 0 or staged.samples % PREFIX_BLOCK_SAMPLES != 0:
-        return None
-    try:
-        file_info = os.fstat(staged.stream.fileno())
-    except OSError:
-        return None
-    if file_info.st_size != staged.total_frames * 4:
+    if samples <= 0 or samples % PREFIX_BLOCK_SAMPLES != 0 or not spans:
         return None
     if track.get("silent") is True or track.get("codec") == "opus" or track.get("format") == "opus":
         return None
     offset = track.get("offsetMs", track.get("startOffsetMs")) or 0
     if type(offset) not in (int, float) or not math.isfinite(offset) or offset < 0:
         return None
-    if frame(offset, RATE_16K) != staged.origin_16k:
+    if frame(offset, RATE_16K) != origin_16k:
         return None
     if any(isinstance(s, dict) and "ownershipWindows" in s for s in track.get("spans") or ()):
         return None
     try:
-        before_mask = FrameMask(staged.ownership_windows, RATE_16K, staged.origin_16k / 16)
-        after_mask = FrameMask(track.get("ownershipWindows"), RATE_16K, staged.origin_16k / 16)
+        before_mask = FrameMask(ownership_windows, RATE_16K, origin_16k / 16)
+        after_mask = FrameMask(track.get("ownershipWindows"), RATE_16K, origin_16k / 16)
     except ValueError:
         return None
-    if before_mask.sections(0, staged.samples) != after_mask.sections(0, staged.samples):
+    if before_mask.sections(0, samples) != after_mask.sections(0, samples):
         return None
 
     resolved_dir, _keys = _track_lookup_keys(track)
-    if resolved_dir != staged.session_dir:
+    if resolved_dir != session_dir:
         return None
-    session_dir = Path(track["sessionDirectory"]) if "sessionDirectory" in track else Path(track["path"]).parent
-    s0 = staged.samples
+    session_path = Path(track["sessionDirectory"]) if "sessionDirectory" in track else Path(track["path"]).parent
+    s0 = samples
     max_prefix_48k = (s0 - 1) * 3 + 48
 
     if not mapped_audio.required(track):
-        if len(staged.spans) != 1:
+        if len(spans) != 1:
             return None
-        sp = staged.spans[0]
+        sp = spans[0]
         if sp.rate not in (RATE_16K, RATE_48K) or sp.start_offset_ms != float(offset):
             return None
         if sp.knots is not None:
@@ -518,7 +527,7 @@ def _verify_staged_and_plan_tail(track: dict, staged: StagedDiarization):
             if len(knots) > len(sp.knots[0]) and max_prefix_48k > sp.knots[1][-1]:
                 return None
         try:
-            dir_fd = os.open(session_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+            dir_fd = os.open(session_path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
         except OSError:
             return None
         try:
@@ -546,38 +555,43 @@ def _verify_staged_and_plan_tail(track: dict, staged: StagedDiarization):
                 return None
             if (committed + 2) // 3 < s0:
                 return None
-        return resampled_chunks(track["path"], start=s0), after_mask
+        track_path = track["path"]
+        return (
+            resampled_chunks(track_path, start=s0),
+            after_mask,
+            lambda start_16k, p=track_path: resampled_chunks(p, start=start_16k),
+        )
 
     try:
-        spans, _placed_offset = mapped_audio._placed(track)
+        placed_spans, _placed_offset = mapped_audio._placed(track)
     except (OSError, ValueError):
         return None
-    if len(spans) < len(staged.spans) or not staged.spans:
+    if len(placed_spans) < len(spans) or not spans:
         return None
     if any(
         span.info.codec != "pcm"
         or span.info.sample_rate != RATE_48K
         or span.info.channels not in (1, 2)
         or span.ownership is not None
-        for span in spans
+        for span in placed_spans
     ):
         return None
-    mappings = [mixdown.Mapping(span) for span in spans]
-    total_48k = max((m.end(span.length) for span, m in zip(spans, mappings, strict=True)), default=0)
+    mappings = [mixdown.Mapping(span) for span in placed_spans]
+    total_48k = max((m.end(span.length) for span, m in zip(placed_spans, mappings, strict=True)), default=0)
     if (total_48k + 2) // 3 < s0:
         return None
 
     try:
-        dir_fd = os.open(session_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+        dir_fd = os.open(session_path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
     except OSError:
         return None
     try:
         for sp, final_span, final_mapping in zip(
-            staged.spans, spans[: len(staged.spans)], mappings[: len(staged.spans)], strict=True
+            spans, placed_spans[: len(spans)], mappings[: len(spans)], strict=True
         ):
             if final_span.info.relative != sp.file or sp.rate != RATE_48K:
                 return None
-            local_16k = frame(sp.start_offset_ms, RATE_16K) - staged.origin_16k
+            local_16k = frame(sp.start_offset_ms, RATE_16K) - origin_16k
             if local_16k != round(final_span.start_ms * 16):
                 return None
             if sp.knots is None:
@@ -613,7 +627,7 @@ def _verify_staged_and_plan_tail(track: dict, staged: StagedDiarization):
             if committed is None or committed != final_span.info.frames:
                 return None
 
-        for _final_span, final_mapping in zip(spans[len(staged.spans) :], mappings[len(staged.spans) :], strict=True):
+        for _final_span, final_mapping in zip(placed_spans[len(spans) :], mappings[len(spans) :], strict=True):
             if final_mapping.knots is None:
                 if final_mapping.shift <= max_prefix_48k:
                     return None
@@ -623,7 +637,37 @@ def _verify_staged_and_plan_tail(track: dict, staged: StagedDiarization):
     finally:
         os.close(dir_fd)
 
-    return _mapped_48k_tail_chunks(session_dir, spans, mappings, s0, total_48k), after_mask
+    return (
+        _mapped_48k_tail_chunks(session_path, placed_spans, mappings, s0, total_48k),
+        after_mask,
+        lambda start_16k, p=session_path, sp_list=placed_spans, m_list=mappings, t48=total_48k: _mapped_48k_tail_chunks(
+            p, sp_list, m_list, start_16k, t48
+        ),
+    )
+
+
+def _verify_staged_and_plan_tail(track: dict, staged: StagedDiarization):
+    """Strictly verify staged prefix against finalized track/audio/clock/ownership and return tail iterator."""
+    if staged.closed or staged.stream is None or staged.samples <= 0 or staged.samples % PREFIX_BLOCK_SAMPLES != 0:
+        return None
+    try:
+        file_info = os.fstat(staged.stream.fileno())
+    except OSError:
+        return None
+    if file_info.st_size != staged.total_frames * 4:
+        return None
+    verified = verify_wav_prefix_and_plan_tail(
+        track,
+        session_dir=staged.session_dir,
+        origin_16k=staged.origin_16k,
+        samples=staged.samples,
+        ownership_windows=staged.ownership_windows,
+        spans=staged.spans,
+    )
+    if verified is None:
+        return None
+    tail_iter, after_mask, _tail_factory = verified
+    return tail_iter, after_mask
 
 
 @contextmanager

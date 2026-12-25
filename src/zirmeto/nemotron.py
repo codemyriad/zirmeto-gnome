@@ -65,6 +65,7 @@ class Nemotron:
         # Zero all unused embedding/clustering/segmentation fields. The fork
         # detects Nemotron from the model tail; there is no Sortformer C field.
         self.config = config = Config()
+        self.threads = int(threads)
         self.model_bytes = os.fsencode(Path(model).resolve(strict=True) / "model.int8.onnx")
         config.segmentation.pyannote.model = self.model_bytes
         config.segmentation.num_threads = threads
