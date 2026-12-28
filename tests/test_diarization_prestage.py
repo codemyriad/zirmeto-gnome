@@ -1128,6 +1128,24 @@ def test_worker_sigkill_after_diarization_staging_recovers_byte_identically(tmp_
 # ---------------------------------------------------------------------------
 
 
+def test_span_checkpoint_freezes_the_boundary_without_copying_the_ended_history():
+    def span(name, ended):
+        return diarization_audio.StagedSpanProvenance(name, 48000, 1, 0, ended, None, 100, "digest")
+
+    history = []
+    empty = diarization_audio.SpanCheckpoint(history, 0, ())
+    first, active = span("first.wav", True), span("second.wav", False)
+    history.append(first)
+    saved = diarization_audio.SpanCheckpoint(history, len(history), (active,))
+    history.append(span("second.wav", True))
+    assert not empty and diarization_audio.materialize_spans(empty) == ()
+    assert saved and saved.ended is history
+    assert diarization_audio.materialize_spans(saved) == (first, active)
+    # A normal tuple of exactly three fully materialized spans is already final.
+    final = (*history, span("third.wav", True))
+    assert diarization_audio.materialize_spans(final) is final
+
+
 def _assert_diarization_linear_scaling(root: Path, monkeypatch) -> None:
     """Assert deterministic O(N) staging and O(1) tail-rejoin work across N=20 vs 2N=40 rotated spans."""
     real_read_wav = session_follower.read_wav_mono_f32
@@ -1213,18 +1231,12 @@ def _assert_diarization_linear_scaling(root: Path, monkeypatch) -> None:
             active["staged_blocks"] += 1
             active["staged_bytes"] += len(block_bytes)
             spans = kwargs.get("spans")
-            if (
-                isinstance(spans, tuple)
-                and len(spans) == 3
-                and isinstance(spans[0], list)
-                and type(spans[1]) is int
-                and isinstance(spans[2], tuple)
-            ):
-                prefix_id = id(spans[0])
+            if isinstance(spans, diarization_audio.SpanCheckpoint):
+                prefix_id = id(spans.ended)
                 if active["prov_prefix_list_id"] != prefix_id:
                     active["prov_prefix_list_id"] = prefix_id
-                    active["provenance_entries_copied"] += spans[1]
-                active["provenance_entries_copied"] += len(spans[2])
+                    active["provenance_entries_copied"] += spans.ended_count
+                active["provenance_entries_copied"] += len(spans.active)
             elif spans is not None:
                 active["provenance_entries_copied"] += len(spans)
             return real_append_block(self, block_bytes, **kwargs)
@@ -1398,14 +1410,8 @@ def test_linear_scaling_guard_rejects_quadratic_header_rereads_and_eager_provena
 
         def eager_copy_prov(self, s0):
             res = real_build_prov(self, s0)
-            if (
-                isinstance(res, tuple)
-                and len(res) == 3
-                and isinstance(res[0], list)
-                and type(res[1]) is int
-                and isinstance(res[2], tuple)
-            ):
-                return (*res[0][: res[1]], *res[2])
+            if isinstance(res, diarization_audio.SpanCheckpoint):
+                return (*res.ended[: res.ended_count], *res.active)
             return res
 
         mp.setattr(session_follower.TrackFollower, "_build_staged_spans_provenance", eager_copy_prov)

@@ -268,7 +268,7 @@ def test_cohere_span_vectors(case, monkeypatch, tmp_path):
     with wave.open(str(path), "wb") as stream:
         stream.setparams((1, 2, RATE, 0, "NONE", ""))
         stream.writeframes(bytes(2 * max((s["endSample"] for s in spans), default=0)))
-    monkeypatch.setattr(pipeline, "segment_ranges_with_prefix", lambda *a, **k: (spans, False))
+    monkeypatch.setattr(pipeline, "segment_ranges", lambda *a, **k: spans)
     calls = []
 
     def transcribe(samples, **options):

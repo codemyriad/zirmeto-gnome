@@ -183,6 +183,49 @@ def test_segmentation_prefix_verifies_raw_wav_without_resampling_prefix(tmp_path
     assert warm_words == cold_words
 
 
+def test_streamed_tracks_reopen_their_own_masked_tail_for_recognition(tmp_path, monkeypatch):
+    # Same cached prefix, different session directories, tail start positions and ownership cuts.
+    _, first, first_prefixes, model_id, cache_path, _ = _make_followed_session(
+        tmp_path / "first", tail_spec=[(1.0, 0, 0), (1.3, 620, 0.3), (0.9, 0, 0)]
+    )
+    _, second, second_prefixes, _, _, _ = _make_followed_session(
+        tmp_path / "second", tail_spec=[(2.0, 0, 0), (1.3, 760, 0.3), (0.9, 0, 0)]
+    )
+    tracks = [
+        dict(first, id="first", ownershipWindows=[[0, 5950]]),
+        dict(second, id="second", ownershipWindows=[[0, 5100], [6700, None]]),
+    ]
+
+    def run(**options):
+        events = []
+        speech_pipeline.process_tracks(
+            DeterministicRecognizer("whistle"),
+            tracks,
+            None,
+            lambda kind, **values: events.append((kind, values)),
+            detector=DeterministicDetector(),
+            **options,
+        )
+        return [(p["trackId"], p["segment"], p["inputSha256"], p["words"]) for kind, p in events if kind == "progress"]
+
+    cold = run()
+    starts = {track["path"]: [] for track in tracks}
+    resample = speech_pipeline.resampled_chunks
+
+    def record_start(path, start=0, **kwargs):
+        starts[path].append(start)
+        return resample(path, start=start, **kwargs)
+
+    monkeypatch.setattr(speech_pipeline, "resampled_chunks", record_start)
+    prefixes = first_prefixes | second_prefixes
+    assert run(prefix_store=prefixes, recognition_cache=dict(model=model_id, path=str(cache_path))) == cold
+    for track in tracks:
+        prefix = prefixes[track["sessionDirectory"], "microphone"]
+        tail_start = [s["startSample"] for tid, s, _, _ in cold if tid == track["id"]][-1]
+        assert tail_start > prefix.samples
+        assert starts[track["path"]] == [prefix.samples, tail_start]
+
+
 def test_segmentation_prefix_all_cached_skips_audio_segments_entirely(tmp_path, monkeypatch):
     _session, track, prefixes, model_id, cache_path, _entries = _make_followed_session(tmp_path, tail_spec=())
     prefix = next(iter(prefixes.values()))

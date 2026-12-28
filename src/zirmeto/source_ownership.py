@@ -107,6 +107,18 @@ class FrameMask:
             output[left * width : right * width] = data[left * width : right * width]
         return bytes(output)
 
+    def mask_samples(self, block, first):
+        """Zero unowned samples in a mono block without modifying the source."""
+        sections = self.sections(first, len(block))
+        if sections == [(0, len(block))]:
+            return block
+        import numpy as np
+
+        selected = np.zeros_like(block)
+        for left, right in sections:
+            selected[left:right] = block[left:right]
+        return selected
+
 
 @dataclass(frozen=True)
 class Presence:

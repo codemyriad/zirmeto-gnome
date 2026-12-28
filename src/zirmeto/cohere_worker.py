@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """D-1288 per-job Cohere Transcribe 2 Nano recognizer. No network; Python ORT is only for shared Silero."""
 
-import json
 import os
 import sys
 from pathlib import Path
@@ -66,128 +65,31 @@ def main(bundle, model_path, runtime_path):
     with loading_recognizer(CohereTranscribe, model_path, runtime_path) as pending:
         bundle, detector = speech_detector(bundle)
         from zirmeto.cohere_model import MODEL_TAG
-        from zirmeto.diarization_audio import close_diarization_store, discard_staged_for_track
         from zirmeto.recognition_cache import cohere_identity
-        from zirmeto.session_follower import StdinLineReader, run_follow_loop
-        from zirmeto.speech_pipeline import process_tracks
+        from zirmeto.speech_worker import WorkerLifetime, run_commands
         from zirmeto.transcribe_runtime import runtime_identities
-        from zirmeto.worker_diarization import WarmDiarizer
 
         requested, cpu = runtime_identities(runtime_path)
         model = pending.result()
         check_vulkan_decode(model, runtime_path)
         model_identity = cohere_identity(MODEL_TAG, cpu if model.backend == "cpu" else requested)
-    reader = StdinLineReader(sys.stdin)
-    prefix_store = {}
-    diarization_store = {}
-    warm_diarizer = WarmDiarizer()
-    try:
-        emit(
-            "ready",
-            pid=os.getpid(),
+    return run_commands(
+        model,
+        bundle,
+        emit,
+        ready=dict(
             model=MODEL_TAG,
             modelIdentity=model_identity,
             version=model.version,
             backend=model.backend,
             device=model.device,
             fallbackStatus=model.fallback_status,
-        )
-        while line := reader.readline():
-            message = json.loads(line)
-            msg_type = message.get("type")
-            if msg_type == "quit":
-                return 0
-            if msg_type in ("follow", "pipeline"):
-                configure_job(model, message, prefix_store)
-            if msg_type == "follow":
-                action, detector = run_follow_loop(
-                    model,
-                    bundle,
-                    message,
-                    emit,
-                    reader=reader,
-                    detector=detector,
-                    prefix_store=prefix_store,
-                    diarization_store=diarization_store,
-                    warm_diarizer=warm_diarizer,
-                )
-                if action != "continue":
-                    return 0
-                continue
-            if msg_type == "follow-stop":
-                if message.get("drain", True) is False:
-                    prefix_store.clear()
-                    close_diarization_store(diarization_store)
-                    warm_diarizer.close()
-                emit(
-                    "follow-stopped",
-                    directory=message.get("directory"),
-                    segments=0,
-                    prefixes=len(prefix_store),
-                    diarizationStaged=len({id(v) for v in diarization_store.values()}),
-                    diarizerWarmed=warm_diarizer.model is not None,
-                )
-                continue
-            tracks = message.get("tracks")
-            if msg_type != "pipeline" or not isinstance(tracks, list) or not 1 <= len(tracks) <= 64:
-                raise ValueError("Expected one to 64 capture tracks")
-            if any(
-                not isinstance(t, dict) or not isinstance(t.get("id"), str) or not isinstance(t.get("path"), str)
-                for t in tracks
-            ):
-                raise ValueError("Invalid capture track")
-            from zirmeto.worker_diarization import complete, estimate
-
-            options = message.get("diarization")
-            try:
-                try:
-                    summary = process_tracks(
-                        model,
-                        tracks,
-                        bundle / "silero_vad.onnx",
-                        emit,
-                        extra_seconds=estimate(tracks, options),
-                        recognition_cache=message.get("recognitionCache"),
-                        detector=detector,
-                        cohere_final=True,
-                        prefix_store=prefix_store,
-                        on_prefix_mismatch=lambda tr: discard_staged_for_track(diarization_store, tr),
-                        initial_realtime_factor=message.get("initialRealtimeFactor"),
-                    )
-                finally:
-                    prefix_store.clear()
-                summary = complete(
-                    summary,
-                    tracks,
-                    options,
-                    emit,
-                    diarization_store=diarization_store,
-                    warm_diarizer=warm_diarizer,
-                )
-            finally:
-                close_diarization_store(diarization_store)
-                warm_diarizer.close()
-            emit("complete", model=MODEL_TAG, **summary)
-            if message.get("keepForVoices"):
-                model.close()
-                model = None
-                followup_line = reader.readline()
-                if followup_line:
-                    followup = json.loads(followup_line)
-                    if followup.get("type") == "voiceprints":
-                        from zirmeto.worker_voices import request
-
-                        request(followup, emit)
-                    elif followup.get("type") != "quit":
-                        raise ValueError("Expected voiceprint request")
-                return 0
-        return 0
-    finally:
-        close_diarization_store(diarization_store)
-        warm_diarizer.close()
-        reader.close()
-        if model is not None:
-            model.close()
+        ),
+        lifetime=WorkerLifetime.UNTIL_VOICES,
+        detector=detector,
+        configure_job=configure_job,
+        cohere_final=True,
+    )
 
 
 if __name__ == "__main__":

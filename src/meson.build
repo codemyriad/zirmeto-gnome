@@ -176,6 +176,7 @@ talk_sources = files(
   'zirmeto/transcribe_runtime.py',
   'zirmeto/whistle_client.py',
   'zirmeto/speech_threads.py',
+  'zirmeto/speech_worker.py',
   'zirmeto/whistle_worker.py',
   'zirmeto/speech_pipeline.py',
   'zirmeto/session_follower.py',

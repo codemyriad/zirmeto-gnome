@@ -13,9 +13,11 @@ import math
 import os
 import tempfile
 import time
+from collections.abc import Callable, Generator
 from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
+from typing import NamedTuple
 
 from .library_files import basename, regular
 from .placement import frame
@@ -24,7 +26,7 @@ from .source_ownership import FrameMask
 
 RATE_16K = 16000
 RATE_48K = 48000
-PREFIX_BLOCK_SAMPLES = 8192
+PREFIX_BLOCK_SAMPLES = 8192  # 16 exact 512-sample Silero/ActivityMeter frames (512 ms)
 _ZERO_CHUNK_BYTES = 65536
 
 
@@ -42,6 +44,27 @@ class StagedSpanProvenance:
     raw_sha256: str
 
 
+class SpanCheckpoint(NamedTuple):
+    """Keep an O(1) boundary in the follower's append-only history of ended spans."""
+
+    ended: list[StagedSpanProvenance]
+    ended_count: int
+    active: tuple[StagedSpanProvenance, ...]
+
+    def __bool__(self):
+        return bool(self.ended_count or self.active)
+
+
+SpanHistory = tuple[StagedSpanProvenance, ...] | SpanCheckpoint
+
+
+def materialize_spans(spans: SpanHistory) -> tuple[StagedSpanProvenance, ...]:
+    """Freeze a rotated history only when exporting a prefix or verifying staged audio."""
+    if isinstance(spans, SpanCheckpoint):
+        return (*spans.ended[: spans.ended_count], *spans.active)
+    return spans
+
+
 class StagedDiarization:
     """Disposable fd-backed 16 kHz float32 prefix staged at background worker priority."""
 
@@ -55,7 +78,7 @@ class StagedDiarization:
         origin_16k: int,
         samples: int,
         ownership_windows,
-        spans: tuple[StagedSpanProvenance, ...],
+        spans: SpanHistory,
         sha256_state,
     ):
         self.session_dir = session_dir
@@ -71,14 +94,7 @@ class StagedDiarization:
 
     @property
     def spans(self) -> tuple[StagedSpanProvenance, ...]:
-        if (
-            isinstance(self._spans, tuple)
-            and len(self._spans) == 3
-            and isinstance(self._spans[0], list)
-            and type(self._spans[1]) is int
-            and isinstance(self._spans[2], tuple)
-        ):
-            self._spans = (*self._spans[0][: self._spans[1]], *self._spans[2])
+        self._spans = materialize_spans(self._spans)
         return self._spans
 
     @property
@@ -155,23 +171,18 @@ class TrackDiarizationStager:
         origin_16k: int,
         samples: int,
         ownership_windows,
-        spans: tuple[StagedSpanProvenance, ...],
+        spans: SpanHistory,
         estimated_total_ms: int = 0,
     ) -> bool:
         if self.aborted:
             return False
         raw = bytes(block_bytes)
         block_samples = len(raw) // 4
-        has_spans = (
-            bool(spans[1] or spans[2])
-            if (isinstance(spans, tuple) and len(spans) == 3 and isinstance(spans[0], list) and type(spans[1]) is int)
-            else bool(spans)
-        )
         if (
             len(raw) != PREFIX_BLOCK_SAMPLES * 4
             or origin_16k < 0
             or samples != self._samples + block_samples
-            or not has_spans
+            or not spans
         ):
             self.abort()
             return False
@@ -268,7 +279,8 @@ def close_diarization_store(store: dict | None) -> None:
             item.close()
 
 
-def _track_lookup_keys(track: dict) -> tuple[str, list[tuple[str, str]]]:
+def track_lookup_keys(track: dict) -> tuple[str, list[tuple[str, str]]]:
+    """Resolve the same capture id, final id and filename aliases for both prefix stores."""
     path = Path(track["path"])
     session_dir = Path(track["sessionDirectory"]) if "sessionDirectory" in track else path.parent
     try:
@@ -286,7 +298,7 @@ def _track_lookup_keys(track: dict) -> tuple[str, list[tuple[str, str]]]:
 def pop_staged_for_track(store: dict | None, track: dict) -> StagedDiarization | None:
     if not store:
         return None
-    _resolved, candidates = _track_lookup_keys(track)
+    _resolved, candidates = track_lookup_keys(track)
     found = None
     for key in candidates:
         candidate = store.get(key)
@@ -462,6 +474,14 @@ def _mapped_48k_tail_chunks(session_dir: Path, spans: list, mappings: list, star
         os.close(dir_fd)
 
 
+@dataclass(frozen=True)
+class TailPlan:
+    """Reopen unmasked 16 kHz audio at or beyond the verified prefix for each pass."""
+
+    mask: FrameMask
+    chunks: Callable[[int], Generator]
+
+
 def verify_wav_prefix_and_plan_tail(
     track: dict,
     *,
@@ -472,14 +492,11 @@ def verify_wav_prefix_and_plan_tail(
     spans: tuple[StagedSpanProvenance, ...],
     heartbeat=None,
     clock=None,
-):
+) -> TailPlan | None:
     """Verify raw on-disk WAV PCM SHA-256, clock knots and ownershipWindows over [0, samples).
 
-    Returns `(tail_iter, after_mask, tail_factory)` where `tail_iter` yields unmasked
-    16 kHz <f4 blocks starting at `samples`, `after_mask` is the final `FrameMask`,
-    and `tail_factory(start_16k)` returns a fresh unmasked 16 kHz iterator starting at
-    any `start_16k >= samples` without reading prefix WAV frames. Returns None on any
-    mismatch so callers fall back cleanly to full decode.
+    Returns the final ownership mask and a factory for unmasked tail blocks.
+    Any mismatch returns None so callers fall back cleanly to full decode.
     """
     import numpy as np
 
@@ -506,7 +523,7 @@ def verify_wav_prefix_and_plan_tail(
     if before_mask.sections(0, samples) != after_mask.sections(0, samples):
         return None
 
-    resolved_dir, _keys = _track_lookup_keys(track)
+    resolved_dir, _keys = track_lookup_keys(track)
     if resolved_dir != session_dir:
         return None
     session_path = Path(track["sessionDirectory"]) if "sessionDirectory" in track else Path(track["path"]).parent
@@ -567,11 +584,7 @@ def verify_wav_prefix_and_plan_tail(
             if (committed + 2) // 3 < s0:
                 return None
         track_path = track["path"]
-        return (
-            resampled_chunks(track_path, start=s0),
-            after_mask,
-            lambda start_16k, p=track_path: resampled_chunks(p, start=start_16k),
-        )
+        return TailPlan(after_mask, lambda start: resampled_chunks(track_path, start=start))
 
     try:
         placed_spans, _placed_offset = mapped_audio._placed(track)
@@ -650,17 +663,14 @@ def verify_wav_prefix_and_plan_tail(
     finally:
         os.close(dir_fd)
 
-    return (
-        _mapped_48k_tail_chunks(session_path, placed_spans, mappings, s0, total_48k),
+    return TailPlan(
         after_mask,
-        lambda start_16k, p=session_path, sp_list=placed_spans, m_list=mappings, t48=total_48k: _mapped_48k_tail_chunks(
-            p, sp_list, m_list, start_16k, t48
-        ),
+        lambda start: _mapped_48k_tail_chunks(session_path, placed_spans, mappings, start, total_48k),
     )
 
 
 def _verify_staged_and_plan_tail(track: dict, staged: StagedDiarization, *, heartbeat=None, clock=None):
-    """Strictly verify staged prefix against finalized track/audio/clock/ownership and return tail iterator."""
+    """Verify staged prefix against finalized track, audio, clock and ownership."""
     if staged.closed or staged.stream is None or staged.samples <= 0 or staged.samples % PREFIX_BLOCK_SAMPLES != 0:
         return None
     try:
@@ -669,7 +679,7 @@ def _verify_staged_and_plan_tail(track: dict, staged: StagedDiarization, *, hear
         return None
     if file_info.st_size != staged.total_frames * 4:
         return None
-    verified = verify_wav_prefix_and_plan_tail(
+    return verify_wav_prefix_and_plan_tail(
         track,
         session_dir=staged.session_dir,
         origin_16k=staged.origin_16k,
@@ -679,10 +689,6 @@ def _verify_staged_and_plan_tail(track: dict, staged: StagedDiarization, *, hear
         heartbeat=heartbeat,
         clock=clock,
     )
-    if verified is None:
-        return None
-    tail_iter, after_mask, _tail_factory = verified
-    return tail_iter, after_mask
 
 
 @contextmanager
@@ -749,28 +755,21 @@ def rejoin_with_staged(
     if staged is not None and len(tracks) == 1:
         import numpy as np
 
-        verified = None
         try:
             verified = _verify_staged_and_plan_tail(tracks[0], staged, heartbeat=heartbeat)
             if verified is not None:
-                tail_iter, after_mask = verified
                 last_notice = time.monotonic()
                 local_cursor = staged.samples
                 tail_frames = 0
                 digest = staged._sha256.copy()
                 staged.stream.seek(staged.total_frames * 4)
-                with closing(tail_iter) as chunks:
+                with closing(verified.chunks(staged.samples)) as chunks:
                     for block in chunks:
                         if not len(block):
                             continue
                         if len(block) > 16000 or block.ndim != 1 or not np.isfinite(block).all():
                             raise ValueError("Invalid diarization PCM block")
-                        sections = after_mask.sections(local_cursor, len(block))
-                        if sections != [(0, len(block))]:
-                            selected = np.zeros_like(block)
-                            for left, right in sections:
-                                selected[left:right] = block[left:right]
-                            block = selected
+                        block = verified.mask.mask_samples(block, local_cursor)
                         raw = np.asarray(block, dtype="<f4").tobytes()
                         staged.stream.write(raw)
                         digest.update(raw)
@@ -785,9 +784,6 @@ def rejoin_with_staged(
                 fingerprint = digest.hexdigest()
                 ready_staged = (staged.stream, frames, fingerprint, True, tail_frames)
         except (OSError, ValueError):
-            if verified is not None:
-                with contextlib.suppress(Exception):
-                    verified[0].close()
             ready_staged = None
 
         if ready_staged is not None:
