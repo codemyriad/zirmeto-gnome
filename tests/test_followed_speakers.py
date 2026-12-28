@@ -3,9 +3,11 @@
 
 from __future__ import annotations
 
+import itertools
 import json
 import struct
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -27,6 +29,7 @@ SPEECH = [
     (0, 47900, 55000),
     (2, 60000, 100000),
     (0, 71000, 72900),
+    (0, 95750, 96250),  # Shorter than 0.3 s on both sides of the edge at 96 s, but not as a whole.
     (1, 119000, 121000),
     (0, 130000, 199000),
 ]
@@ -55,7 +58,10 @@ def native_turns(first, last):
 
 
 class Model:
-    """Its memory is the sample up to which it has heard the track. Only live labels may leave a gap."""
+    """Remembers up to which sample it has heard the track, and who spoke: it numbers people as it first hears them.
+
+    Only live labels may leave a gap.
+    """
 
     remembers_speakers = True
     seconds = 0.5
@@ -74,10 +80,12 @@ class Model:
             raise RuntimeError("Nemotron returned no result")
         self.steps.append((first, first + len(samples)))
         turns = native_turns(first, first + len(samples))
-        return dict(turns=turns, inferenceSeconds=self.seconds), [first + len(samples)]
+        known = tuple(dict.fromkeys([*(memory[1] if memory else ()), *(turn["speaker"] for turn in turns)]))
+        turns = [dict(turn, speaker=known.index(turn["speaker"])) for turn in turns]
+        return dict(turns=turns, inferenceSeconds=self.seconds), [first + len(samples), known]
 
     def forget_look_ahead(self, memory):
-        return [memory[0] - LOOK_AHEAD]
+        return [memory[0] - LOOK_AHEAD, memory[1]]
 
     def infer(self, samples, _notify):
         self.whole.append(len(samples))
@@ -127,6 +135,8 @@ class Meeting:
             return self.loaded[-1]
 
         monkeypatch.setattr("zirmeto.nemotron.Nemotron", load)
+        # Time passes only as audio is recorded.
+        monkeypatch.setattr(live_diarizer, "time", SimpleNamespace(monotonic=lambda: self.end / RATE))
         monkeypatch.setattr(worker_diarization, "final_diarization_threads", lambda: 4)
         self.follower = session_follower.SessionFollower(
             self.session.directory,
@@ -163,6 +173,10 @@ class Meeting:
             pass
         while self.engine.step(self.follower.live_window(), self.follower.diarization_stager()):
             pass
+
+    @property
+    def labels(self):
+        return [tuple(turn) for kind, event in self.events if kind == "follow-speakers" for turn in event["turns"]]
 
     @property
     def followed(self):
@@ -241,15 +255,71 @@ def test_speakers_shed_for_a_while_are_caught_up_from_the_staged_file(meeting):
     meeting.follow()
     # The live labels come first and start at the newest audio, as without the staged file.
     assert meeting.model.steps[calls][0] > 75 * RATE
-    assert meeting.followed.position == 4 * MEMORY_STEP_SAMPLES
-    assert meeting.followed.memory == [4 * MEMORY_STEP_SAMPLES]  # Its own, without the gap of the live labels.
-    meeting.record(30)
-    turns = [turn for kind, event in meeting.events if kind == "follow-speakers" for turn in event["turns"]]
+    # Then one missed step at a time: a step of 0.5 s is followed by at least as long a rest.
+    assert meeting.followed.position == 2 * MEMORY_STEP_SAMPLES
+    meeting.record(1)
+    assert meeting.followed.position == 3 * MEMORY_STEP_SAMPLES
+    meeting.record(29)
+    turns = meeting.labels
     assert turns == sorted(turns) and turns[-1][1] > meeting.end // 16 - 15000
 
     result, message = meeting.stop()
     assert result["followedGroups"] == 1 and len(meeting.model.steps) <= 2
     assert message["turns"] == native_turns(0, meeting.end)
+
+
+@pytest.mark.parametrize("before, shed", [(30, 45), (30, 90), (0, 30), (0, 100)])
+def test_after_a_catch_up_one_pass_serves_both_again_and_live_numbers_stay(meeting, before, shed):
+    meeting.record(before)
+    meeting.engine.set_allowed(False, False)
+    meeting.record(shed)
+    meeting.engine.set_allowed(True, False)
+    meeting.record(60)
+    calls = len(meeting.model.steps)
+    meeting.record(96)
+    assert len(meeting.model.steps) - calls <= 2 * 4 + 1
+    window = meeting.follower.live_window()
+    assert meeting.followed.position == window.saved_to and meeting.followed.memory is meeting.engine._memory
+
+    # Each person has one live number, although the two memories numbered them in a different order.
+    people = {}
+    for start, end, live in meeting.labels:
+        inside = {person for person, left, right in SPEECH if left <= start and end <= right}
+        if len(inside) == 1:
+            people.setdefault(inside.pop(), set()).add(live)
+    assert len(people) >= 2 and all(len(lives) == 1 for lives in people.values())
+    assert len(set.union(*people.values())) == len(people)
+    # The labels have no hole after the change to the staged steps.
+    since = (before + shed) * 1000 - 5000
+    for _person, left, right in SPEECH:
+        left, right = max(left, since), min(right, window.ran_to // 16)
+        for at in range(left + 400, right - 400, 100):
+            assert any(start <= at < end for start, end, _live in meeting.labels), at
+
+
+def test_catch_up_does_not_rest_once_the_recording_is_drained(meeting):
+    meeting.engine.set_allowed(False, False)
+    meeting.record(130)
+    meeting.engine.set_allowed(True, False)
+    stager = meeting.follower.diarization_stager()
+    while meeting.engine.step(meeting.follower.live_window(), stager, True):
+        pass
+    assert stager.speakers.position == 5 * MEMORY_STEP_SAMPLES
+
+
+def test_one_slow_step_does_not_end_catching_up(meeting):
+    meeting.record(30)
+    meeting.engine.set_allowed(False, False)
+    meeting.record(90)
+    meeting.engine.set_allowed(True, False)
+    meeting.model.seconds = 2.1
+    meeting.record(1)
+    slow = meeting.followed.position
+    meeting.record(5)
+    assert meeting.followed.position == slow
+    meeting.model.seconds = 0.5
+    meeting.record(60)
+    assert meeting.followed.position > meeting.end - MEMORY_READ_SAMPLES - RATE
 
 
 def test_speakers_shed_until_stop_are_finished_after_it_with_all_threads(meeting):
@@ -275,7 +345,18 @@ def test_slow_steps_are_left_for_after_stop(meeting):
 
 
 @pytest.mark.parametrize(
-    "reason", ["import", "changed-audio", "two-groups", "step-fails", "bad-turns", "old-runtime", "look-ahead", "never"]
+    "reason",
+    [
+        "import",
+        "changed-audio",
+        "two-groups",
+        "step-fails",
+        "live-step-fails",
+        "bad-turns",
+        "old-runtime",
+        "look-ahead",
+        "never",
+    ],
 )
 def test_the_whole_pass_runs_whenever_the_steps_cannot_be_trusted(meeting, monkeypatch, reason):
     if reason == "look-ahead":
@@ -290,6 +371,12 @@ def test_the_whole_pass_runs_whenever_the_steps_cannot_be_trusted(meeting, monke
         meeting.engine.set_allowed(False, False)
     meeting.record(60)
     assert not meeting.engine.unavailable
+    if reason == "live-step-fails":
+        assert meeting.followed.position > 0
+        meeting.model.fail = True
+        meeting.record(30)
+        assert meeting.engine.unavailable and meeting.followed is None
+        meeting.model.fail = False
     tracks = meeting.tracks()
     if reason == "import":
         meeting.follower.close_diarization_staging()
@@ -309,7 +396,23 @@ def test_the_whole_pass_runs_whenever_the_steps_cannot_be_trusted(meeting, monke
     assert result["followedGroups"] == 0 and "method" not in message
     whole = meeting.model.whole + [length for model in meeting.loaded for length in model.whole]
     assert whole == [meeting.end] * len(tracks)
+    # A model that failed after Stop is not used again, and the whole pass gets all threads.
+    assert meeting.model.whole == [] and {model.threads for model in meeting.loaded} == {4}
+    assert meeting.model.closed or reason not in ("step-fails", "bad-turns", "old-runtime")
     assert message["turns"] == native_turns(0, meeting.end)
+
+
+def test_the_time_left_counts_only_the_audio_after_the_steps(meeting):
+    meeting.record(200)
+    options = dict(meeting.options, realtimeFactor=0.5)
+    assert worker_diarization.estimate(meeting.tracks(), options) == 100
+    store = meeting.follower.export_diarization_staged()
+    assert worker_diarization.estimate(meeting.tracks(), options, store) == (200 - 8 * 24) / 2
+    two = [*meeting.tracks(), dict(meeting.tracks()[0], id="tab", speaker="track-tab", kind="tab")]
+    assert worker_diarization.estimate(two, options, store) == 200
+    for staged in store.values():
+        staged.close()
+    assert worker_diarization.estimate(meeting.tracks(), options, store) == 100
 
 
 def test_a_track_that_becomes_ineligible_or_starts_over_drops_its_steps(meeting):
@@ -354,9 +457,10 @@ def test_reused_turns_keep_saying_how_they_were_found(meeting, tmp_path):
 
 
 @pytest.mark.parametrize("calls", [1, 3, 5])
-def test_stop_during_a_native_step_keeps_that_step_whole(meeting, calls):
+def test_stop_during_a_native_step_keeps_that_step_whole(meeting, monkeypatch, calls):
     """The command waits in the pipe while the model runs; the loop reads it right after."""
     meeting.append(130)
+    monkeypatch.setattr(live_diarizer, "time", SimpleNamespace(monotonic=itertools.count().__next__))
 
     class Reader:
         def try_readline(self, _timeout=0.0, **_kw):

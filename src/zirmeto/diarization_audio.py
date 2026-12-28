@@ -312,16 +312,15 @@ def track_lookup_keys(track: dict) -> tuple[str, list[tuple[str, str]]]:
     return resolved, candidates
 
 
-def pop_staged_for_track(store: dict | None, track: dict) -> StagedDiarization | None:
+def staged_for_track(store: dict | None, track: dict) -> StagedDiarization | None:
     if not store:
         return None
     _resolved, candidates = track_lookup_keys(track)
-    found = None
-    for key in candidates:
-        candidate = store.get(key)
-        if isinstance(candidate, StagedDiarization):
-            found = candidate
-            break
+    return next((found for key in candidates if isinstance(found := store.get(key), StagedDiarization)), None)
+
+
+def pop_staged_for_track(store: dict | None, track: dict) -> StagedDiarization | None:
+    found = staged_for_track(store, track)
     if found is None:
         return None
     for key, value in list(store.items()):

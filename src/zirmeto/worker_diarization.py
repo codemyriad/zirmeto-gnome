@@ -298,7 +298,7 @@ def run(tracks, options, notify, *, statvfs=None, diarization_store=None, warm_d
                 )
                 if short and staged is not None:
                     staged.close()
-                    staged = None
+                    staged = followed = None
                     short = shortfall(
                         group["durationMs"],
                         scratch=options.get("scratch"),
@@ -317,15 +317,16 @@ def run(tracks, options, notify, *, statvfs=None, diarization_store=None, warm_d
                         ),
                     )
                 else:
-                    pace = dict(done=0, total=0, started=None)
+                    # Only the audio after the followed steps is left, unless they are rejected below.
+                    pace = dict(
+                        done=0, total=0, started=None, leftMs=max(0, group["durationMs"] - followed_ms(followed))
+                    )
 
                     def heartbeat(
                         group=group, identifier=identifier, pace=pace, later=later_seconds[idx], checked=checked_ms
                     ):
                         elapsed = time.monotonic() - pace["started"] if pace["started"] is not None else 0.0
-                        left = group_remaining_seconds(
-                            group["durationMs"], factor, pace["done"], pace["total"], elapsed
-                        )
+                        left = group_remaining_seconds(pace["leftMs"], factor, pace["done"], pace["total"], elapsed)
                         notify(
                             "diarizing",
                             groupId=identifier,
@@ -352,6 +353,7 @@ def run(tracks, options, notify, *, statvfs=None, diarization_store=None, warm_d
                             staged_reused and followed.origin < followed.position <= frames
                         ):
                             followed = None
+                            pace["leftMs"] = group["durationMs"]
                         method = None
                         old = cached.get(identifier)
                         if old and old["inputSHA256"] == sha and old["durationMs"] == duration:
@@ -359,6 +361,8 @@ def run(tracks, options, notify, *, statvfs=None, diarization_store=None, warm_d
                         elif frames < 3200:
                             turns, reused = [], False
                         else:
+                            from .nemotron import Nemotron
+
                             target_threads = final_diarization_threads()
                             if model is None and warm_diarizer is not None:
                                 short_rest = followed and frames - followed.position <= MAX_LIVE_MODEL_SAMPLES
@@ -366,8 +370,6 @@ def run(tracks, options, notify, *, statvfs=None, diarization_store=None, warm_d
                                 if model is not None:
                                     warm_model_reused = True
                             if model is None:
-                                from .nemotron import Nemotron
-
                                 model = Nemotron(options["modelPath"], options["runtimePath"], target_threads)
                             import numpy as np
 
@@ -395,7 +397,12 @@ def run(tracks, options, notify, *, statvfs=None, diarization_store=None, warm_d
                                         followed_groups += 1
                                     except Exception:
                                         LOG.warning("Reading the whole recording for speakers again", exc_info=True)
-                                        pace["done"] = pace["total"] = 0
+                                        pace.update(done=0, total=0, leftMs=group["durationMs"])
+                                        # The model that failed may be broken, or have only the live threads.
+                                        failed, model = model, None
+                                        failed.close()
+                                        model = Nemotron(options["modelPath"], options["runtimePath"], target_threads)
+                                        warm_model_reused = False
                                         pace["started"] = time.monotonic()
                                 if method is None:
                                     result = model.infer(samples, progress)
@@ -476,17 +483,28 @@ def run(tracks, options, notify, *, statvfs=None, diarization_store=None, warm_d
     )
 
 
-def estimate(tracks, options):
+def followed_ms(followed) -> int:
+    """How much of the group's audio needs no more reading after Stop, if its staged file proves right."""
+    return followed.position * 1000 // 16000 if followed is not None and followed.position > followed.origin else 0
+
+
+def estimate(tracks, options, diarization_store=None):
     if not options:
         return 0
+    from .diarization_audio import staged_for_track
+
     factor = options.get("realtimeFactor", 0.05)
     if type(factor) not in (int, float) or not math.isfinite(factor) or factor <= 0:
         factor = 0.05
-    return (
-        sum(g["durationMs"] for g in group_tracks(tracks, origin=options.get("origin", "own")) if g["eligible"])
-        * factor
-        / 1000
-    )
+    groups = [group for group in group_tracks(tracks, origin=options.get("origin", "own")) if group["eligible"]]
+    left_ms = sum(group["durationMs"] for group in groups)
+    if diarization_store and len(groups) == 1 and len(groups[0]["tracks"]) == 1:
+        staged = staged_for_track(
+            diarization_store, next(track for track in tracks if track["id"] == groups[0]["tracks"][0])
+        )
+        if staged is not None and not staged.closed:
+            left_ms = max(0, left_ms - followed_ms(staged.speakers))
+    return left_ms * factor / 1000
 
 
 def complete(
@@ -501,7 +519,7 @@ def complete(
         return summary
     # If a native diarizer crashes after recognition, the parent still has
     # every word and this marker. It can finish the transcript with D11 names.
-    notify("recognised", summary=summary, etaMinutes=eta_minutes(estimate(tracks, options)))
+    notify("recognised", summary=summary, etaMinutes=eta_minutes(estimate(tracks, options, diarization_store)))
     try:
         summary["diarization"] = run(
             tracks,

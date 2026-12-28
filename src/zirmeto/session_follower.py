@@ -1910,7 +1910,7 @@ def run_follow_loop(
                 continue
             if engine is not None:
                 try:
-                    if engine.step(follower.live_window(), follower.diarization_stager()):
+                    if engine.step(follower.live_window(), follower.diarization_stager(), drained):
                         continue
                 except (OSError, ValueError):
                     LOG.warning("Live speakers stopped", exc_info=True)

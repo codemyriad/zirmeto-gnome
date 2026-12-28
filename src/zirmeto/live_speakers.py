@@ -167,12 +167,26 @@ class WindowStitcher:
     def stitch(self, window_turns, window_start_ms: int, window_end_ms: int) -> list[tuple[int, int, int]]:
         """Commit one window's turns (absolute ms, local `speaker`) and return the new ones."""
         rows = self._rows(window_turns, window_start_ms, window_end_ms)
+        return self._commit(rows, self._linked(rows, self.turns), window_end_ms)
+
+    def renumber(self, turns, committed) -> None:
+        """Before `follow` goes on with another memory: tie its speaker numbers in *turns* to the live ids.
+
+        *committed* are the live turns so far, by start. They reach further back than the last window, so someone
+        who is silent now keeps their live id too.
+        """
+        rows = [(turn["startMs"], turn["endMs"], turn["speaker"]) for turn in turns]
+        self.mapping = self._linked(rows, committed)
+
+    @staticmethod
+    def _linked(rows, committed) -> dict[int, int]:
+        """Local speaker -> live id, by how much *rows* overlap the *committed* turns (sorted by start)."""
+        starts = [start for start, _end, _live in committed]
+        longest = max((end - start for start, end, _live in committed), default=0)
         overlaps: dict[tuple[int, int], int] = {}
         for start, end, local in rows:
-            if start >= self.committed_ms:
-                continue
-            for c_start, c_end, live in self._committed_between(start, min(end, self.committed_ms)):
-                shared = min(end, c_end, self.committed_ms) - max(start, c_start)
+            for c_start, c_end, live in committed[bisect_left(starts, start - longest) : bisect_left(starts, end)]:
+                shared = min(end, c_end) - max(start, c_start)
                 if shared > 0:
                     overlaps[(local, live)] = overlaps.get((local, live), 0) + shared
         mapping: dict[int, int] = {}
@@ -182,7 +196,7 @@ class WindowStitcher:
                 continue
             mapping[local] = live
             taken.add(live)
-        return self._commit(rows, mapping, window_end_ms)
+        return mapping
 
     def _commit(self, rows, mapping: dict[int, int], window_end_ms: int) -> list[tuple[int, int, int]]:
         fresh = []
@@ -202,9 +216,6 @@ class WindowStitcher:
         if self.turns and self.turns[0][1] < horizon:
             self.turns = [turn for turn in self.turns if turn[1] >= horizon]
         return fresh
-
-    def _committed_between(self, start: int, end: int):
-        return [turn for turn in self.turns if turn[0] < end and turn[1] > start]
 
 
 def print_pieces(turns, speaker: int, *, limit_ms: int = MAX_PRINT_MS) -> list[tuple[int, int]]:

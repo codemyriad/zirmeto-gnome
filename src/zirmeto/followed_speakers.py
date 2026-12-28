@@ -26,24 +26,26 @@ class FollowedSpeakers:
         self.origin = self.position = origin
         self.memory = None
         self.turns: list[dict] = []
-        self.step_seconds = 0.0
 
     def add(self, result, samples: int, memory) -> None:
-        """Keep the turns in the first *samples* of a call that read on from `position`."""
+        """Keep the turns that start in the first *samples* of a call that read on from `position`.
+
+        The next call drops the rest of a turn when that is too short, so a turn keeps that much of it here.
+        """
         start, length = self.position * 1000 // RATE, samples * 1000 // RATE
         self.turns += [
-            dict(turn, startMs=start + turn["startMs"], endMs=start + min(turn["endMs"], length))
+            dict(turn, startMs=start + turn["startMs"], endMs=start + min(turn["endMs"], length + MIN_TURN_MS))
             for turn in result["turns"]
             if turn["startMs"] < length
         ]
-        self.step_seconds = result.get("inferenceSeconds", 0.0)
         self.position += samples
         self.memory = memory
 
-    def step(self, model, samples) -> None:
-        """One whole step: *samples* are MEMORY_READ_SAMPLES from `position`."""
+    def step(self, model, samples) -> dict:
+        """One whole step: *samples* are MEMORY_READ_SAMPLES from `position`. Returns the model's result."""
         result, memory = model.infer_next(samples, self.memory)
         self.add(result, MEMORY_STEP_SAMPLES, model.forget_look_ahead(memory))
+        return result
 
     def finish(self, model, samples, notify=lambda *_: None) -> list[dict]:
         """Read the rest of the finished recording *samples* and return all its turns."""

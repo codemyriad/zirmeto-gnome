@@ -165,13 +165,21 @@ start and without gaps, and their turns and speaker memory stay with that staged
 file. After Stop the model reads only the rest, normally less than one step and
 its look-ahead. When speakers were shed for longer than the live buffer holds,
 the live labels go on at the newest audio with their own memory, and the missed
-steps are read from the staged file when nothing else is due. A step that takes
-more than 2 s is not used to catch up, because Stop waits 3 s for the child.
-What is still missing at Stop is read after it.
+steps are read from the staged file when nothing else is due. After each such
+step the child rests for as long as the step took, until the recording has ended
+and is recognised. Until the missed steps are done, the new audio is read twice.
+Then the live labels go on from the staged steps, and one pass serves both
+again. Speaker numbers are matched to the live ids by the overlap of all turns so
+far, so people keep their live number. While the latest whole step took more
+than 2 s, nothing is caught up, because Stop waits 3 s for the child.
+What is still missing at Stop is read after it, and the time left counts only
+that part.
 
-Turns of one speaker with at most 0.5 s between them are joined and turns
-shorter than 0.3 s are dropped once over all steps, as the model does over a
-whole recording. The result is close to one whole pass, not equal to it.
+The model itself joins turns of one speaker with at most 0.5 s between them and
+drops turns shorter than 0.3 s in every call. A turn that crosses the end of a
+step therefore keeps up to 0.3 s of the look-ahead, which the next call could
+drop. Then the same two rules are applied over all steps. The result is close to
+one whole pass, not equal to it.
 
 The whole pass still runs over the complete audio when:
 
@@ -182,7 +190,9 @@ The whole pass still runs over the complete audio when:
   changed audio, clock or microphone and system choices, another source in the
   group, or low disk space;
 - the meeting has more than one eligible group;
-- a step failed, its memory had an unexpected form, or the turns are not valid.
+- a speaker model call failed, during the recording or after it, the memory had
+  an unexpected form, or the turns are not valid. After a failure at Stop the
+  model is loaded again for the whole pass.
 
 `speaker-turns.json` marks a group found this way with `"method": "followed"`.
 Groups without that key come from one whole pass. A retry with the same audio

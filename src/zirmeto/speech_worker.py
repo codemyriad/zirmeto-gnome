@@ -72,7 +72,7 @@ def run_commands(
                 tracks,
                 vad_model,
                 emit,
-                extra_seconds=worker_diarization.estimate(tracks, options),
+                extra_seconds=worker_diarization.estimate(tracks, options, diarization_store),
                 recognition_cache=message.get("recognitionCache"),
                 detector=detector,
                 cohere_final=cohere_final,

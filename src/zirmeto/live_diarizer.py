@@ -15,7 +15,7 @@ saved voices (the voice store never enters the child).
 With speaker memory, a whole step on the staged track also counts for the
 finished transcript (followed_speakers). Steps that the live labels missed, for
 example while speakers were shed, are read from the staged file when nothing
-else is due.
+else is due. Once these reach the live labels, one pass serves both again.
 
 Recognition always comes first: the engine runs only when the follower has no
 recognition work, and the app sheds prints, then speakers (HARMONY §3.1) with
@@ -28,11 +28,13 @@ import contextlib
 import hashlib
 import logging
 import struct
+import time
 from collections import deque
 
 from .diarization_audio import PREFIX_BLOCK_SAMPLES
 from .live_speakers import (
     HOP_SAMPLES,
+    MAX_TURNS,
     MEMORY_BUFFER_SAMPLES,
     MEMORY_HOP_SAMPLES,
     MEMORY_READ_SAMPLES,
@@ -158,6 +160,10 @@ class LiveSpeakerEngine:
         self.voiceprints = bool(voiceprints)
         self.stitcher = WindowStitcher()
         self._memory = None  # What the model remembers of this track's speakers; never leaves the child.
+        self._labels: deque = deque(maxlen=MAX_TURNS)  # Live turns of this track, to match speaker numbers in _rejoin.
+        self._rejoined: list[dict] | None = None  # The staged turns whose numbers the next live call goes on with.
+        self.step_seconds = 0.0  # Time of the latest whole step, live or staged.
+        self._catch_up_at = 0.0
         # Digest and count of the committed turns (session ms) for the Stop report.
         self._turns_digest = hashlib.sha256()
         self.turn_count = 0
@@ -181,10 +187,11 @@ class LiveSpeakerEngine:
             self._pending.clear()
             self._close_extractor()
 
-    def step(self, window: LiveWindow | None, stager=None) -> bool:
+    def step(self, window: LiveWindow | None, stager=None, drained=False) -> bool:
         """Return to the follower for controls and recognition after each model load or call.
 
         *stager* writes the staged file of the meeting's mixed track, normally the one in *window*.
+        *drained*: the recording has ended and all of it is recognised.
         """
         generation = window.generation if window is not None else None
         if generation is not self._generation:
@@ -194,6 +201,8 @@ class LiveSpeakerEngine:
             self.printed.clear()
             self.stitcher.reset_window()
             self._memory = None
+            self._labels.clear()
+            self._rejoined = None
             self._generation = generation
             if generation is not None:
                 self._sequence += 1
@@ -201,11 +210,12 @@ class LiveSpeakerEngine:
         if not self.diarize or self.unavailable:
             return False
         if window is None:
-            return self._catch_up(None, stager)
+            return self._catch_up(None, stager, drained)
         if _remembers(getattr(self.diarizer, "model", None)):
             window.remember()
+            self._rejoin(window, stager)
         if not window.due():
-            return self._step_print(window) or self._catch_up(window, stager)
+            return self._step_print(window) or self._catch_up(window, stager, drained)
 
         # A newer window supersedes any unfinished opportunities from the previous hop.
         self._pending.clear()
@@ -231,13 +241,20 @@ class LiveSpeakerEngine:
                 followed = self._followed_with(window, stager) if whole else None
                 staged = stager.read(followed.position, MEMORY_READ_SAMPLES) if followed is not None else None
                 result, memory = model.infer_next(samples if staged is None else staged, self._memory)
-                if whole and self._save(window, model, memory) and staged is not None:
-                    followed.add(result, MEMORY_STEP_SAMPLES, self._memory)
+                if whole:
+                    self.step_seconds = result.get("inferenceSeconds", 0.0)
+                    saved = self._save(window, model, memory)
+                    if staged is not None and saved:
+                        followed.add(result, MEMORY_STEP_SAMPLES, self._memory)
+                    elif followed is not None and not saved:
+                        stager.speakers = None
             else:
                 result = model.infer(samples)
         except Exception:
             LOG.warning("Live speakers stopped: the diarization model failed", exc_info=True)
             self.unavailable = True
+            if stager is not None:
+                stager.speakers = None  # Read the whole recording after Stop.
             return True
         self.runs += 1
         window_start = window.to_session_ms(first)
@@ -251,7 +268,15 @@ class LiveSpeakerEngine:
             for turn in result.get("turns", ())
             if isinstance(turn, dict)
         ]
-        fresh = (self.stitcher.follow if remembers else self.stitcher.stitch)(local, window_start, window_end)
+        if self._rejoined is not None:
+            # The staged turns also label what the live calls had not reached.
+            local, self._rejoined = self._rejoined + local, None
+            self.stitcher.renumber(local, list(self._labels))
+            fresh = self.stitcher.follow(local, 0, window_end)
+        else:
+            fresh = (self.stitcher.follow if remembers else self.stitcher.stitch)(local, window_start, window_end)
+        if remembers:
+            self._labels.extend(fresh)
         # A silent replacement also invalidates labels on a rewound part of a track.
         if fresh or (self._sequence > 1 and not self._announced):
             self._announced = True
@@ -305,14 +330,38 @@ class LiveSpeakerEngine:
             return followed
         return None
 
-    def _catch_up(self, window, stager) -> bool:
-        """Read one staged step that the live labels did not read. They keep their own memory."""
+    def _rejoin(self, window, stager) -> None:
+        """Let the live labels go on from the staged steps once these are ahead, so that one pass serves both again."""
+        followed = stager.speakers if stager is not None and stager.track_id == window.track_id else None
+        if followed is None or self._followed_with(window, stager) is not None:
+            return
+        position = followed.position - followed.origin
+        # From here the next live call also reads everything that is already labelled.
+        if not max(window.start, window.saved_to) <= position <= window.end:
+            return
+
+        def session_ms(ms):
+            return window.to_session_ms(ms * RATE // 1000 - followed.origin)
+
+        end = window.to_session_ms(position)
+        self._rejoined = [
+            dict(turn, startMs=session_ms(turn["startMs"]), endMs=min(end, session_ms(turn["endMs"])))
+            for turn in followed.turns
+        ]
+        self._memory, window.saved_to = followed.memory, position
+
+    def _catch_up(self, window, stager, drained) -> bool:
+        """Read one staged step that the live labels did not read. Until _rejoin they keep their own memory.
+
+        While recording, rest after each step for as long as it took: the app cannot see this load.
+        """
         followed = stager.speakers if stager is not None else None
         model = self.diarizer.model if self.diarizer is not None and self.diarizer_checked else None
         if (
             followed is None
             or not _remembers(model)
-            or followed.step_seconds > MAX_CATCH_UP_SECONDS
+            or self.step_seconds > MAX_CATCH_UP_SECONDS
+            or (not drained and time.monotonic() < self._catch_up_at)
             or (window is not None and self._followed_with(window, stager) is not None)
         ):
             return False
@@ -320,7 +369,8 @@ class LiveSpeakerEngine:
             samples = stager.read(followed.position, MEMORY_READ_SAMPLES)
             if samples is None:
                 return False
-            followed.step(model, samples)
+            self.step_seconds = followed.step(model, samples).get("inferenceSeconds", 0.0)
+            self._catch_up_at = time.monotonic() + self.step_seconds
         except Exception:
             LOG.warning("Speakers will be found after Stop: following the recording failed", exc_info=True)
             stager.speakers = None

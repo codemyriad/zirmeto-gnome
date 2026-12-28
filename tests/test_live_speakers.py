@@ -1016,7 +1016,7 @@ def test_follow_loop_runs_live_speakers_after_recognition_and_obeys_follow_live(
             self.closed = False
             box["engine"] = self
 
-        def step(self, window, _stager):
+        def step(self, window, _stager, _drained):
             self.steps.append(box["follower"].pending)
             return False
 
