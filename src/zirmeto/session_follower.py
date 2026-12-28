@@ -24,7 +24,7 @@ from collections import deque
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import placement
+from . import diarization_audio, placement
 from .library_files import regular
 from .live_speakers import participant_name
 from .recognition_cache import is_valid_model_identity
@@ -517,7 +517,7 @@ class _PrefixCheckpoint:
     detector_state: object
     gate_state: object
     open_start: int | None
-    spans_prov: object = None
+    spans_prov: diarization_audio.SpanHistory | None = None
 
 
 class TrackFollower:
@@ -582,7 +582,7 @@ class TrackFollower:
         self._last_spans: list[dict] = []
         self._last_specs: list[tuple] = []
         self._last_total_end_ms = 0
-        self._ended_span_provs: list[object] = []
+        self._ended_span_provs: list[diarization_audio.StagedSpanProvenance] = []
         self._diarization_stager = None
 
         # 16 kHz VAD / gate / meter / prefix state.
@@ -732,10 +732,8 @@ class TrackFollower:
             return None
         return stager.export()
 
-    def _build_staged_spans_provenance(self, s0: int):
+    def _build_staged_spans_provenance(self, s0: int) -> diarization_audio.SpanHistory | None:
         import numpy as np
-
-        from .diarization_audio import StagedSpanProvenance
 
         if self.sample_rate == RATE_16K:
             if not self._last_spans:
@@ -744,7 +742,7 @@ class TrackFollower:
             committed = span["committed"]
             consumed = self._cursor_16k_raw
             return (
-                StagedSpanProvenance(
+                diarization_audio.StagedSpanProvenance(
                     file=span["file"],
                     rate=RATE_16K,
                     channels=span["channels"],
@@ -761,7 +759,7 @@ class TrackFollower:
         max_prefix_48k = (s0 - 1) * 3 + 48
         prefix_done = len(self._ended_span_provs)
         if prefix_done > len(self._last_specs):
-            self._ended_span_provs.clear()
+            self._ended_span_provs = []  # Existing checkpoints still own the previous history.
             prefix_done = 0
         last_touching = max(0, prefix_done - 1)
         for idx in range(prefix_done, len(self._last_specs)):
@@ -791,7 +789,7 @@ class TrackFollower:
                     empty_sha = hashlib.sha256(b"").hexdigest()
                 raw_sha = empty_sha
             fully_ended = bool(span["ended"] and consumed == committed)
-            prov = StagedSpanProvenance(
+            prov = diarization_audio.StagedSpanProvenance(
                 file=fname,
                 rate=span["rate"],
                 channels=span["channels"],
@@ -806,7 +804,7 @@ class TrackFollower:
             else:
                 advancing_prefix = False
                 active_tail.append(prov)
-        return (self._ended_span_provs, len(self._ended_span_provs), tuple(active_tail))
+        return diarization_audio.SpanCheckpoint(self._ended_span_provs, len(self._ended_span_provs), tuple(active_tail))
 
     def has_ready_segment(self) -> bool:
         return bool(self.ready_segments)
@@ -1095,16 +1093,9 @@ class TrackFollower:
         return out.astype("<f4")
 
     def _apply_mask_16k(self, block):
-        import numpy as np
-
         if not len(block):
             return block
-        sections = self._mask.sections(self._emitted_16k, len(block))
-        if sections != [(0, len(block))]:
-            selected = np.zeros_like(block)
-            for left, right in sections:
-                selected[left:right] = block[left:right]
-            block = selected
+        block = self._mask.mask_samples(block, self._emitted_16k)
         if self.live_window is not None:
             self.live_window.feed(self._emitted_16k, block)
         self._emitted_16k += len(block)
@@ -1300,15 +1291,7 @@ class TrackFollower:
         if self.prefix_invalidated or self.unsupported or cp is None:
             return None
         prefix_samples = cp.block_count * PREFIX_BLOCK_SAMPLES
-        spans = cp.spans_prov
-        if (
-            isinstance(spans, tuple)
-            and len(spans) == 3
-            and isinstance(spans[0], list)
-            and type(spans[1]) is int
-            and isinstance(spans[2], tuple)
-        ):
-            spans = (*spans[0][: spans[1]], *spans[2])
+        spans = diarization_audio.materialize_spans(cp.spans_prov) if cp.spans_prov is not None else None
         cached_segments = tuple(
             (start, end, cache_key, input_sha256)
             for (start, end), (cache_key, input_sha256) in self._segment_cache.items()
@@ -1494,7 +1477,6 @@ class SessionFollower:
     def _sync_diarization_staging(self, manifest_tracks: list) -> None:
         if self.diarization_options is None:
             return
-        from .diarization_audio import TrackDiarizationStager
 
         valid_rows, self._eligible_for_diarizer, is_single_source_eligible = self._mixed_rows(manifest_tracks)
 
@@ -1527,7 +1509,7 @@ class SessionFollower:
             break
         if best_tid is not None:
             tr = self.tracks[best_tid]
-            stager = TrackDiarizationStager(
+            stager = diarization_audio.TrackDiarizationStager(
                 self.resolved_dir,
                 tr.track_id,
                 tr.primary_file,
@@ -1712,7 +1694,6 @@ def run_follow_loop(
     or EOF/quit occurred, handles clean exit while keeping detector and prefix_store
     warm for an immediate post-Stop pipeline handoff.
     """
-    from .diarization_audio import close_diarization_store
     from .speech_pipeline import SpeechDetector
 
     directory = message.get("directory")
@@ -1727,7 +1708,7 @@ def run_follow_loop(
     if detector is None:
         detector = SpeechDetector(bundle / "silero_vad.onnx")
     prefix_store.clear()
-    close_diarization_store(diarization_store)
+    diarization_audio.close_diarization_store(diarization_store)
     diarization_options = message.get("diarization") if isinstance(message.get("diarization"), dict) else None
     if diarization_options is None and warm_diarizer is not None:
         warm_diarizer.close()
@@ -1784,7 +1765,7 @@ def run_follow_loop(
     def cleanup_abort():
         close_engine()
         follower.close_diarization_staging()
-        close_diarization_store(diarization_store)
+        diarization_audio.close_diarization_store(diarization_store)
         if warm_diarizer is not None:
             warm_diarizer.close()
 

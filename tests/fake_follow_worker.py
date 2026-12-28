@@ -12,7 +12,6 @@ and Whistle/Parakeet warm worker handoff protocol without requiring external mod
 from __future__ import annotations
 
 import hashlib
-import json
 import os
 import sys
 import types
@@ -25,12 +24,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from zirmeto import scratch_budget
 from zirmeto.diarization import normalize_turns
-from zirmeto.diarization_audio import close_diarization_store, discard_staged_for_track
-from zirmeto.session_follower import StdinLineReader, run_follow_loop
-from zirmeto.speech_pipeline import process_tracks
 from zirmeto.speech_threads import background_worker_priority
+from zirmeto.speech_worker import WorkerLifetime, run_commands
 from zirmeto.whistle_worker import emit
-from zirmeto.worker_diarization import WarmDiarizer, complete, estimate
 
 
 def _configure_fake_statvfs() -> None:
@@ -89,6 +85,9 @@ class DeterministicRecognizer:
     def __init__(self, engine: str):
         self.engine = engine
         self.calls = 0
+
+    def close(self):
+        pass
 
     def transcribe(self, samples, language=None, word_timestamps=True):
         assert language is None and word_timestamps is True
@@ -190,102 +189,48 @@ def main():
     if engine == "cohere":
         model.transcript_style = "clean"
     detector = DeterministicDetector()
-    prefix_store = {}
-    diarization_store = {}
-    warm_diarizer = WarmDiarizer()
-    reader = StdinLineReader(sys.stdin.fileno())
-    emit("ready", pid=os.getpid(), engine=engine, modelIdentity=model_identity)
-    try:
-        while line := reader.readline():
-            message = json.loads(line)
-            msg_type = message.get("type")
-            if msg_type == "quit":
-                return 0
-            if engine == "cohere" and msg_type in ("follow", "pipeline"):
-                configure_job(model, message, prefix_store)
-            if msg_type == "follow":
-                follow_msg = dict(message)
-                if "diarization" in follow_msg:
-                    follow_msg["diarization"] = _with_default_scratch(follow_msg["diarization"], bundle)
-                action, detector = run_follow_loop(
-                    model,
-                    bundle,
-                    follow_msg,
-                    emit,
-                    reader=reader,
-                    detector=detector,
-                    prefix_store=prefix_store,
-                    diarization_store=diarization_store,
-                    warm_diarizer=warm_diarizer,
-                )
-                if action != "continue":
-                    return 0
-                continue
-            if msg_type == "follow-stop":
-                if message.get("drain", True) is False:
-                    prefix_store.clear()
-                    close_diarization_store(diarization_store)
-                    warm_diarizer.close()
-                emit(
-                    "follow-stopped",
-                    directory=message.get("directory"),
-                    segments=0,
-                    prefixes=len(prefix_store),
-                    diarizationStaged=len({id(v) for v in diarization_store.values()}),
-                    diarizerWarmed=warm_diarizer.model is not None,
-                )
-                continue
-            if msg_type == "pipeline":
-                tracks = message["tracks"]
-                options = _with_default_scratch(message.get("diarization"), bundle)
-                calls_before = model.calls
-                vad_before = detector.prob_calls
-                constructs_before = DeterministicNemotron.constructs
-                try:
-                    try:
-                        summary = process_tracks(
-                            model,
-                            tracks,
-                            bundle / "silero_vad.onnx",
-                            emit,
-                            extra_seconds=estimate(tracks, options),
-                            recognition_cache=message.get("recognitionCache"),
-                            detector=detector,
-                            cohere_final=engine == "cohere",
-                            prefix_store=prefix_store,
-                            on_prefix_mismatch=lambda tr: discard_staged_for_track(diarization_store, tr),
-                        )
-                    finally:
-                        prefix_store.clear()
-                    summary = complete(
-                        summary,
-                        tracks,
-                        options,
-                        emit,
-                        diarization_store=diarization_store,
-                        warm_diarizer=warm_diarizer,
-                    )
-                finally:
-                    close_diarization_store(diarization_store)
-                    warm_diarizer.close()
-                if engine == "cohere":
-                    summary["decoderStyle"] = model.transcript_style
-                summary["workerPid"] = os.getpid()
-                summary["postStopAsrCalls"] = model.calls - calls_before
-                summary["postStopVadFrames"] = detector.prob_calls - vad_before
-                summary["postStopNemotronConstructs"] = DeterministicNemotron.constructs - constructs_before
-                summary["totalNemotronConstructs"] = DeterministicNemotron.constructs
-                summary["totalNemotronCloses"] = DeterministicNemotron.closes
-                emit("complete", **summary)
-                if engine == "parakeet":
-                    return 0
-                continue
-            raise ValueError(f"Unsupported fake worker message: {msg_type}")
-        return 0
-    finally:
-        close_diarization_store(diarization_store)
-        warm_diarizer.close()
-        reader.close()
+    lifetime = {
+        "parakeet": WorkerLifetime.SINGLE_JOB,
+        "cohere": WorkerLifetime.UNTIL_VOICES,
+        "whistle": WorkerLifetime.PERSISTENT,
+    }[engine]
+    calls_before = vad_before = constructs_before = 0
+
+    def prepare(model, message, prefix_store):
+        nonlocal calls_before, vad_before, constructs_before
+        if engine == "cohere":
+            configure_job(model, message, prefix_store)
+        if "diarization" in message:
+            message["diarization"] = _with_default_scratch(message["diarization"], bundle)
+        if message["type"] == "pipeline":
+            calls_before = model.calls
+            vad_before = detector.prob_calls
+            constructs_before = DeterministicNemotron.constructs
+
+    def report(kind, **values):
+        if kind == "complete":
+            if engine == "cohere":
+                values["decoderStyle"] = model.transcript_style
+            values.update(
+                workerPid=os.getpid(),
+                postStopAsrCalls=model.calls - calls_before,
+                postStopVadFrames=detector.prob_calls - vad_before,
+                postStopNemotronConstructs=DeterministicNemotron.constructs - constructs_before,
+                totalNemotronConstructs=DeterministicNemotron.constructs,
+                totalNemotronCloses=DeterministicNemotron.closes,
+            )
+        emit(kind, **values)
+
+    return run_commands(
+        model,
+        bundle,
+        report,
+        ready=dict(engine=engine, modelIdentity=model_identity),
+        lifetime=lifetime,
+        detector=detector,
+        configure_job=prepare,
+        cohere_final=engine == "cohere",
+    )
 
 
 if __name__ == "__main__":

@@ -75,8 +75,12 @@ class ActivityMeter:
         # unknown; None means the whole track. Only frames wholly inside one
         # count, for the floor and for active runs.
         self.presence = presence
-        self.codes = bytearray()
-        self.samples = 0
+        self.restore()
+
+    def restore(self, codes=b"", samples=0):
+        """Start at a whole-frame checkpoint and reapply the final presence ranges."""
+        self.codes = bytearray(codes)
+        self.samples = samples
         self._tail = np.empty(0, dtype="<f4")
         self._inside = []
 

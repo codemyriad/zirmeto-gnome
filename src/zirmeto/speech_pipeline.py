@@ -17,16 +17,16 @@ from collections import deque
 from contextlib import closing
 from dataclasses import dataclass
 from functools import partial
-from itertools import groupby
+from itertools import chain, groupby
 from pathlib import Path
 
 import numpy as np
 
-from . import placement
+from . import diarization_audio, placement
 from .spectro_native import native_silero_filter
 
 RATE = 16000
-PREFIX_BLOCK_SAMPLES = 8192  # 16 exact 512-sample Silero/ActivityMeter frames (512 ms)
+PREFIX_BLOCK_SAMPLES = diarization_audio.PREFIX_BLOCK_SAMPLES
 FIR = json.loads(Path(__file__).with_name("fir-48k-16k.json").read_text())
 TAPS = np.asarray(FIR["coefficients"], dtype="<f4")
 
@@ -142,17 +142,18 @@ def audio_chunks(track):
     # Windows are cut on the session's 16 kHz grid, then moved by the track's whole-sample
     # D55 placement: the sample the word times and the rejoin put the track's first sample at.
     mask = FrameMask(track.get("ownershipWindows"), RATE, placement.frame(track.get("offsetMs") or 0, RATE) / 16)
-    cursor = 0
-    with closing(_unmasked_chunks(track)) as source:
+    yield from _masked_chunks(_unmasked_chunks(track), mask)
+
+
+def _masked_chunks(chunks, mask, start_cursor=0):
+    """Apply the track's final ownership on the same 16 kHz grid for full and tail reads."""
+    cursor = start_cursor
+    with closing(chunks) as source:
         for block in source:
-            sections = mask.sections(cursor, len(block))
-            if sections != [(0, len(block))]:
-                selected = np.zeros_like(block)
-                for left, right in sections:
-                    selected[left:right] = block[left:right]
-                block = selected
-            yield block
-            cursor += len(block)
+            block = np.asarray(block, dtype="<f4")
+            if len(block):
+                yield mask.mask_samples(block, cursor)
+                cursor += len(block)
 
 
 def _unmasked_chunks(track):
@@ -180,12 +181,17 @@ def audio_segments(track, segments, heartbeat=None, *, clock=None):
         for segment in segments:
             yield np.concatenate(list(resampled_chunks(track["path"], segment["startSample"], segment["endSample"])))
         return
+    yield from _audio_segments_from_chunks(audio_chunks(track), segments, heartbeat=heartbeat, clock=clock)
+
+
+def _audio_segments_from_chunks(source_iter, segments, start_cursor=0, heartbeat=None, *, clock=None):
+    """Extract sequential speech segments from a 16 kHz chunk iterator starting at `start_cursor`."""
     import time
 
     clock = clock or time.monotonic
     last_notice = clock()
-    with closing(audio_chunks(track)) as source:
-        current, cursor = np.empty(0, dtype="<f4"), 0
+    with closing(source_iter) as source:
+        current, cursor = np.empty(0, dtype="<f4"), int(start_cursor)
         for segment in segments:
             start, end = segment["startSample"], segment["endSample"]
             if not 0 < end - start <= 16 * RATE or start < cursor:
@@ -475,17 +481,7 @@ def ownership_prefix_compatible(prefix: SegmentationPrefix, final_ownership, fin
 def _lookup_prefix(prefix_store, track):
     if not prefix_store:
         return None
-    path = Path(track["path"])
-    session_dir = Path(track["sessionDirectory"]) if "sessionDirectory" in track else path.parent
-    try:
-        resolved = str(session_dir.resolve())
-    except OSError:
-        resolved = str(session_dir.absolute())
-    candidates = []
-    if track.get("captureTrackId") is not None:
-        candidates.append((resolved, track["captureTrackId"]))
-    candidates.append((resolved, track["id"]))
-    candidates.append((resolved, path.name))
+    _resolved, candidates = diarization_audio.track_lookup_keys(track)
     for key in candidates:
         found = prefix_store.get(key)
         if isinstance(found, SegmentationPrefix):
@@ -495,9 +491,14 @@ def _lookup_prefix(prefix_store, track):
 
 def segment_ranges(path, detector, heartbeat=None, *, chunks=None):
     detector.reset()
-    gate = SpeechGate(detector)
-    start = None
-    ranges = []
+    return _gate_ranges(SpeechGate(detector), resampled_chunks(path) if chunks is None else chunks, heartbeat)
+
+
+def _gate_ranges(gate, source, heartbeat, *, closed_ranges=(), start=None):
+    """Continue a fresh or restored gate, preserving an open segment across the prefix boundary."""
+    import time
+
+    ranges = [dict(item) for item in closed_ranges]
 
     def collect(chunks):
         nonlocal start
@@ -510,63 +511,14 @@ def segment_ranges(path, detector, heartbeat=None, *, chunks=None):
                 )
                 start = None
 
-    import time
-
     last_notice = time.monotonic()
-    for samples in resampled_chunks(path) if chunks is None else chunks:
+    for samples in source:
         collect(gate.feed(samples))
         if heartbeat is not None and time.monotonic() - last_notice >= 1:
             heartbeat()
             last_notice = time.monotonic()
     collect(gate.flush())
     return ranges
-
-
-def _audio_segments_from_chunks(source_iter, segments, start_cursor=0, heartbeat=None, *, clock=None):
-    """Extract sequential speech segments from a 16 kHz chunk iterator starting at `start_cursor`."""
-    import time
-
-    clock = clock or time.monotonic
-    last_notice = clock()
-    with closing(source_iter) as source:
-        current, cursor = np.empty(0, dtype="<f4"), int(start_cursor)
-        for segment in segments:
-            start, end = segment["startSample"], segment["endSample"]
-            if not 0 < end - start <= 16 * RATE or start < cursor:
-                raise ValueError("Invalid or overlapping speech segment")
-            pieces = []
-            while cursor < end:
-                if not len(current):
-                    current = next(source, None)
-                    if current is None:
-                        raise ValueError("Received audio ended before its planned segment")
-                if heartbeat is not None and clock() - last_notice >= 1:
-                    heartbeat()
-                    last_notice = clock()
-                take = min(len(current), end - cursor)
-                offset = max(0, start - cursor)
-                if offset < take:
-                    pieces.append(current[offset:take])
-                current = current[take:]
-                cursor += take
-            yield np.concatenate(pieces)
-
-
-def _masked_tail_chunks(tail_iter, after_mask, start_cursor):
-    local_cursor = int(start_cursor)
-    with closing(tail_iter) as source:
-        for block in source:
-            block = np.asarray(block, dtype="<f4")
-            if not len(block):
-                continue
-            sections = after_mask.sections(local_cursor, len(block))
-            if sections != [(0, len(block))]:
-                selected = np.zeros_like(block)
-                for left, right in sections:
-                    selected[left:right] = block[left:right]
-                block = selected
-            yield block
-            local_cursor += len(block)
 
 
 def _segment_ranges_with_prefix_detail(track, detector, meter, offset, heartbeat=None, *, prefix=None, clock=None):
@@ -581,7 +533,6 @@ def _segment_ranges_with_prefix_detail(track, detector, meter, offset, heartbeat
     """
     import time
 
-    path = Path(track["path"])
     can_try = (
         isinstance(prefix, SegmentationPrefix)
         and prefix.samples > 0
@@ -591,56 +542,32 @@ def _segment_ranges_with_prefix_detail(track, detector, meter, offset, heartbeat
         and prefix.max_samples == SpeechGate(detector).max_samples
         and ownership_prefix_compatible(prefix, track.get("ownershipWindows"), offset)
     )
+
+    def full_decode():
+        if can_try:
+            # A failed verification must start metering from zero.
+            meter.restore()
+        chunks = meter.wrap(audio_chunks(track))
+        return segment_ranges(Path(track["path"]), detector, heartbeat, chunks=chunks), False, None
+
     if not can_try:
-        return (
-            segment_ranges(path, detector, heartbeat, chunks=meter.wrap(audio_chunks(track))),
-            False,
-            None,
-        )
+        return full_decode()
 
     def _restore_and_gate_tail(source, leftover=None):
         detector.restore(prefix.detector_state)
         gate = SpeechGate(detector)
         gate.restore(prefix.gate_state)
-        meter.codes = bytearray(prefix.meter_codes)
-        meter.samples = prefix.samples
-        meter._tail = np.empty(0, dtype="<f4")
-        meter._inside = []
-        ranges = [dict(item) for item in prefix.closed_ranges]
-        start = prefix.open_start
-
-        def collect(chunks):
-            nonlocal start
-            for chunk in chunks:
-                if start is None:
-                    start = chunk.start_sample
-                if chunk.end:
-                    ranges.append(
-                        dict(startSample=start, endSample=chunk.start_sample + len(chunk.samples), reason=chunk.reason)
-                    )
-                    start = None
-
-        last_notice = time.monotonic()
+        meter.restore(prefix.meter_codes, prefix.samples)
         if leftover is not None and len(leftover):
-            meter._feed(leftover)
-            collect(gate.feed(leftover))
-        for block in source:
-            block = np.asarray(block, dtype="<f4")
-            if len(block):
-                meter._feed(block)
-                collect(gate.feed(block))
-            if heartbeat is not None and time.monotonic() - last_notice >= 1:
-                heartbeat()
-                last_notice = time.monotonic()
-        collect(gate.flush())
-        return ranges
+            source = chain((leftover,), source)
+        return _gate_ranges(
+            gate, meter.wrap(source), heartbeat, closed_ranges=prefix.closed_ranges, start=prefix.open_start
+        )
 
     # Fast path: verify raw on-disk WAV PCM SHA-256 over [0, prefix.samples) without
     # re-decoding or re-resampling the prefix via 97-tap FIR.
     if prefix.spans is not None and prefix.session_dir is not None and prefix.origin_16k is not None:
-        from .diarization_audio import verify_wav_prefix_and_plan_tail
-
-        verified = verify_wav_prefix_and_plan_tail(
+        verified = diarization_audio.verify_wav_prefix_and_plan_tail(
             track,
             session_dir=prefix.session_dir,
             origin_16k=prefix.origin_16k,
@@ -651,19 +578,10 @@ def _segment_ranges_with_prefix_detail(track, detector, meter, offset, heartbeat
             clock=clock,
         )
         if verified is None:
-            meter.codes.clear()
-            meter.samples = 0
-            meter._tail = np.empty(0, dtype="<f4")
-            meter._inside = []
-            return (
-                segment_ranges(path, detector, heartbeat, chunks=meter.wrap(audio_chunks(track))),
-                False,
-                None,
-            )
-        tail_iter, after_mask, tail_factory = verified
-        with closing(_masked_tail_chunks(tail_iter, after_mask, prefix.samples)) as masked_tail:
+            return full_decode()
+        with closing(_masked_chunks(verified.chunks(prefix.samples), verified.mask, prefix.samples)) as masked_tail:
             ranges = _restore_and_gate_tail(masked_tail)
-        return ranges, True, (tail_factory, after_mask)
+        return ranges, True, verified
 
     last_notice = time.monotonic()
     matched = True
@@ -695,15 +613,7 @@ def _segment_ranges_with_prefix_detail(track, detector, meter, offset, heartbeat
                 pending = np.empty(0, dtype="<f4")
                 break
         if not matched or block_index != len(prefix.block_hashes) or consumed != prefix.samples:
-            meter.codes.clear()
-            meter.samples = 0
-            meter._tail = np.empty(0, dtype="<f4")
-            meter._inside = []
-            return (
-                segment_ranges(path, detector, heartbeat, chunks=meter.wrap(audio_chunks(track))),
-                False,
-                None,
-            )
+            return full_decode()
 
         ranges = _restore_and_gate_tail(source, leftover=leftover)
         return ranges, True, None
@@ -711,29 +621,10 @@ def _segment_ranges_with_prefix_detail(track, detector, meter, offset, heartbeat
 
 def segment_ranges_with_prefix(track, detector, meter, offset, heartbeat=None, *, prefix=None, clock=None):
     """Plan segments, reusing a cryptographically verified SegmentationPrefix when exact."""
-    ranges, reused, tail_plan = _segment_ranges_with_prefix_detail(
+    ranges, reused, _tail_plan = _segment_ranges_with_prefix_detail(
         track, detector, meter, offset, heartbeat, prefix=prefix, clock=clock
     )
-    _TAIL_PLAN_TLS.value = tail_plan
     return ranges, reused
-
-
-class _TailPlanTLS:
-    def __init__(self):
-        import threading
-
-        self._local = threading.local()
-
-    @property
-    def value(self):
-        return getattr(self._local, "tail_plan", None)
-
-    @value.setter
-    def value(self, item):
-        self._local.tail_plan = item
-
-
-_TAIL_PLAN_TLS = _TailPlanTLS()
 
 
 def read_recognition_cache(options):
@@ -895,7 +786,7 @@ def process_tracks(
     decided = {}  # R71/D52.4 provenance by track order: the tracks of each firing speaker
     prefixes_reused = 0
     reused_prefixes: dict[int, SegmentationPrefix] = {}
-    tail_plans: dict[int, tuple] = {}
+    tail_plans: dict[int, diarization_audio.TailPlan] = {}
     # D56: the parent measured these; they are never decoded, planned or recognised.
     audible = [(order, track) for order, track in enumerate(tracks) if track.get("silent") is not True]
     for order, track in audible:
@@ -903,8 +794,7 @@ def process_tracks(
         meter = fallback.ActivityMeter(fallback.track_ranges(track.get("sessionPresence"), offset))
         meters[order] = meter
         prefix = _lookup_prefix(prefix_store, track)
-        _TAIL_PLAN_TLS.value = None
-        segments, reused = segment_ranges_with_prefix(
+        segments, reused, tail_plan = _segment_ranges_with_prefix_detail(
             track,
             detector,
             meter,
@@ -912,8 +802,6 @@ def process_tracks(
             lambda track=track: notify("planning", trackId=track["id"]),
             prefix=prefix,
         )
-        tail_plan = _TAIL_PLAN_TLS.value
-        _TAIL_PLAN_TLS.value = None
         if reused and prefix is not None:
             prefixes_reused += 1
             reused_prefixes[order] = prefix
@@ -1144,10 +1032,10 @@ def process_tracks(
             and order in reused_prefixes
             and miss_segments[0]["startSample"] >= reused_prefixes[order].samples
         ):
-            tail_factory, after_mask = tail_plans[order]
+            tail_plan = tail_plans[order]
             start_16k = miss_segments[0]["startSample"]
             miss_iter = _audio_segments_from_chunks(
-                _masked_tail_chunks(tail_factory(start_16k), after_mask, start_16k),
+                _masked_chunks(tail_plan.chunks(start_16k), tail_plan.mask, start_16k),
                 miss_segments,
                 start_cursor=start_16k,
                 heartbeat=partial(heartbeat, track),

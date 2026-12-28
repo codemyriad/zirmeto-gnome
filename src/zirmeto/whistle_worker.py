@@ -155,8 +155,8 @@ def emit(kind, **values):
 
 def main(bundle):
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-    from zirmeto.session_follower import StdinLineReader, run_follow_loop
     from zirmeto.speech_threads import background_worker_priority
+    from zirmeto.speech_worker import WorkerLifetime, run_commands
 
     background_worker_priority()
     # Guard wraps the actual wrapper/model constructor, not just the command entry.
@@ -173,125 +173,31 @@ def main(bundle):
     sys.addaudithook(block_network)
     sys.path.insert(0, str(bundle / "wrapper.whl"))
     model = guarded_load(lambda: importlib.import_module("needle").Whistle(weights=bundle / "whistle.cact"))
-    emit(
-        "ready",
-        pid=os.getpid(),
-        threads=len(list(Path("/proc/self/task").iterdir())),
-        modelIdentity=model_identity,
+    return run_commands(
+        model,
+        bundle,
+        emit,
+        ready=dict(threads=len(list(Path("/proc/self/task").iterdir())), modelIdentity=model_identity),
+        lifetime=WorkerLifetime.PERSISTENT,
+        transcribe=transcribe_wav,
     )
-    from zirmeto.diarization_audio import close_diarization_store, discard_staged_for_track
-    from zirmeto.worker_diarization import WarmDiarizer
 
-    reader = StdinLineReader(sys.stdin)
-    detector = None
-    prefix_store = {}
-    diarization_store = {}
-    warm_diarizer = WarmDiarizer()
-    try:
-        while line := reader.readline():
-            message = json.loads(line)
-            msg_type = message.get("type")
-            if msg_type == "quit":
-                return 0
-            if msg_type == "follow":
-                action, detector = run_follow_loop(
-                    model,
-                    bundle,
-                    message,
-                    emit,
-                    reader=reader,
-                    detector=detector,
-                    prefix_store=prefix_store,
-                    diarization_store=diarization_store,
-                    warm_diarizer=warm_diarizer,
-                )
-                if action != "continue":
-                    return 0
-                continue
-            if msg_type == "follow-stop":
-                if message.get("drain", True) is False:
-                    prefix_store.clear()
-                    close_diarization_store(diarization_store)
-                    warm_diarizer.close()
-                emit(
-                    "follow-stopped",
-                    directory=message.get("directory"),
-                    segments=0,
-                    prefixes=len(prefix_store),
-                    diarizationStaged=len({id(v) for v in diarization_store.values()}),
-                    diarizerWarmed=warm_diarizer.model is not None,
-                )
-                continue
-            if msg_type == "voiceprints":
-                from zirmeto.worker_voices import request
 
-                request(message, emit)
-                continue
-            if msg_type == "pipeline":
-                tracks = message.get("tracks")
-                if not isinstance(tracks, list) or not 1 <= len(tracks) <= 64:
-                    raise ValueError("Expected one to 64 capture tracks")
-                for track in tracks:
-                    if (
-                        not isinstance(track, dict)
-                        or not isinstance(track.get("id"), str)
-                        or not isinstance(track.get("path"), str)
-                    ):
-                        raise ValueError("Invalid capture track")
-                from zirmeto.speech_pipeline import SpeechDetector, process_tracks
-                from zirmeto.worker_diarization import complete, estimate
-
-                if detector is None:
-                    detector = SpeechDetector(bundle / "silero_vad.onnx")
-                options = message.get("diarization")
-                try:
-                    try:
-                        summary = process_tracks(
-                            model,
-                            tracks,
-                            bundle / "silero_vad.onnx",
-                            emit,
-                            extra_seconds=estimate(tracks, options),
-                            recognition_cache=message.get("recognitionCache"),
-                            detector=detector,
-                            prefix_store=prefix_store,
-                            on_prefix_mismatch=lambda tr: discard_staged_for_track(diarization_store, tr),
-                            initial_realtime_factor=message.get("initialRealtimeFactor"),
-                        )
-                    finally:
-                        prefix_store.clear()
-                    summary = complete(
-                        summary,
-                        tracks,
-                        options,
-                        emit,
-                        diarization_store=diarization_store,
-                        warm_diarizer=warm_diarizer,
-                    )
-                finally:
-                    close_diarization_store(diarization_store)
-                    warm_diarizer.close()
-                emit("complete", **summary)
-                continue
-            if msg_type != "transcribe" or not isinstance(message.get("path"), str):
-                raise ValueError("Expected transcribe request with local WAV path")
-            path = message["path"]
-            with wave.open(path, "rb") as audio:
-                if (audio.getnchannels(), audio.getsampwidth(), audio.getframerate(), audio.getcomptype()) != (
-                    1,
-                    2,
-                    16000,
-                    "NONE",
-                ) or not 0 < audio.getnframes() <= MAX_SECONDS * 16000:
-                    raise ValueError("Expected at most 30 seconds of PCM16 mono 16 kHz")
-            started = time.monotonic()
-            result = model.transcribe(path, language=None)
-            emit("result", text=result["text"], pid=os.getpid(), seconds=time.monotonic() - started)
-        return 0
-    finally:
-        close_diarization_store(diarization_store)
-        warm_diarizer.close()
-        reader.close()
+def transcribe_wav(model, message, emit):
+    if message.get("type") != "transcribe" or not isinstance(message.get("path"), str):
+        raise ValueError("Expected transcribe request with local WAV path")
+    path = message["path"]
+    with wave.open(path, "rb") as audio:
+        if (audio.getnchannels(), audio.getsampwidth(), audio.getframerate(), audio.getcomptype()) != (
+            1,
+            2,
+            16000,
+            "NONE",
+        ) or not 0 < audio.getnframes() <= MAX_SECONDS * 16000:
+            raise ValueError("Expected at most 30 seconds of PCM16 mono 16 kHz")
+    started = time.monotonic()
+    result = model.transcribe(path, language=None)
+    emit("result", text=result["text"], pid=os.getpid(), seconds=time.monotonic() - started)
 
 
 if __name__ == "__main__":
