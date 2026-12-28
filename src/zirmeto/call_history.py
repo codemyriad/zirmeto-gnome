@@ -20,6 +20,8 @@ import threading
 import time
 from pathlib import Path
 
+from .atomic_file import atomic_text
+
 LOG = logging.getLogger(__name__)
 RETENTION_MS = 7 * 24 * 3600 * 1000
 CAP = 20000
@@ -71,12 +73,9 @@ def _read(path):
 
 
 def _write(path, entries):
-    temporary = path.with_name(path.name + ".tmp")
-    with open(temporary, "w", encoding="utf-8") as stream:
-        os.fchmod(stream.fileno(), 0o600)
+    with atomic_text(path) as stream:
         for entry in entries:
             stream.write(json.dumps(entry, separators=(",", ":")) + "\n")
-    os.replace(temporary, path)
 
 
 def _kept(entries, now_ms):

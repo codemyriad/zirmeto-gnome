@@ -3,7 +3,6 @@
 
 from __future__ import annotations
 
-import contextlib
 import json
 import logging
 import math
@@ -12,6 +11,7 @@ import threading
 from pathlib import Path
 
 from . import cohere_model, nemotron_model, parakeet_model
+from .atomic_file import atomic_json
 
 LOG = logging.getLogger(__name__)
 
@@ -115,25 +115,14 @@ class ProcessingSpeedStore:
     def _save_locked(self) -> None:
         if self.path is None:
             return
-        tmp = self.path.with_name(f"{self.path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-            payload = json.dumps(
-                dict(format=FORMAT, speeds=dict(sorted(self._speeds.items()))),
-                indent=2,
-                sort_keys=True,
-            )
-            with open(tmp, "w", encoding="utf-8") as stream:
-                os.fchmod(stream.fileno(), 0o600)
-                stream.write(payload)
-                stream.flush()
-            os.replace(tmp, self.path)
+            payload = dict(format=FORMAT, speeds=dict(sorted(self._speeds.items())))
+            atomic_json(self.path, payload, ensure_ascii=True)
             info = os.stat(self.path)
             self._stat = (info.st_dev, info.st_ino, info.st_mtime_ns, info.st_size)
         except OSError:
             LOG.warning("Could not persist processing speed state", exc_info=True)
-            with contextlib.suppress(OSError):
-                tmp.unlink(missing_ok=True)
 
     def get_cached(self, model_id: str | None, backend: str | None = None, *, default: float | None = None) -> float:
         """Pure in-memory lookup (zero disk I/O; safe on GTK main thread before background load)."""

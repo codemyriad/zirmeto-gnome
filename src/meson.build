@@ -122,6 +122,7 @@ talk_sources = files(
   'zirmeto/listening_timeline_model.py',
   'zirmeto/listening_shortcuts.py',
   'zirmeto/shortcuts_table.py',
+  'zirmeto/atomic_file.py',
   'zirmeto/meeting_store.py',
   'zirmeto/meeting_date.py',
   'zirmeto/meeting_rename.py',
