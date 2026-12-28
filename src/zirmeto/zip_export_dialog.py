@@ -36,6 +36,8 @@ class ZipExportDialog(Adw.Dialog):
         self.executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="ct-zip-export")
         self.closed = False
         self.busy = False
+        self._suspend_inhibited = False
+        self._inhibit_app = None
         self.future = None
         self.output = None
         self.active_directories = frozenset()
@@ -219,6 +221,24 @@ class ZipExportDialog(Adw.Dialog):
         self.settings.set_string("export-folder-uri", folder.get_uri())
         self._start_export(Path(folder.get_path()), all_items=all_items)
 
+    def _acquire_suspend_inhibit(self):
+        if self._suspend_inhibited:
+            return
+        app = self.window.get_application()
+        if app is not None and hasattr(app, "acquire_suspend_inhibit"):
+            app.acquire_suspend_inhibit(text("settings.library.zip.title"))
+            self._suspend_inhibited = True
+            self._inhibit_app = app
+
+    def _release_suspend_inhibit(self):
+        if not self._suspend_inhibited:
+            return
+        self._suspend_inhibited = False
+        app = self._inhibit_app
+        self._inhibit_app = None
+        if app is not None and hasattr(app, "release_suspend_inhibit"):
+            app.release_suspend_inhibit()
+
     def _start_export(self, destination_path, *, all_items):
         if self.busy or self.closed:
             return
@@ -242,16 +262,24 @@ class ZipExportDialog(Adw.Dialog):
         self.set_title(initial)
         self.stack.set_visible_child_name("progress")
         self.window._refresh_export()
-        self.future = self.executor.submit(
-            export_meetings_zip,
-            targets,
-            destination_path,
-            tz=self.window.tz,
-            cancel=self.cancelled,
-            progress=lambda done, total: GLib.idle_add(self._progress, done, total),
-            is_trashed=trash.hides if trash else None,
-        )
-        self.future.add_done_callback(lambda future: GLib.idle_add(self._done, future))
+        self._acquire_suspend_inhibit()
+        try:
+            self.future = self.executor.submit(
+                export_meetings_zip,
+                targets,
+                destination_path,
+                tz=self.window.tz,
+                cancel=self.cancelled,
+                progress=lambda done, total: GLib.idle_add(self._progress, done, total),
+                is_trashed=trash.hides if trash else None,
+            )
+            self.future.add_done_callback(lambda future: GLib.idle_add(self._done, future))
+        except Exception:
+            self._release_suspend_inhibit()
+            self.busy = False
+            self.active_directories = frozenset()
+            self.window._refresh_export()
+            raise
 
     def _progress(self, done, total):
         if not self.closed:
@@ -263,6 +291,7 @@ class ZipExportDialog(Adw.Dialog):
     def _done(self, future):
         self.busy = False
         self.active_directories = frozenset()
+        self._release_suspend_inhibit()
         self.window._refresh_export()
         if self.closed:
             return GLib.SOURCE_REMOVE
@@ -286,6 +315,7 @@ class ZipExportDialog(Adw.Dialog):
     def _failed(self, error):
         self.busy = False
         self.active_directories = frozenset()
+        self._release_suspend_inhibit()
         self.set_title(text("export.zip.all"))
         self.stack.set_visible_child_name("select")
         self.update_snapshot(self.window.snapshot)
@@ -308,6 +338,7 @@ class ZipExportDialog(Adw.Dialog):
         self.cancelled.set()
         if self.folder_cancel:
             self.folder_cancel.cancel()
+        self._release_suspend_inhibit()
         self.force_close()
 
     def _closed(self, *_):
@@ -317,6 +348,7 @@ class ZipExportDialog(Adw.Dialog):
         self.cancelled.set()
         if self.folder_cancel:
             self.folder_cancel.cancel()
+        self._release_suspend_inhibit()
         self.executor.shutdown(wait=False, cancel_futures=True)
         if self.window.get_application() is not None:
             self.window._refresh_export()

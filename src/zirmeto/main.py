@@ -108,6 +108,8 @@ class ZirmetoApplication(Adw.Application):
         self.voice_question_enabled = os.environ.get("ZIRMETO_SCREENSHOT_ISOLATED") != "1"
         self.voice_question = None
         self._transcription_holds = 0
+        self._suspend_inhibit_holds = 0
+        self._suspend_inhibit_cookie = 0
         self._transcription_stops = set()
         self._transcription_generation = 0
         self._quitting = False
@@ -1693,8 +1695,57 @@ class ZirmetoApplication(Adw.Application):
 
         queue = self._ensure_transcriber()
         if queue.recompute_voices(directory, affected, failed):
-            self._transcription_holds += 1
-            self.hold()
+            ZirmetoApplication._acquire_transcription_hold(self)
+
+    def acquire_suspend_inhibit(self, reason=None):
+        """Ref-counted Gtk.ApplicationInhibitFlags.SUSPEND inhibition for background work."""
+        holds = getattr(self, "_suspend_inhibit_holds", 0)
+        self._suspend_inhibit_holds = holds + 1
+        if holds == 0 and hasattr(self, "inhibit"):
+            if reason is None:
+                from .strings import text
+
+                reason = text("transcribing.heading")
+            window = self.get_active_window() if hasattr(self, "get_active_window") else None
+            self._suspend_inhibit_cookie = self.inhibit(window, Gtk.ApplicationInhibitFlags.SUSPEND, reason) or 0
+
+    def release_suspend_inhibit(self):
+        """Release one ref-counted suspend inhibition; uninhibits when the count reaches zero."""
+        holds = getattr(self, "_suspend_inhibit_holds", 0)
+        if holds <= 0:
+            self._suspend_inhibit_holds = 0
+            return
+        holds -= 1
+        self._suspend_inhibit_holds = holds
+        if holds == 0:
+            cookie = getattr(self, "_suspend_inhibit_cookie", 0)
+            self._suspend_inhibit_cookie = 0
+            if cookie and hasattr(self, "uninhibit"):
+                self.uninhibit(cookie)
+
+    def _clear_suspend_inhibit(self):
+        """Force-release any remaining suspend inhibition during application shutdown."""
+        self._suspend_inhibit_holds = 0
+        cookie = getattr(self, "_suspend_inhibit_cookie", 0)
+        self._suspend_inhibit_cookie = 0
+        if cookie and hasattr(self, "uninhibit"):
+            self.uninhibit(cookie)
+
+    def _acquire_transcription_hold(self):
+        self._transcription_holds += 1
+        self.hold()
+        acquire = getattr(self, "acquire_suspend_inhibit", None)
+        if callable(acquire):
+            acquire()
+        else:
+            ZirmetoApplication.acquire_suspend_inhibit(self)
+
+    def _release_transcription_suspend_inhibit(self):
+        release = getattr(self, "release_suspend_inhibit", None)
+        if callable(release):
+            release()
+        else:
+            ZirmetoApplication.release_suspend_inhibit(self)
 
     @staticmethod
     def _stop_key(meeting):
@@ -1743,14 +1794,14 @@ class ZirmetoApplication(Adw.Application):
                     ZirmetoApplication._refresh_transcription_controls(self)
                     if self._transcription_holds:
                         self._transcription_holds -= 1
+                        ZirmetoApplication._release_transcription_suspend_inhibit(self)
                         self.release()
                 return False
 
             GLib.idle_add(complete)
 
         if queue.stop(directory, done=finished):
-            self._transcription_holds += 1
-            self.hold()
+            ZirmetoApplication._acquire_transcription_hold(self)
         else:
             stops.discard(key)
             ZirmetoApplication._refresh_transcription_controls(self)
@@ -1780,8 +1831,7 @@ class ZirmetoApplication(Adw.Application):
                 # Clear stale queued/running status off-thread (restoring prior transcripts).
                 self._ensure_transcriber()
                 if self.transcriber.enqueue(directory, resume=True):
-                    self._transcription_holds += 1
-                    self.hold()
+                    ZirmetoApplication._acquire_transcription_hold(self)
             return
         if (
             not resume
@@ -1798,8 +1848,7 @@ class ZirmetoApplication(Adw.Application):
             self._pending_transcribe_after_setup.remove(target)
         self._ensure_transcriber()
         if self.transcriber.enqueue(directory, resume=resume):
-            self._transcription_holds += 1
-            self.hold()
+            ZirmetoApplication._acquire_transcription_hold(self)
 
     def _load_voices(self):
         try:
@@ -2114,6 +2163,7 @@ class ZirmetoApplication(Adw.Application):
             while self._summary_pending:
                 self.summaries.start(self._summary_pending.pop(), automatic=True)
         if held:
+            ZirmetoApplication._release_transcription_suspend_inhibit(self)
             self.release()
         return False
 
@@ -2370,7 +2420,13 @@ class ZirmetoApplication(Adw.Application):
             self.transcriber = None
         while self._transcription_holds:
             self._transcription_holds -= 1
+            ZirmetoApplication._release_transcription_suspend_inhibit(self)
             self.release()
+        clear = getattr(self, "_clear_suspend_inhibit", None)
+        if callable(clear):
+            clear()
+        else:
+            ZirmetoApplication._clear_suspend_inhibit(self)
 
     def window_closing(self, window):
         if not any(w is not window and w.get_visible() for w in self.get_windows()):
