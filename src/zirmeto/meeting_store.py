@@ -3,13 +3,12 @@
 
 import contextlib
 import fcntl
-import json
 import os
 import stat
-import tempfile
 import threading
 from pathlib import Path
 
+from . import atomic_file
 from .library import LibraryScanner, legacy_empty_candidate, meeting_id
 from .library_files import regular
 from .library_schema import normalize_title, valid
@@ -64,35 +63,10 @@ def metadata_transaction(directory):
 
 
 def atomic_json(path, value, *, before_commit=None):
-    path = Path(path)
-    with tempfile.NamedTemporaryFile(
-        mode="w", encoding="utf-8", prefix="." + path.name + "-", dir=path.parent, delete=False
-    ) as stream:
-        temporary = Path(stream.name)
-        try:
-            os.chmod(temporary, 0o600)
-            json.dump(value, stream, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
-            stream.write("\n")
-            stream.flush()
-            # A retry may embed the old sidecar, whose own limit is larger.
-            # Never replace readable metadata with a snapshot we cannot reopen.
-            if path.name == "meeting.json" and os.fstat(stream.fileno()).st_size > METADATA_LIMIT:
-                raise ValueError("Meeting metadata exceeds limit")
-            os.fsync(stream.fileno())
-        except BaseException:
-            temporary.unlink(missing_ok=True)
-            raise
-    try:
-        if before_commit is not None:
-            before_commit()
-        temporary.replace(path)
-        fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
-        try:
-            os.fsync(fd)
-        finally:
-            os.close(fd)
-    finally:
-        temporary.unlink(missing_ok=True)
+    # A retry may embed the old sidecar, whose own limit is larger.
+    # Never replace readable metadata with a snapshot we cannot reopen.
+    limit = METADATA_LIMIT if Path(path).name == "meeting.json" else None
+    atomic_file.atomic_json(path, value, before_commit=before_commit, max_bytes=limit)
 
 
 def read_metadata(directory):

@@ -62,8 +62,6 @@ def test_repeated_eta_and_speakers_do_not_rewrite_metadata(tmp_path):
 
 
 def test_cancel_during_serialization_keeps_the_published_snapshot(tmp_path, monkeypatch):
-    from zirmeto import meeting_store
-
     path = tmp_path / "transcript.json"
     before = b'{"format":"cassini.words.v1","items":[]}\n'
     path.write_bytes(before)
@@ -73,14 +71,14 @@ def test_cancel_during_serialization_keeps_the_published_snapshot(tmp_path, monk
         if closed:
             raise CancelledError()
 
-    dump = meeting_store.json.dump
+    dump = json.dump
 
     def serialize_then_close(*args, **kwargs):
         nonlocal closed
         dump(*args, **kwargs)
         closed = True
 
-    monkeypatch.setattr(meeting_store.json, "dump", serialize_then_close)
+    monkeypatch.setattr(json, "dump", serialize_then_close)
     publisher = transcript_publish.TranscriptPublisher(tmp_path, check_active=check_active)
     publisher.add([dict(text="Late", startMs=0, endMs=1)], "others", 0, "en")
     with pytest.raises(CancelledError):

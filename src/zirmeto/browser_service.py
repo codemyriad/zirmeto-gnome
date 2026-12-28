@@ -35,6 +35,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+from .atomic_file import DirectorySyncError, atomic_json
 from .broker_lifecycle import PROTOCOL
 from .browser_captures import CaptureRegistry
 from .browser_peer import SENDER_ME, BrowserPeer, meeting_rows
@@ -1271,15 +1272,21 @@ class BrowserService:
     def configure(self, enabled):
         if type(enabled) is not bool:
             raise ValueError("Invalid automatic recording setting")
-        self.config.parent.mkdir(parents=True, exist_ok=True)
-        temporary = self.config.with_suffix(".tmp")
-        temporary.write_text(json.dumps(dict(autoRecord=enabled)) + "\n")
-        os.replace(temporary, self.config)
+        sync_error = None
         with self.lock:
+            self.config.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            try:
+                atomic_json(self.config, dict(autoRecord=enabled))
+            except DirectorySyncError as error:
+                # The rename took effect. Keep policy in step with the visible
+                # preference even when we cannot confirm its durability.
+                sync_error = error
             self.auto_record = enabled
             self.auto_record_revision = max(self.auto_record_revision + 1, time.monotonic_ns())
         self._sync_auto()
         self._changed()
+        if sync_error is not None:
+            raise sync_error
         return self.snapshot()
 
     def pipewire_changed(self, mic, output, call_output=None):
