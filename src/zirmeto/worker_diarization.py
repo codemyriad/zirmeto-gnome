@@ -5,11 +5,13 @@ from __future__ import annotations
 
 import contextlib
 import json
+import logging
 import math
 import time
 from pathlib import Path
 
 from .diarization import group_tracks
+from .live_speakers import MEMORY_STEP_SAMPLES
 from .nemotron_model import MODEL_TAG, model_signature_matches
 from .received import regular_input
 from .sherpa_runtime import runtime_signature_matches
@@ -18,6 +20,10 @@ from .speech_threads import final_diarization_threads
 PARAMS = dict(minDurationOn=0.3, minDurationOff=0.5)
 FORMAT = "cassini.speaker-turns.v1"
 MIN_WARM_MEMORY_BYTES = 512 * 1024 * 1024
+# With more than this left (2 minutes), the model is loaded again to use all final threads.
+MAX_LIVE_MODEL_SAMPLES = 5 * MEMORY_STEP_SAMPLES
+
+LOG = logging.getLogger(__name__)
 
 
 def available_memory_bytes(meminfo: Path = Path("/proc/meminfo")) -> int | None:
@@ -227,6 +233,7 @@ def run(tracks, options, notify, *, statvfs=None, diarization_store=None, warm_d
     staged_groups_reused = 0
     tail_frames_appended = 0
     warm_model_reused = False
+    followed_groups = 0
     factor = options.get("realtimeFactor", 0.05)
     if type(factor) not in (int, float) or not math.isfinite(factor) or factor <= 0:
         factor = 0.05
@@ -273,10 +280,12 @@ def run(tracks, options, notify, *, statvfs=None, diarization_store=None, warm_d
         for idx in exec_order:
             group = eligible_groups[idx]
             identifier = group["id"]
-            staged = None
+            staged = followed = None
             if idx == staged_idx:
                 staged = staged_entry
                 staged_entry = None
+                if len(eligible_groups) == 1:
+                    followed = staged.speakers
             try:
                 staged_ms = (staged.total_frames * 1000 // 16000) if staged is not None and not staged.closed else 0
                 # G14: too little disk for this group's temp audio keeps D11,
@@ -289,7 +298,7 @@ def run(tracks, options, notify, *, statvfs=None, diarization_store=None, warm_d
                 )
                 if short and staged is not None:
                     staged.close()
-                    staged = None
+                    staged = followed = None
                     short = shortfall(
                         group["durationMs"],
                         scratch=options.get("scratch"),
@@ -308,15 +317,16 @@ def run(tracks, options, notify, *, statvfs=None, diarization_store=None, warm_d
                         ),
                     )
                 else:
-                    pace = dict(done=0, total=0, started=None)
+                    # Only the audio after the followed steps is left, unless they are rejected below.
+                    pace = dict(
+                        done=0, total=0, started=None, leftMs=max(0, group["durationMs"] - followed_ms(followed))
+                    )
 
                     def heartbeat(
                         group=group, identifier=identifier, pace=pace, later=later_seconds[idx], checked=checked_ms
                     ):
                         elapsed = time.monotonic() - pace["started"] if pace["started"] is not None else 0.0
-                        left = group_remaining_seconds(
-                            group["durationMs"], factor, pace["done"], pace["total"], elapsed
-                        )
+                        left = group_remaining_seconds(pace["leftMs"], factor, pace["done"], pace["total"], elapsed)
                         notify(
                             "diarizing",
                             groupId=identifier,
@@ -338,20 +348,28 @@ def run(tracks, options, notify, *, statvfs=None, diarization_store=None, warm_d
                             staged_groups_reused += 1
                             tail_frames_appended += tail_frames
                         duration = frames * 1000 // 16000
+                        # Only the verified file that the live steps read can be continued.
+                        if followed is not None and not (
+                            staged_reused and followed.origin < followed.position <= frames
+                        ):
+                            followed = None
+                            pace["leftMs"] = group["durationMs"]
+                        method = None
                         old = cached.get(identifier)
                         if old and old["inputSHA256"] == sha and old["durationMs"] == duration:
-                            turns, reused = old["turns"], True
+                            turns, reused, method = old["turns"], True, old.get("method")
                         elif frames < 3200:
                             turns, reused = [], False
                         else:
+                            from .nemotron import Nemotron
+
                             target_threads = final_diarization_threads()
                             if model is None and warm_diarizer is not None:
-                                model = warm_diarizer.take(options, threads=target_threads)
+                                short_rest = followed and frames - followed.position <= MAX_LIVE_MODEL_SAMPLES
+                                model = warm_diarizer.take(options, threads=None if short_rest else target_threads)
                                 if model is not None:
                                     warm_model_reused = True
                             if model is None:
-                                from .nemotron import Nemotron
-
                                 model = Nemotron(options["modelPath"], options["runtimePath"], target_threads)
                             import numpy as np
 
@@ -368,16 +386,36 @@ def run(tracks, options, notify, *, statvfs=None, diarization_store=None, warm_d
                                     last = time.monotonic()
 
                             try:
-                                result = model.infer(samples, progress)
+                                if followed is not None:
+                                    try:
+                                        turns = followed.finish(model, samples, progress)
+                                        if not valid_group(
+                                            dict(id=identifier, durationMs=duration, inputSHA256=sha, turns=turns)
+                                        ):
+                                            raise ValueError("Invalid followed speakers")
+                                        method = "followed"
+                                        followed_groups += 1
+                                    except Exception:
+                                        LOG.warning("Reading the whole recording for speakers again", exc_info=True)
+                                        pace.update(done=0, total=0, leftMs=group["durationMs"])
+                                        # The model that failed may be broken, or have only the live threads.
+                                        failed, model = model, None
+                                        failed.close()
+                                        model = Nemotron(options["modelPath"], options["runtimePath"], target_threads)
+                                        warm_model_reused = False
+                                        pace["started"] = time.monotonic()
+                                if method is None:
+                                    result = model.infer(samples, progress)
+                                    turns = result["turns"]
+                                    measured_seconds += result["inferenceSeconds"]
+                                    measured_frames += frames
                             finally:
                                 samples._mmap.close()
-                            measured_seconds += result["inferenceSeconds"]
-                            measured_frames += frames
-                            turns, reused = result["turns"], False
+                            reused = False
                     value = dict(id=identifier, durationMs=duration, inputSHA256=sha, turns=turns)
                     if not valid_group(value):
                         raise ValueError("Invalid diarization group")
-                    outcomes[idx] = ("ok", (identifier, duration, sha, turns, reused))
+                    outcomes[idx] = ("ok", (identifier, duration, sha, turns, reused, method))
             except LowDiskFallbackError as low_disk:
                 outcomes[idx] = (
                     "diag",
@@ -401,7 +439,7 @@ def run(tracks, options, notify, *, statvfs=None, diarization_store=None, warm_d
                 if kind == "diag":
                     diagnostics.append(payload)
                     continue
-                emit_id, duration, sha, turns, reused = payload
+                emit_id, duration, sha, turns, reused, method = payload
                 try:
                     # The existing transport limits each reply to 1 MiB. Long turns
                     # use separate messages, with an explicit final batch marker.
@@ -419,6 +457,7 @@ def run(tracks, options, notify, *, statvfs=None, diarization_store=None, warm_d
                             etaMinutes=eta_minutes(later_seconds[idx]),
                             speakersDoneMs=checked_ms,
                             speakersTotalMs=speakers_total_ms,
+                            **({"method": method} if method else {}),
                         )
                     completed.append(emit_id)
                 except Exception as error:
@@ -440,20 +479,32 @@ def run(tracks, options, notify, *, statvfs=None, diarization_store=None, warm_d
         stagedGroupsReused=staged_groups_reused,
         warmModelReused=warm_model_reused,
         tailFramesAppended=tail_frames_appended,
+        followedGroups=followed_groups,
     )
 
 
-def estimate(tracks, options):
+def followed_ms(followed) -> int:
+    """How much of the group's audio needs no more reading after Stop, if its staged file proves right."""
+    return followed.position * 1000 // 16000 if followed is not None and followed.position > followed.origin else 0
+
+
+def estimate(tracks, options, diarization_store=None):
     if not options:
         return 0
+    from .diarization_audio import staged_for_track
+
     factor = options.get("realtimeFactor", 0.05)
     if type(factor) not in (int, float) or not math.isfinite(factor) or factor <= 0:
         factor = 0.05
-    return (
-        sum(g["durationMs"] for g in group_tracks(tracks, origin=options.get("origin", "own")) if g["eligible"])
-        * factor
-        / 1000
-    )
+    groups = [group for group in group_tracks(tracks, origin=options.get("origin", "own")) if group["eligible"]]
+    left_ms = sum(group["durationMs"] for group in groups)
+    if diarization_store and len(groups) == 1 and len(groups[0]["tracks"]) == 1:
+        staged = staged_for_track(
+            diarization_store, next(track for track in tracks if track["id"] == groups[0]["tracks"][0])
+        )
+        if staged is not None and not staged.closed:
+            left_ms = max(0, left_ms - followed_ms(staged.speakers))
+    return left_ms * factor / 1000
 
 
 def complete(
@@ -468,7 +519,7 @@ def complete(
         return summary
     # If a native diarizer crashes after recognition, the parent still has
     # every word and this marker. It can finish the transcript with D11 names.
-    notify("recognised", summary=summary, etaMinutes=eta_minutes(estimate(tracks, options)))
+    notify("recognised", summary=summary, etaMinutes=eta_minutes(estimate(tracks, options, diarization_store)))
     try:
         summary["diarization"] = run(
             tracks,

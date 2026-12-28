@@ -13,6 +13,8 @@ from .nemotron_model import verify_model
 from .sherpa_runtime import PINS, verify_runtime_with_signature
 from .whistle_worker import PRIVACY
 
+LOOK_AHEAD_FRAMES = 40
+
 
 class Nemotron:
     def __init__(self, model, runtime, threads=2):
@@ -130,6 +132,19 @@ class Nemotron:
             self.handle, samples.ctypes.data_as(C.POINTER(C.c_float)), len(samples)
         )
         return self._read(result, len(samples), started), self._memory()
+
+    def forget_look_ahead(self, memory):
+        """The memory after a call of MEMORY_READ_SAMPLES without the 40 frames that the next step reads again.
+
+        After such a call the model's queue, the last part of the memory, holds exactly those frames.
+        """
+        width, queued = int(memory[1]), int(memory[4])
+        kept = len(memory) - queued * width
+        if queued != LOOK_AHEAD_FRAMES or kept < 7:
+            raise ValueError("Unexpected queue in the Nemotron speaker memory")
+        result = (C.c_float * kept)(*memory[:kept])
+        result[4] = 0
+        return result
 
     def _memory(self):
         """A copy of the speaker memory, or None before the first piece."""

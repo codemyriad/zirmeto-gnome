@@ -1658,6 +1658,11 @@ class SessionFollower:
     def staged_diarization_count(self) -> int:
         return sum(1 for tr in self.tracks.values() if tr.has_staged_diarization())
 
+    def diarization_stager(self):
+        """The staged file that live speakers may follow, if any."""
+        track = self.tracks.get(self._staged_track_id)
+        return track._diarization_stager if track is not None and track.has_staged_diarization() else None
+
     def export_diarization_staged(self) -> dict:
         staged_map = {}
         for track in self.tracks.values():
@@ -1841,7 +1846,7 @@ def run_follow_loop(
             prefixes=len(exported),
             diarizationStaged=staged_count,
             diarizerWarmed=bool(warm_diarizer is not None and warm_diarizer.model is not None),
-            # HARMONY §3.1: windowed live speakers are never batch-equivalent; Stop reruns D24.
+            # HARMONY §3.1: windowed live speakers are never batch-equivalent; Stop never publishes them.
             **({"liveSpeakers": report} if report is not None else {}),
         )
         return "continue", detector
@@ -1905,7 +1910,7 @@ def run_follow_loop(
                 continue
             if engine is not None:
                 try:
-                    if engine.step(follower.live_window()):
+                    if engine.step(follower.live_window(), follower.diarization_stager(), drained):
                         continue
                 except (OSError, ValueError):
                     LOG.warning("Live speakers stopped", exc_info=True)

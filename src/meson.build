@@ -264,6 +264,7 @@ talk_sources = files(
   'zirmeto/spectro_views.py',
   'zirmeto/spectrogram_strip.py',
   'zirmeto/recording_controls.py',
+  'zirmeto/followed_speakers.py',
   'zirmeto/live_diarizer.py',
   'zirmeto/live_resources.py',
   'zirmeto/live_speakers.py',
