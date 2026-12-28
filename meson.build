@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 project('zirmeto', 'c',
-          version: '0.4.4',
+          version: '1.0.1',
     meson_version: '>= 1.3.0',
   default_options: [ 'warning_level=2', 'werror=false', ],
 )

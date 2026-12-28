@@ -2,7 +2,7 @@
 # which makes the source tarball from the working tree and puts Source1-5
 # (from .whistle-cache) next to it.
 Name:           zirmeto
-Version:        0.4.4
+Version:        1.0.1
 Release:        1%{?dist}
 # The package rename must remove the legacy files through the package manager.
 Obsoletes:      cassini-viewer < 0.4.0
@@ -242,6 +242,13 @@ python3 sherpa/fetch.py --cache .sherpa-cache --verify %{buildroot}%{_libdir}/zi
 %{_mandir}/man1/zirmeto.1*
 
 %changelog
+* Mon Dec 28 2026 Silvio Tomatis <silviot@gmail.com> - 1.0.1-1
+- First 1.0 release as Zirmeto with a unified Meeting screen.
+- Default to Cohere Transcribe 2 Nano with two-model setup, local summaries, and progressive titles.
+- Speed up post-recording transcription with live-to-final reuse and streaming speaker memory.
+- Inhibit system suspend during transcription, diarization, and export; harden state persistence.
+- Bundle Browser Companion 0.2.53.
+
 * Thu Dec 10 2026 Silvio Tomatis <silviot@gmail.com> - 0.4.4-1
 - Show live transcripts and speakers while recording.
 - Add local semantic search.

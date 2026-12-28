@@ -85,6 +85,18 @@
   </screenshots>
 
   <releases>
+    <release version="1.0.1" date="2026-12-28">
+      <description>
+        <ul>
+          <li>First 1.0 release as Zirmeto, with a unified Meeting screen for recording, playback, and transcripts</li>
+          <li>Default to Cohere Transcribe 2 Nano with a streamlined two-model setup and Clean or Verbatim transcript styles</li>
+          <li>Generate local meeting summaries and automatic progressive titles from recurring topics</li>
+          <li>Finish writing down recordings faster after Stop by reusing live speech work and streaming speaker memory</li>
+          <li>Keep the computer awake during active transcription, speaker identification, voice backfill, and ZIP export</li>
+          <li>Harden state persistence for browser settings, processing speed estimates, and call history, with Browser Companion 0.2.53</li>
+        </ul>
+      </description>
+    </release>
     <release version="0.4.4" date="2026-12-10">
       <description>
         <ul>
