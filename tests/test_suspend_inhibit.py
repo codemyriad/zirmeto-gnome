@@ -465,3 +465,265 @@ def test_concurrent_transcription_and_zip_export_stay_inhibited_until_both_finis
     dialog.future.set_result(tmp_path / "all.zip")
     assert app._suspend_inhibit_holds == 0
     assert app.uninhibit_calls == [81]
+
+
+def _fake_voice_backfill(app, *, accept_results=None, meeting_path=Path("/tmp/historical")):
+    from zirmeto.voice_backfill import VoiceBackfill
+
+    accept_iter = iter(accept_results) if accept_results is not None else None
+    callbacks = []
+    timers = []
+    posted = []
+
+    class SyncExecutor:
+        def submit(self, fn, *args, **kwargs):
+            future = Future()
+            try:
+                future.set_result(fn(*args, **kwargs))
+            except BaseException as exc:
+                future.set_exception(exc)
+            return future
+
+        def shutdown(self, **_kwargs):
+            return None
+
+    def backfill_voices(path, callback):
+        accepted = True if accept_iter is None else next(accept_iter)
+        if accepted:
+            callbacks.append((path, callback))
+        return accepted
+
+    model = SimpleNamespace(snapshot=lambda: {"ready": True}, close=lambda: None)
+    queue = SimpleNamespace(
+        pending=set(),
+        voice_pending=set(),
+        backfill_voices=backfill_voices,
+        enqueue=lambda _d, resume=False: True,
+        close=lambda: None,
+        stopping_meeting=lambda _p: False,
+    )
+    app.transcription_enabled = True
+    app.voice_models = model
+    app.diarization_models = model
+    app.voice_store = SimpleNamespace(
+        preparation=lambda _p: ({}, False),
+        snapshot=lambda: {"readOnly": False},
+    )
+    app.transcriber = queue
+    app._ensure_transcriber = lambda: queue
+
+    controller = VoiceBackfill(
+        app,
+        later=lambda fn: timers.append(fn) or len(timers),
+        post=lambda fn, *args: posted.append((fn, args)),
+        cancel=lambda _id: None,
+    )
+    controller.executor.shutdown(wait=False, cancel_futures=True)
+    controller.executor = SyncExecutor()
+
+    meeting = SimpleNamespace(
+        directory=meeting_path,
+        lifecycle="saved",
+        transcript="done",
+        metadata_editable=True,
+        has_audio=True,
+        words=(SimpleNamespace(speaker="others"),),
+        speakers=(SimpleNamespace(id="others"),),
+    )
+
+    def step():
+        assert timers
+        timers.pop(0)()
+        assert posted
+        fn, args = posted.pop(0)
+        fn(*args)
+
+    def drain_posted():
+        while posted:
+            fn, args = posted.pop(0)
+            fn(*args)
+
+    return controller, meeting, callbacks, timers, step, drain_posted
+
+
+def test_voice_backfill_inhibits_on_accept_and_releases_on_completion_and_rejection(gtk_and_app):
+    _glib, Gtk, app_cls, _dialog_cls = gtk_and_app
+    app = _fake_app(app_cls, inhibit_cookies=[91])
+    controller, meeting, callbacks, _timers, step, drain_posted = _fake_voice_backfill(
+        app, accept_results=[False, True]
+    )
+
+    controller.observe(SimpleNamespace(unavailable=False, meetings=(meeting,)))
+
+    # Rejected backfill_voices() does not acquire suspend inhibition and keeps the meeting queued.
+    step()
+    assert not controller.running
+    assert app._suspend_inhibit_holds == 0
+    assert app.inhibit_calls == []
+    assert callbacks == []
+
+    # Accepted backfill_voices() acquires suspend inhibition on the main thread.
+    step()
+    assert controller.running
+    assert app._suspend_inhibit_holds == 1
+    assert len(app.inhibit_calls) == 1
+    assert app.inhibit_calls[0][1] == Gtk.ApplicationInhibitFlags.SUSPEND
+    assert app.uninhibit_calls == []
+
+    # Completion releases suspend inhibition exactly once.
+    path, done = callbacks.pop()
+    done(path, False)
+    drain_posted()
+    assert not controller.running
+    assert app._suspend_inhibit_holds == 0
+    assert app._suspend_inhibit_cookie == 0
+    assert app.uninhibit_calls == [91]
+
+    # Extra completion or close is a safe no-op.
+    done(path, False)
+    drain_posted()
+    controller.close()
+    assert app._suspend_inhibit_holds == 0
+    assert app.uninhibit_calls == [91]
+
+
+def test_voice_backfill_preemption_and_retry_releases_and_reacquires_cleanly(gtk_and_app):
+    _glib, _gtk, app_cls, _dialog_cls = gtk_and_app
+    app = _fake_app(app_cls, inhibit_cookies=[92, 93])
+    controller, meeting, callbacks, timers, step, drain_posted = _fake_voice_backfill(app)
+
+    controller.observe(SimpleNamespace(unavailable=False, meetings=(meeting,)))
+    step()
+    assert controller.running
+    assert app._suspend_inhibit_holds == 1
+    assert app._suspend_inhibit_cookie == 92
+
+    # Preemption releases the inhibit and re-queues the meeting for retry.
+    path, done = callbacks.pop()
+    done(path, True)
+    drain_posted()
+    assert not controller.running
+    assert app._suspend_inhibit_holds == 0
+    assert app.uninhibit_calls == [92]
+    assert len(timers) == 1
+
+    # Retry acquires a fresh cookie and releases once on completion.
+    step()
+    assert controller.running
+    assert app._suspend_inhibit_holds == 1
+    assert app._suspend_inhibit_cookie == 93
+    assert len(app.inhibit_calls) == 2
+
+    path, done = callbacks.pop()
+    done(path, False)
+    drain_posted()
+    assert not controller.running
+    assert app._suspend_inhibit_holds == 0
+    assert app.uninhibit_calls == [92, 93]
+    controller.close()
+
+
+def test_voice_backfill_shutdown_and_begin_exit_release_once(gtk_and_app):
+    _glib, _gtk, app_cls, _dialog_cls = gtk_and_app
+
+    # 1. Direct close() while running releases once; late completion callback is a no-op.
+    app1 = _fake_app(app_cls, inhibit_cookies=[94])
+    controller1, meeting1, callbacks1, _timers1, step1, drain1 = _fake_voice_backfill(app1)
+    controller1.observe(SimpleNamespace(unavailable=False, meetings=(meeting1,)))
+    step1()
+    assert app1._suspend_inhibit_holds == 1
+
+    controller1.close()
+    assert not controller1.running
+    assert app1._suspend_inhibit_holds == 0
+    assert app1.uninhibit_calls == [94]
+
+    path1, done1 = callbacks1.pop()
+    done1(path1, False)
+    drain1()
+    controller1.close()
+    assert app1._suspend_inhibit_holds == 0
+    assert app1.uninhibit_calls == [94]
+
+    # 2. Application begin_exit() closes voice_backfill and releases its inhibit once.
+    app2 = _fake_app(app_cls, inhibit_cookies=[95])
+    controller2, meeting2, callbacks2, _timers2, step2, drain2 = _fake_voice_backfill(app2)
+    app2.voice_backfill = controller2
+    controller2.observe(SimpleNamespace(unavailable=False, meetings=(meeting2,)))
+    step2()
+    assert app2._suspend_inhibit_holds == 1
+
+    app_cls.begin_exit(app2)
+    assert not controller2.running
+    assert app2._suspend_inhibit_holds == 0
+    assert app2._suspend_inhibit_cookie == 0
+    assert app2.uninhibit_calls == [95]
+
+    path2, done2 = callbacks2.pop()
+    done2(path2, False)
+    drain2()
+    assert app2._suspend_inhibit_holds == 0
+    assert app2.uninhibit_calls == [95]
+
+
+def test_voice_backfill_overlap_with_foreground_transcription(gtk_and_app):
+    _glib, _gtk, app_cls, _dialog_cls = gtk_and_app
+
+    # 1. Backfill starts, foreground starts & preempts backfill, backfill finishes before foreground.
+    app1 = _fake_app(app_cls, inhibit_cookies=[96])
+    controller1, meeting1, callbacks1, _timers1, step1, drain1 = _fake_voice_backfill(app1)
+    controller1.observe(SimpleNamespace(unavailable=False, meetings=(meeting1,)))
+    step1()
+    assert app1._suspend_inhibit_holds == 1
+    assert len(app1.inhibit_calls) == 1
+
+    app_cls.write_down(app1, Path("/tmp/fg1"))
+    assert app1._suspend_inhibit_holds == 2
+    assert len(app1.inhibit_calls) == 1
+    assert app1.uninhibit_calls == []
+
+    path1, done1 = callbacks1.pop()
+    done1(path1, True)
+    drain1()
+    assert app1._suspend_inhibit_holds == 1
+    assert app1.uninhibit_calls == []
+
+    app_cls._transcription_finished(app1, generation=0)
+    assert app1._suspend_inhibit_holds == 0
+    assert app1.uninhibit_calls == [96]
+    controller1.close()
+
+    # 2. Foreground finishes before backfill's posted completion runs: stays inhibited until backfill releases.
+    app2 = _fake_app(app_cls, inhibit_cookies=[97])
+    controller2, meeting2, callbacks2, _timers2, step2, drain2 = _fake_voice_backfill(app2)
+    controller2.observe(SimpleNamespace(unavailable=False, meetings=(meeting2,)))
+    step2()
+    app_cls.write_down(app2, Path("/tmp/fg2"))
+    assert app2._suspend_inhibit_holds == 2
+
+    app_cls._transcription_finished(app2, generation=0)
+    assert app2._suspend_inhibit_holds == 1
+    assert app2.uninhibit_calls == []
+
+    path2, done2 = callbacks2.pop()
+    done2(path2, False)
+    drain2()
+    assert app2._suspend_inhibit_holds == 0
+    assert app2.uninhibit_calls == [97]
+    controller2.close()
+
+    # 3. Closing backfill during active foreground transcription only releases backfill's hold.
+    app3 = _fake_app(app_cls, inhibit_cookies=[98])
+    controller3, meeting3, _callbacks3, _timers3, step3, _drain3 = _fake_voice_backfill(app3)
+    controller3.observe(SimpleNamespace(unavailable=False, meetings=(meeting3,)))
+    step3()
+    app_cls.write_down(app3, Path("/tmp/fg3"))
+    assert app3._suspend_inhibit_holds == 2
+
+    controller3.close()
+    assert app3._suspend_inhibit_holds == 1
+    assert app3.uninhibit_calls == []
+
+    app_cls._transcription_finished(app3, generation=0)
+    assert app3._suspend_inhibit_holds == 0
+    assert app3.uninhibit_calls == [98]

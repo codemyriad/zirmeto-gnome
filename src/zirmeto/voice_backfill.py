@@ -25,6 +25,7 @@ class VoiceBackfill:
         self.app, self.later, self.post, self.cancel = app, later, post, cancel
         self.executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="ct-voice-bf")
         self.closed = self.inspecting = self.running = self.ready = False
+        self._suspend_inhibited = False
         self.timer = 0
         self.meetings = {}
         self.remaining = deque()
@@ -100,6 +101,22 @@ class VoiceBackfill:
                 LOG.exception("Could not inspect historical voice cache")
         return missing
 
+    def _acquire_suspend_inhibit(self):
+        if self._suspend_inhibited:
+            return
+        acquire = getattr(self.app, "acquire_suspend_inhibit", None)
+        if callable(acquire):
+            acquire()
+            self._suspend_inhibited = True
+
+    def _release_suspend_inhibit(self):
+        if not self._suspend_inhibited:
+            return
+        self._suspend_inhibited = False
+        release = getattr(self.app, "release_suspend_inhibit", None)
+        if callable(release):
+            release()
+
     def _inspected(self, future):
         self.inspecting = False
         if self.closed:
@@ -117,6 +134,7 @@ class VoiceBackfill:
             elif self.app._ensure_transcriber().backfill_voices(path, self._completed):
                 self.running = True
                 self.attempted.add(path)
+                self._acquire_suspend_inhibit()
             else:
                 self.remaining.appendleft(path)
         self._schedule()
@@ -127,6 +145,7 @@ class VoiceBackfill:
 
     def _finished(self, path, preempted=False):
         self.running = False
+        self._release_suspend_inhibit()
         if not self.closed:
             if preempted and path in self.meetings:
                 self.attempted.discard(path)
@@ -137,7 +156,9 @@ class VoiceBackfill:
 
     def close(self):
         self.closed = True
+        self.running = False
         if self.timer:
             self.cancel(self.timer)
             self.timer = 0
+        self._release_suspend_inhibit()
         self.executor.shutdown(wait=False, cancel_futures=True)
