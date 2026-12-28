@@ -1,3 +1,16 @@
+zirmeto (1.0.1) unstable; urgency=medium
+
+  * First 1.0 release as Zirmeto with a unified Meeting screen.
+  * Default to Cohere Transcribe 2 Nano with two-model setup, local summaries,
+    and progressive titles.
+  * Speed up post-recording transcription with live-to-final reuse and
+    streaming speaker memory.
+  * Inhibit system suspend during transcription, diarization, and export;
+    harden state persistence.
+  * Bundle Browser Companion 0.2.53.
+
+ -- Silvio Tomatis <silviot@gmail.com>  Mon, 28 Dec 2026 12:00:00 +0100
+
 zirmeto (0.4.4) unstable; urgency=medium
 
   * Show live transcripts and speakers while recording.

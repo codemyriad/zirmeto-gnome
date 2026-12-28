@@ -1,3 +1,46 @@
+Version 1.0.1
+~~~~~~~~~~~~~
+Released: 2026-12-28
+
+Highlights
+
+- First 1.0 release as Zirmeto, with a unified Meeting screen that keeps
+  recording, playback, transcript, and details together in one view.
+- Cohere Transcribe 2 Nano is now the default speech model when installed,
+  paired with a streamlined two-model setup and a Clean transcript style
+  (with Verbatim available in Transcription settings).
+- Local meeting summaries and automatic progressive titles: untitled meetings
+  in English or Italian are named from their recurring topics on your computer
+  as soon as they are written down.
+- Much faster writing down after you press Stop, reusing finished live speech
+  work and keeping speaker labels consistent across long recordings with
+  streaming speaker memory.
+
+Before you update
+
+- If you installed the Browser Companion manually, follow the companion setup
+  instructions to update it to version 0.2.53.
+
+Improvements
+
+- Zirmeto prevents the computer from suspending while transcription, speaker
+  identification, voice backfill, or bulk ZIP export is in progress.
+- Faster speech detection, word timing, and multi-core speaker identification
+  on finished recordings, plus optional Vulkan acceleration for Cohere on
+  Debian and Ubuntu.
+- Clearer Recording details, including the saved Clean or Verbatim transcript
+  style.
+
+Fixes
+
+- Crash-safe state persistence for browser settings, processing speed
+  estimates, and call history writes.
+- Automatic browser recording stops reliably when a meeting ends even if
+  another tab keeps playing audio, and Record this tab keeps recording
+  non-call pages with live audio levels.
+- Live speaker labels follow audio source changes cleanly, and if a graphics
+  driver stalls or fails during Cohere startup, Zirmeto falls back to the CPU.
+
 Version 0.4.4
 ~~~~~~~~~~~~~
 Released: 2026-12-10
