@@ -15,8 +15,9 @@ HARMONY §3.1 gives desktop two tiers behind one display:
   and becomes "Alex" in place once a print matches a saved voice.
 
 The live speakers are a preview, like the lines. Windowed diarization is not
-batch-equivalent to D24's whole-group pass, so Stop never publishes it
-(`batch_equivalent`): it reruns D24 offline while keeping the live ASR cache.
+batch-equivalent to D24's whole-group pass, so Stop never publishes these labels
+(`batch_equivalent`). What Stop may continue is kept apart, in
+`followed_speakers`.
 
 Pure and gi-free (the speech child imports it too); the clock never appears.
 """
@@ -33,13 +34,15 @@ RATE = 16000
 # Capped at <= 27.19 s (435,040 samples at 16 kHz) to match iOS/Android and stay within one native Sortformer call.
 WINDOW_SAMPLES = 435_040
 HOP_SAMPLES = 14 * RATE
-# A runtime that remembers speakers saves its memory only after pieces of this length: with 14 s pieces one person
-# sometimes got a second number. Halfway through a piece a call labels the audio so far and its memory is dropped.
-MEMORY_PIECE_SAMPLES = 25 * RATE
-MEMORY_HOP_SAMPLES = MEMORY_PIECE_SAMPLES // 2
-# Each call also reads this much before its piece. Together they stay below the 27.2 s of one native model call.
-MEMORY_OVERLAP_SAMPLES = 2 * RATE
-# Audio kept so that a piece is still whole when recognition holds the speaker model up.
+# A runtime that remembers speakers saves its memory only after steps of this length, the model's own period of 300
+# frames of 80 ms: with 14 s steps one person sometimes got a second number.
+MEMORY_STEP_SAMPLES = 300 * 1280
+# A whole step also reads 40 frames ahead, less one 10 ms feature frame so that it stays one native model call. The
+# memory forgets that look-ahead, and the next step reads it again.
+MEMORY_READ_SAMPLES = 340 * 1280 - 160
+# Halfway through a step a call labels the audio so far and its memory is dropped.
+MEMORY_HOP_SAMPLES = 25 * RATE // 2
+# Audio kept so that a step is still whole when recognition holds the speaker model up.
 MEMORY_BUFFER_SAMPLES = 40 * RATE
 # A window shorter than this is not worth a model call (D24 skips < 0.2 s; a
 # meaningful speaker split needs a few seconds).
@@ -366,7 +369,7 @@ def batch_equivalent(state, *, model: str, params, input_sha256: str, duration_m
     Only a state that says it was computed over the whole timeline-aligned group
     (not windowed), with the same model, parameters, grouped-PCM hash and length,
     and a matching turns checksum. The windowed live pass never qualifies, so
-    Stop always reruns D24 for now while reusing the live ASR cache.
+    these labels are never published. `followed_speakers` holds what Stop may use.
     """
     if not isinstance(state, dict) or state.get("format") != LIVE_STATE_FORMAT:
         return False

@@ -19,6 +19,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import NamedTuple
 
+from .followed_speakers import FollowedSpeakers
 from .library_files import basename, regular
 from .placement import frame
 from .scratch_budget import BYTES_PER_MS, live_recordings, scratch_directory, shortfall, volume_usage
@@ -90,6 +91,7 @@ class StagedDiarization:
         self.ownership_windows = ownership_windows
         self._spans = spans
         self._sha256 = sha256_state
+        self.speakers: FollowedSpeakers | None = None  # Turns already found in this very file.
         self.closed = False
 
     @property
@@ -127,6 +129,7 @@ class TrackDiarizationStager:
         self._written_bytes = 0
         self._initial_free: int | None = None
         self._staged: StagedDiarization | None = None
+        self.speakers: FollowedSpeakers | None = None
         self.aborted = False
 
     def _effective_statvfs(self):
@@ -204,6 +207,7 @@ class TrackDiarizationStager:
                 self._stream = tempfile.TemporaryFile(dir=directory)  # noqa: SIM115 — owned across checkpoints until post-Stop or close()
                 self._sha256 = hashlib.sha256()
                 self._origin_16k = origin_16k
+                self.speakers = FollowedSpeakers(origin_16k)
                 if origin_16k > 0:
                     zero_buf = b"\x00" * min(_ZERO_CHUNK_BYTES, origin_16k * 4)
                     remaining = origin_16k * 4
@@ -242,11 +246,24 @@ class TrackDiarizationStager:
             self.abort()
             return False
 
+    def read(self, start: int, count: int):
+        """Staged samples [start, start + count) of the group, or None when they cannot all be read."""
+        import numpy as np
+
+        if self._stream is None or start + count > self._origin_16k + self._samples:
+            return None
+        try:
+            raw = os.pread(self._stream.fileno(), count * 4, start * 4)
+        except OSError:
+            return None
+        return np.frombuffer(raw, dtype="<f4") if len(raw) == count * 4 else None
+
     def export(self) -> StagedDiarization | None:
         if self.aborted or self._staged is None or self._stream is None or self._samples <= 0:
             self.close()
             return None
         staged = self._staged
+        staged.speakers = self.speakers
         self._staged = None
         self._stream = None
         self._sha256 = None

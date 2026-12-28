@@ -19,6 +19,7 @@ args = parser.parse_args()
 sys.path.insert(0, str(args.modules))
 import numpy as np  # noqa: E402
 
+from zirmeto.followed_speakers import FollowedSpeakers  # noqa: E402
 from zirmeto.live_diarizer import LiveSpeakerEngine, LiveWindow  # noqa: E402
 from zirmeto.live_speakers import RATE, WINDOW_SAMPLES  # noqa: E402
 from zirmeto.nemotron import Nemotron  # noqa: E402
@@ -84,6 +85,13 @@ assert numbers[0] == numbers[-1], numbers
 assert set(numbers[1:-1]) == {numbers[1]} and numbers[1] != numbers[0], numbers
 assert len({speaker for _start, _end, speaker in turns}) == 2
 assert live(True) == turns, "Another use of the model changed the live labels"
+
+# The steps that a finished transcript may use: the look-ahead is dropped from the real memory.
+steps = FollowedSpeakers(0)
+stepped = [(turn["startMs"], turn["endMs"], turn["speaker"]) for turn in steps.finish(model, track)]
+assert steps.position == len(track) > WINDOW_SAMPLES
+followed = [max(part, key=part.get) for part in (heard(stepped, span) for span in spans)]
+assert followed[0] == followed[-1] and set(followed[1:-1]) == {followed[1]} and followed[1] != followed[0], followed
 
 model.remembers_speakers = False
 separate = sorted({speaker for _start, _end, speaker in live(False)})

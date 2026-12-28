@@ -84,6 +84,17 @@ def test_a_piece_too_short_to_read_leaves_the_memory_as_it_was():
     assert not api.started
 
 
+def test_a_whole_step_forgets_only_its_look_ahead():
+    header, cache, queue = [1, 2, 8, 3, 40, 1, 24], [0.25] * (3 * 2 + 24), [0.5] * (40 * 2)
+    memory = (C.c_float * (len(header) + len(cache) + len(queue)))(*header, *cache, *queue)
+    kept = model(Api()).forget_look_ahead(memory)
+    assert list(kept) == [1, 2, 8, 3, 0, 1, 24, *cache]
+    assert memory[4] == 40  # The caller's copy is unchanged.
+    memory[4] = 39
+    with pytest.raises(ValueError, match="queue"):
+        model(Api()).forget_look_ahead(memory)
+
+
 def test_a_rejected_memory_a_failed_call_and_an_older_runtime_are_errors():
     api = Api()
     nemotron = model(api)

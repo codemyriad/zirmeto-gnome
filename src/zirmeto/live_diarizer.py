@@ -6,11 +6,16 @@ same track D24 would diarize, see SessionFollower) to a LiveWindow, which keeps
 only the newest WINDOW_SAMPLES (1.8 MB). When recognition has caught up, the
 follow loop lets the engine run the warm D24 Sortformer model once over the
 window every HOP_SAMPLES of new audio. A runtime with speaker memory reads the
-audio since the memory was saved and a short overlap, and keeps its speaker
-numbers for the whole track; otherwise WindowStitcher joins separate windows by their overlap. When a live speaker has MIN_PRINT_MS of clean speech in
-the window and voice prints are allowed, one CAM++ print is taken and sent to
-the app, which matches it against saved voices (the voice store never enters
-the child).
+audio since the memory was saved, and keeps its speaker numbers for the whole
+track; otherwise WindowStitcher joins separate windows by their overlap. When a
+live speaker has MIN_PRINT_MS of clean speech in the window and voice prints are
+allowed, one CAM++ print is taken and sent to the app, which matches it against
+saved voices (the voice store never enters the child).
+
+With speaker memory, a whole step on the staged track also counts for the
+finished transcript (followed_speakers). Steps that the live labels missed, for
+example while speakers were shed, are read from the staged file when nothing
+else is due.
 
 Recognition always comes first: the engine runs only when the follower has no
 recognition work, and the app sheds prints, then speakers (HARMONY §3.1) with
@@ -25,12 +30,13 @@ import logging
 import struct
 from collections import deque
 
+from .diarization_audio import PREFIX_BLOCK_SAMPLES
 from .live_speakers import (
     HOP_SAMPLES,
     MEMORY_BUFFER_SAMPLES,
     MEMORY_HOP_SAMPLES,
-    MEMORY_OVERLAP_SAMPLES,
-    MEMORY_PIECE_SAMPLES,
+    MEMORY_READ_SAMPLES,
+    MEMORY_STEP_SAMPLES,
     MIN_PRINT_MS,
     MIN_WINDOW_SAMPLES,
     RATE,
@@ -43,6 +49,9 @@ from .voices_logic import MAX_WINDOW_MS
 
 # CAM++ takes at most this many samples per chunk (SpeakerExtractor.embed, D25 windows).
 MAX_CHUNK_SAMPLES = MAX_WINDOW_MS * RATE // 1000
+
+# A slower step could still be running when the app stops waiting for the child at Stop (3 s).
+MAX_CATCH_UP_SECONDS = 2.0
 
 LOG = logging.getLogger(__name__)
 
@@ -93,23 +102,24 @@ class LiveWindow:
         fresh = self.end - self.ran_to
         if fresh <= 0 or self._length < MIN_WINDOW_SAMPLES:
             return False
-        return fresh >= self.hop or self._piece_complete() or (self.ended and not self.flushed)
+        return fresh >= self.hop or self.step_ready() or (self.ended and not self.flushed)
 
-    def _piece_complete(self) -> bool:
-        return self.keep > self.window and self.end - self.saved_to >= MEMORY_PIECE_SAMPLES
+    def step_ready(self) -> bool:
+        """Whether a whole step is buffered. Until the track ends, wait for the last staged block to hold it too."""
+        wait = 0 if self.ended else PREFIX_BLOCK_SAMPLES
+        return self.keep > self.window and self.end - self.saved_to >= MEMORY_READ_SAMPLES + wait
 
     def remember(self) -> None:
-        """Read pieces for a model that remembers speakers, instead of whole windows."""
+        """Read steps for a model that remembers speakers, instead of whole windows."""
         self.hop = MEMORY_HOP_SAMPLES
         self.keep = max(self.window, MEMORY_BUFFER_SAMPLES)
 
     def piece(self):
-        """(first track sample, contiguous <f4 array) since the memory was saved: at most one whole piece."""
+        """(first track sample, contiguous <f4 array) since the memory was saved: at most one whole step."""
         import numpy as np
 
         self.saved_to = max(self.saved_to, self.start)  # Audio that left the buffer is lost.
-        first = max(self.start, self.saved_to - MEMORY_OVERLAP_SAMPLES)
-        last = min(self.end, self.saved_to + MEMORY_PIECE_SAMPLES)
+        first, last = self.saved_to, min(self.end, self.saved_to + MEMORY_READ_SAMPLES)
         joined = np.concatenate(list(self._blocks))
         return first, np.ascontiguousarray(joined[first - self.start : last - self.start], dtype="<f4")
 
@@ -171,8 +181,11 @@ class LiveSpeakerEngine:
             self._pending.clear()
             self._close_extractor()
 
-    def step(self, window: LiveWindow | None) -> bool:
-        """Return to the follower for controls and recognition after each model load or call."""
+    def step(self, window: LiveWindow | None, stager=None) -> bool:
+        """Return to the follower for controls and recognition after each model load or call.
+
+        *stager* writes the staged file of the meeting's mixed track, normally the one in *window*.
+        """
         generation = window.generation if window is not None else None
         if generation is not self._generation:
             # A different track or a rewind can cover the same session times
@@ -185,12 +198,14 @@ class LiveSpeakerEngine:
             if generation is not None:
                 self._sequence += 1
                 self._announced = False
-        if window is None or not self.diarize or self.unavailable:
+        if not self.diarize or self.unavailable:
             return False
+        if window is None:
+            return self._catch_up(None, stager)
         if _remembers(getattr(self.diarizer, "model", None)):
             window.remember()
         if not window.due():
-            return self._step_print(window)
+            return self._step_print(window) or self._catch_up(window, stager)
 
         # A newer window supersedes any unfinished opportunities from the previous hop.
         self._pending.clear()
@@ -206,15 +221,18 @@ class LiveSpeakerEngine:
                 self.diarizer_checked = True
             return True
         remembers = _remembers(model)
+        whole = remembers and window.step_ready()
         first, samples = window.piece() if remembers else window.samples()
         window.ran_to = first + len(samples)
         if window.ended and window.ran_to == window.end:
             window.flushed = True
         try:
             if remembers:
-                result, memory = model.infer_next(samples, self._memory)
-                if window.ran_to - window.saved_to >= MEMORY_PIECE_SAMPLES:
-                    self._memory, window.saved_to = memory, window.ran_to
+                followed = self._followed_with(window, stager) if whole else None
+                staged = stager.read(followed.position, MEMORY_READ_SAMPLES) if followed is not None else None
+                result, memory = model.infer_next(samples if staged is None else staged, self._memory)
+                if whole and self._save(window, model, memory) and staged is not None:
+                    followed.add(result, MEMORY_STEP_SAMPLES, self._memory)
             else:
                 result = model.infer(samples)
         except Exception:
@@ -262,6 +280,50 @@ class LiveSpeakerEngine:
                     if turn["speaker"] in self.stitcher.mapping
                 ]
             self._queue_prints(first, window.end, window_start, rows)
+        return True
+
+    def _save(self, window, model, memory) -> bool:
+        """Keep the memory after a whole step. False when it still holds the look-ahead."""
+        try:
+            self._memory = model.forget_look_ahead(memory)
+            window.saved_to += MEMORY_STEP_SAMPLES
+            return True
+        except ValueError:
+            # Live labels go on after the look-ahead. The finished transcript needs exact steps.
+            LOG.warning("The speaker memory kept its look-ahead", exc_info=True)
+            self._memory, window.saved_to = memory, window.ran_to
+            return False
+
+    def _followed_with(self, window, stager):
+        """The staged track's FollowedSpeakers when the next live step is also its next step."""
+        followed = stager.speakers if stager is not None and stager.track_id == window.track_id else None
+        if (
+            followed is not None
+            and followed.position == followed.origin + window.saved_to
+            and followed.memory is self._memory
+        ):
+            return followed
+        return None
+
+    def _catch_up(self, window, stager) -> bool:
+        """Read one staged step that the live labels did not read. They keep their own memory."""
+        followed = stager.speakers if stager is not None else None
+        model = self.diarizer.model if self.diarizer is not None and self.diarizer_checked else None
+        if (
+            followed is None
+            or not _remembers(model)
+            or followed.step_seconds > MAX_CATCH_UP_SECONDS
+            or (window is not None and self._followed_with(window, stager) is not None)
+        ):
+            return False
+        try:
+            samples = stager.read(followed.position, MEMORY_READ_SAMPLES)
+            if samples is None:
+                return False
+            followed.step(model, samples)
+        except Exception:
+            LOG.warning("Speakers will be found after Stop: following the recording failed", exc_info=True)
+            stager.speakers = None
         return True
 
     def _queue_prints(self, first, last, window_start, live_rows) -> None:
@@ -337,7 +399,7 @@ class LiveSpeakerEngine:
                 extractor.close()
 
     def report(self) -> dict:
-        """What Stop learns: the live state, always windowed, so D24 reruns (HARMONY §3.1)."""
+        """What Stop learns: the live state, always windowed, so never published (HARMONY §3.1)."""
         from .nemotron_model import MODEL_TAG
         from .worker_diarization import PARAMS
 

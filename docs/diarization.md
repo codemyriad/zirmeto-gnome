@@ -17,8 +17,9 @@ in their speech child. The configuration is zero-initialized except for the
 Nemotron model path, CPU provider, thread count and minimum on/off durations of
 0.3/0.5 seconds. A new session for a finished recording uses up to four CPU
 threads, capped by the available physical cores and the recognition worker's
-CPU budget. A session opened during recording keeps its two threads when
-reused for the final transcript. There is no extra VAD or clustering
+CPU budget. A session opened during recording has two threads. It is kept when
+at most 2 minutes are left to read after Stop (see "Speakers found while
+recording"); otherwise the model is loaded again. There is no extra VAD or clustering
 stage. The existing compiled ABI test checks the C layouts against the pinned
 header.
 
@@ -130,11 +131,12 @@ On using the existing screenshot fixture mechanism; it never downloads weights.
   audio, a shared tab, or a sole room microphone; never a named participant
   track) in memory, and every 14 s of new audio, once recognition has caught
   up, runs the warm D24 model. With a runtime that offers speaker memory, the
-  model keeps its speaker numbers for the whole track. It runs every 12.5 s on
-  the audio since the memory was last saved and the 2 s before that, and the
-  memory is saved only after 25 s: saved after shorter pieces, one person could
-  get a second number. For this the child keeps the newest 40 s. It drops the
-  memory when the track restarts. Without those calls the model reads the whole window
+  model keeps its speaker numbers for the whole track. It runs at least every
+  12.5 s on the audio since the memory was last saved, and the memory is saved
+  only in steps of 24 s: saved after shorter pieces, one person could get a
+  second number. A whole step also reads 3.2 s ahead; the memory forgets that
+  part and the next step reads it again. For this the child keeps the newest
+  40 s. It drops the memory when the track restarts. Without those calls the model reads the whole window
   afresh, and window speakers are tied to stable live ids by their overlap with
   the previous window, so someone who returns after a longer silence gets a new
   number. Lines read "Speaker 1", "Speaker 2", …. When saved voices exist, one CAM++ print is
@@ -151,7 +153,37 @@ only after the one below it, with its own hysteresis.
 
 At Stop, the live ASR cache (`zirmeto.recognition-cache.v2`) is reused as
 before. The windowed live speakers are not batch-equivalent to D24's
-whole-group pass (`live_speakers.batch_equivalent`), so Stop always reruns D24
-over the complete audio and the published transcript is unchanged
-(TRANSCRIPTION-PARITY §5). The warm model and the staged group audio are still
-handed to that pass.
+whole-group pass (`live_speakers.batch_equivalent`), so their labels are never
+published. The warm model and the staged group audio are handed to the final
+speaker step.
+
+## Speakers found while recording
+
+The whole steps of 24 s described above also serve the finished transcript
+(`followed_speakers.py`). They read the staged group audio on disk, from its
+start and without gaps, and their turns and speaker memory stay with that staged
+file. After Stop the model reads only the rest, normally less than one step and
+its look-ahead. When speakers were shed for longer than the live buffer holds,
+the live labels go on at the newest audio with their own memory, and the missed
+steps are read from the staged file when nothing else is due. A step that takes
+more than 2 s is not used to catch up, because Stop waits 3 s for the child.
+What is still missing at Stop is read after it.
+
+Turns of one speaker with at most 0.5 s between them are joined and turns
+shorter than 0.3 s are dropped once over all steps, as the model does over a
+whole recording. The result is close to one whole pass, not equal to it.
+
+The whole pass still runs over the complete audio when:
+
+- nothing was found while recording: received and imported audio, a retry in a
+  new child, speakers off or shed throughout, a computer below the limits above,
+  a runtime without speaker memory, or a recording shorter than one step;
+- the staged audio was dropped, or does not match the finished recording:
+  changed audio, clock or microphone and system choices, another source in the
+  group, or low disk space;
+- the meeting has more than one eligible group;
+- a step failed, its memory had an unexpected form, or the turns are not valid.
+
+`speaker-turns.json` marks a group found this way with `"method": "followed"`.
+Groups without that key come from one whole pass. A retry with the same audio
+reuses either.

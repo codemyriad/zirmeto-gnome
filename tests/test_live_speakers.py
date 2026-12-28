@@ -476,6 +476,9 @@ class RememberingModel(FakeModel):
         self.memories.append(memory)
         return FakeModel.infer(self, samples), (memory or 0) + 1
 
+    def forget_look_ahead(self, memory):
+        return memory
+
 
 def remembering_engine(script):
     engine, events, _model, diarizer, extractor = engine_for([])
@@ -491,11 +494,11 @@ def test_a_remembered_speaker_keeps_one_number_after_a_long_silence():
         [
             [turn(0, 3000, 2), turn(5000, 12500, 0)],
             [turn(0, 3000, 2), turn(5000, 25000, 0)],
-            [turn(0, 14500, 0)],
-            [turn(0, 27000, 0)],
-            # Speaker 2 was last heard 49 s earlier. Separate windows would call this a new person.
-            [turn(1000, 2500, 0), turn(3000, 9000, 2)],
-            [turn(14600, 15500, 1)],
+            [turn(0, 3000, 2), turn(5000, 27190, 0)],
+            [turn(0, 26000, 0)],
+            [turn(0, 27190, 0)],
+            # Speaker 2 was last heard 48 s earlier. Separate windows would call this a new person.
+            [turn(0, 2500, 0), turn(3500, 9500, 2), turn(14600, 15500, 1)],
         ]
     )
     window = LiveWindow("sys", lambda sample: sample * 1000 // 16000)
@@ -507,19 +510,20 @@ def test_a_remembered_speaker_keeps_one_number_after_a_long_silence():
     window.ended = True
     assert drain_engine(engine, window)
     assert not engine.step(window)
-    # Halfway a call reads the piece so far; the next one reads all of it, and only that memory is passed on.
-    assert model.calls == [int(seconds * 16000) for seconds in (12.5, 25, 14.5, 27, 14.5, 15.5)]
-    assert model.memories == [None, None, 1, 1, 2, 2]
+    # In between, a call reads the step so far; only a whole step's memory is passed on.
+    whole = live_speakers.MEMORY_READ_SAMPLES
+    assert model.calls == [200000, 400000, whole, 416000, whole, 248000]
+    assert model.memories == [None, None, None, 1, 1, 2]
     turns = [t for k, p in events if k == "follow-speakers" for t in p["turns"]]
-    # Nothing already labelled is repeated, although every piece is read twice.
+    # Nothing already labelled is repeated, although every step is read twice.
     assert turns == [
         [0, 3000, 0],
         [5000, 12500, 1],
         [12500, 25000, 1],
-        [25000, 37500, 1],
-        [37500, 50000, 1],
-        [50000, 50500, 1],
-        [51000, 57000, 0],
+        [25000, 27190, 1],
+        [27190, 50000, 1],
+        [50000, 51190, 1],
+        [51500, 57500, 0],
         [62600, 63500, 2],
     ]
     # Speaker 0 had 3 s in the first piece, too little for a print, and gets one when enough speech is buffered.
@@ -527,7 +531,7 @@ def test_a_remembered_speaker_keeps_one_number_after_a_long_silence():
     assert len(extractor.calls) == 2
 
 
-def test_a_delayed_speaker_model_still_reads_whole_pieces():
+def test_a_delayed_speaker_model_still_reads_whole_steps():
     pytest.importorskip("numpy")
     from zirmeto.live_diarizer import LiveWindow
 
@@ -535,16 +539,16 @@ def test_a_delayed_speaker_model_still_reads_whole_pieces():
     window = LiveWindow("sys", lambda sample: sample * 1000 // 16000)
     feed(window, 12.5)
     assert drain_engine(engine, window)
-    feed(window, 25)  # Recognition kept the child busy: a piece and a half is waiting.
+    feed(window, 27.5)  # Recognition kept the child busy: more than a step is waiting.
     assert drain_engine(engine, window)
-    assert model.calls == [int(seconds * 16000) for seconds in (12.5, 25, 14.5)]
+    assert model.calls == [200000, live_speakers.MEMORY_READ_SAMPLES, 256000]
     assert model.memories == [None, None, 1]
-    assert window.saved_to == 25 * 16000 and window.ran_to == window.end
-    feed(window, 60)  # Longer than the buffer: the oldest audio is lost, and whole pieces start again after it.
+    assert window.saved_to == live_speakers.MEMORY_STEP_SAMPLES and window.ran_to == window.end
+    feed(window, 60)  # Longer than the buffer: the oldest audio is lost, and whole steps start again after it.
     first = window.start
     assert drain_engine(engine, window)
-    assert first > 25 * 16000 and window.saved_to == first + 25 * 16000
-    assert model.calls[3] == 25 * 16000 and model.memories[3:] == [1, 2]
+    assert first > 25 * 16000 and window.saved_to == first + live_speakers.MEMORY_STEP_SAMPLES
+    assert model.calls[3] == live_speakers.MEMORY_READ_SAMPLES and model.memories[3:] == [1, 2]
     assert window.ran_to == window.end
 
 
@@ -572,9 +576,7 @@ def test_speaker_memory_starts_over_with_a_restarted_track_and_survives_a_reload
     feed(window, 12.5)
     assert drain_engine(engine, window)
     diarizer.model = None  # Stop or a low-memory pause closed the model.
-    feed(window, 12.5)
-    assert drain_engine(engine, window)
-    feed(window, 12.5)
+    feed(window, 27.5)
     assert drain_engine(engine, window)
     feed(window, 12.5, start=window.end + 160000)
     assert drain_engine(engine, window)
@@ -583,17 +585,17 @@ def test_speaker_memory_starts_over_with_a_restarted_track_and_survives_a_reload
     assert speakers == [0, 0, 0, 1]  # Another track's speaker never takes a published number.
 
 
-def test_a_model_that_loads_with_the_first_window_still_saves_whole_pieces():
+def test_a_model_that_loads_with_the_first_window_still_saves_whole_steps():
     pytest.importorskip("numpy")
     from zirmeto.live_diarizer import LiveWindow
 
     engine, _events, model, diarizer, _extractor = remembering_engine([[turn(0, 9000, 0)]] * 3)
     diarizer.model = None
     window = LiveWindow("sys", lambda sample: sample * 1000 // 16000)
-    for seconds in (14, 11, 12.5):
+    for seconds in (14, 14, 12.5):
         feed(window, seconds)
         assert drain_engine(engine, window)
-    assert model.calls == [int(seconds * 16000) for seconds in (14, 25, 14.5)]
+    assert model.calls == [224000, live_speakers.MEMORY_READ_SAMPLES, 264000]
     assert model.memories == [None, None, 1]
 
 
@@ -716,6 +718,9 @@ def test_follow_loop_yields_between_live_calls(monkeypatch, interrupt):
 
         def live_window(self):
             return self.current
+
+        def diarization_stager(self):
+            return None
 
         def all_drained(self):
             return False
@@ -983,6 +988,9 @@ def test_follow_loop_runs_live_speakers_after_recognition_and_obeys_follow_live(
         def live_window(self):
             return self.window
 
+        def diarization_stager(self):
+            return None
+
         def all_drained(self):
             return False
 
@@ -1008,7 +1016,7 @@ def test_follow_loop_runs_live_speakers_after_recognition_and_obeys_follow_live(
             self.closed = False
             box["engine"] = self
 
-        def step(self, window):
+        def step(self, window, _stager):
             self.steps.append(box["follower"].pending)
             return False
 

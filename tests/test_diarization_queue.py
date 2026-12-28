@@ -77,6 +77,7 @@ def test_voice_publication_and_diarization_failures_preserve_words_and_capture(t
                     first=True,
                     final=True,
                     etaMinutes=0,
+                    method="followed",
                 )
             )
             return dict(
@@ -107,6 +108,7 @@ def test_voice_publication_and_diarization_failures_preserve_words_and_capture(t
             assert [w["speaker"] for w in body["items"]] == ["others~1", "others~2"]
             cache = json.loads((session.directory / "speaker-turns.json").read_bytes())
             assert cache["format"] == FORMAT and cache["model"] == MODEL_TAG and cache["groups"][0]["turns"] == turns
+            assert cache["groups"][0]["method"] == "followed"
             (meeting,) = LibraryScanner(tmp_path).scan().meetings
             assert meeting.speaker_names == ("Alice", "Speaker 2")
             assert meeting.speakers[0].provenance == "user"

@@ -2289,6 +2289,9 @@ class TranscriptionQueue:
                         turns=[],
                         final=False,
                     )
+                    if value.get("method") == "followed":
+                        # Found in steps while recording, not in one pass over the whole recording.
+                        turn_groups[group_id]["method"] = "followed"
                 group = turn_groups[group_id]
                 if len(group["turns"]) + len(value["turns"]) > 100000:
                     raise ValueError("Diarization turn limit exceeded")

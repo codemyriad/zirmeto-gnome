@@ -1,0 +1,388 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Speakers found in steps while recording, and every way back to the whole pass. No model, no clock, no sleeps."""
+
+from __future__ import annotations
+
+import json
+import struct
+from pathlib import Path
+
+import pytest
+
+np = pytest.importorskip("numpy")
+
+from fake_follow_worker import DeterministicDetector, DeterministicRecognizer  # noqa: E402
+
+from zirmeto import live_diarizer, session_follower, worker_diarization  # noqa: E402
+from zirmeto.followed_speakers import FollowedSpeakers  # noqa: E402
+from zirmeto.live_speakers import MEMORY_READ_SAMPLES, MEMORY_STEP_SAMPLES, RATE  # noqa: E402
+from zirmeto.recording_session import RecordingSession  # noqa: E402
+
+LOOK_AHEAD = MEMORY_READ_SAMPLES - MEMORY_STEP_SAMPLES
+# Who speaks when, in ms. Turns and short pauses cross the step edges at 24, 48, 72, 96, ... s.
+SPEECH = [
+    (0, 500, 9000),
+    (1, 9400, 23800),
+    (1, 24200, 30000),  # The pause around 24 s is shorter than 0.5 s: one turn.
+    (0, 47900, 55000),
+    (2, 60000, 100000),
+    (0, 71000, 72900),
+    (1, 119000, 121000),
+    (0, 130000, 199000),
+]
+TRACK = "track-system.wav"
+
+
+def pcm(first, last):
+    """Every 10 ms of audio holds its own number, so the model sees where a call starts."""
+    return ((np.arange(first, last) // 160) % 32000 + 1).astype("<i2").tobytes()
+
+
+def native_turns(first, last):
+    """SPEECH in [first, last) samples by the native rules, relative to *first*."""
+    joined = []
+    for speaker, start, end in SPEECH:
+        start, end = (min(max(ms - first // 16, 0), (last - first) // 16) for ms in (start, end))
+        before = next((turn for turn in reversed(joined) if turn["speaker"] == speaker), None)
+        if end <= start:
+            continue
+        if before is not None and start - before["endMs"] <= 500:
+            before["endMs"] = end
+        else:
+            joined.append(dict(speaker=speaker, startMs=start, endMs=end))
+    turns = [turn for turn in joined if turn["endMs"] - turn["startMs"] > 300]
+    return sorted(turns, key=lambda turn: (turn["startMs"], turn["endMs"], turn["speaker"]))
+
+
+class Model:
+    """Its memory is the sample up to which it has heard the track. Only live labels may leave a gap."""
+
+    remembers_speakers = True
+    seconds = 0.5
+
+    def __init__(self, *_args, threads=2):
+        self.threads = _args[2] if len(_args) > 2 else threads
+        self.steps = []  # (first, last) sample of each remembering call
+        self.whole = []  # samples of each whole pass
+        self.fail = False
+        self.closed = False
+
+    def infer_next(self, samples, memory=None):
+        first = (round(float(samples[0]) * 32768) - 1) * 160
+        assert memory is None or memory[0] <= first
+        if self.fail:
+            raise RuntimeError("Nemotron returned no result")
+        self.steps.append((first, first + len(samples)))
+        turns = native_turns(first, first + len(samples))
+        return dict(turns=turns, inferenceSeconds=self.seconds), [first + len(samples)]
+
+    def forget_look_ahead(self, memory):
+        return [memory[0] - LOOK_AHEAD]
+
+    def infer(self, samples, _notify):
+        self.whole.append(len(samples))
+        return dict(turns=native_turns(0, len(samples)), inferenceSeconds=1.0)
+
+    def close(self):
+        self.closed = True
+
+
+class Warm:
+    """The child's WarmDiarizer without files to check."""
+
+    def __init__(self, model):
+        self.model = model
+        self.taken = []
+
+    def warm(self, _options, **_kw):
+        return True
+
+    revalidate = warm
+
+    def take(self, _options, *, threads=None):
+        self.taken.append(threads)
+        model, self.model = self.model, None
+        return model if threads in (None, model.threads) else None
+
+    def close(self):
+        pass
+
+
+class Meeting:
+    """One 16 kHz system track, followed by the real SessionFollower and LiveSpeakerEngine."""
+
+    def __init__(self, tmp_path, monkeypatch):
+        self.scratch = tmp_path / "scratch"
+        self.scratch.mkdir()
+        self.options = dict(modelPath="m", runtimePath="r", scratch=str(self.scratch))
+        self.session = RecordingSession(tmp_path, "Followed", source="gnome")
+        self.session.add_track("system", None, "system", RATE, 1, filename=TRACK)
+        self.end = 0
+        self.events = []
+        self.model = Model()
+        self.loaded = []
+
+        def load(*args):
+            self.loaded.append(Model(*args))
+            return self.loaded[-1]
+
+        monkeypatch.setattr("zirmeto.nemotron.Nemotron", load)
+        monkeypatch.setattr(worker_diarization, "final_diarization_threads", lambda: 4)
+        self.follower = session_follower.SessionFollower(
+            self.session.directory,
+            DeterministicRecognizer("whistle"),
+            "whistle@" + "a" * 64,
+            DeterministicDetector(),
+            on_cache_entry=lambda _entry: None,
+            diarization_options=self.options,
+            live_speakers=True,
+        )
+        self.engine = live_diarizer.LiveSpeakerEngine(
+            lambda kind, **payload: self.events.append((kind, payload)),
+            "/rec",
+            diarizer=Warm(self.model),
+            diarization_options=self.options,
+        )
+        self.engine.diarizer_checked = True
+
+    def append(self, seconds):
+        for _ in range(round(seconds * 2)):
+            self.session.append("system", pcm(self.end, self.end + RATE // 2), self.end * 1000 / RATE)
+            self.end += RATE // 2
+        self.session.checkpoint()
+
+    def record(self, seconds):
+        """The follow loop: recognition first, then live speakers, one second at a time."""
+        for _ in range(round(seconds)):
+            self.append(1)
+            self.follow()
+
+    def follow(self):
+        self.follower.refresh()
+        while self.follower.step():
+            pass
+        while self.engine.step(self.follower.live_window(), self.follower.diarization_stager()):
+            pass
+
+    @property
+    def followed(self):
+        return self.follower.diarization_stager().speakers
+
+    def tracks(self):
+        track = dict(id=TRACK, path=str(self.session.directory / TRACK), offsetMs=0, speaker="others", kind="system")
+        return [dict(track, frames=self.end, sampleRate=RATE)]
+
+    def stop(self, *, tracks=None, **options):
+        """Export the staged file and run D24 in the same child. Returns (result, last message, calls after Stop)."""
+        store = self.follower.export_diarization_staged()
+        self.session.finish()
+        self.model.steps.clear()
+        messages = []
+        result = worker_diarization.run(
+            tracks or self.tracks(),
+            dict(self.options, **options),
+            lambda kind, **value: messages.append(value) if kind == "diarized" else None,
+            diarization_store=store,
+            warm_diarizer=Warm(self.model),
+        )
+        assert not store and not result["diagnostics"]
+        return result, messages[-1]
+
+
+@pytest.fixture
+def meeting(tmp_path, monkeypatch):
+    return Meeting(tmp_path, monkeypatch)
+
+
+def saved_steps(steps):
+    """The parts that whole steps keep, of calls that read a full look-ahead."""
+    return [(first, last - LOOK_AHEAD) for first, last in steps if last - first == MEMORY_READ_SAMPLES]
+
+
+@pytest.mark.parametrize("seconds", [28, 47, 52, 76, 125, 200])
+def test_after_stop_only_the_tail_is_left_and_the_turns_are_those_of_the_finished_file(meeting, seconds):
+    meeting.record(seconds)
+    position = meeting.followed.position
+    kept = saved_steps(meeting.model.steps)
+    # The steps cover the track from its start, each sample once, up to less than one step and its look-ahead.
+    assert [first for first, _last in kept] == list(range(0, position, MEMORY_STEP_SAMPLES))
+    assert kept[-1][1] == position > meeting.end - MEMORY_READ_SAMPLES - RATE
+    # One pass serves both: at most one more call labels the live lines in each step, and one at the start.
+    assert len(meeting.model.steps) <= 2 * len(kept) + 2
+
+    meeting.append(0.5)  # Audio that arrives at Stop, after the last staged block.
+    result, message = meeting.stop()
+    assert result["followedGroups"] == 1 and message["method"] == "followed" and result["warmModelReused"]
+    assert meeting.model.whole == [] and meeting.loaded == [] and meeting.model.closed
+    assert meeting.model.steps[0][0] == position and meeting.model.steps[-1][1] == meeting.end
+    assert len(meeting.model.steps) <= 2
+    # A short tail must not change the speed estimate for whole recordings.
+    assert result["realtimeFactor"] is None
+
+    stepped = FollowedSpeakers(0).finish(Model(), np.frombuffer(pcm(0, meeting.end), dtype="<i2").astype("<f4") / 32768)
+    assert message["turns"] == stepped == native_turns(0, meeting.end)
+
+
+def test_a_meeting_shorter_than_one_step_keeps_the_whole_pass(meeting):
+    meeting.record(27)
+    result, message = meeting.stop()
+    assert result["followedGroups"] == 0 and "method" not in message
+    # The live model has two threads, the whole pass four.
+    assert meeting.model.steps == [] and [model.whole for model in meeting.loaded] == [[meeting.end]]
+
+
+def test_speakers_shed_for_a_while_are_caught_up_from_the_staged_file(meeting):
+    meeting.record(30)
+    meeting.engine.set_allowed(False, False)
+    meeting.record(90)  # More than the live buffer holds.
+    assert meeting.followed.position == MEMORY_STEP_SAMPLES
+    calls = len(meeting.model.steps)
+    meeting.engine.set_allowed(True, False)
+    meeting.follow()
+    # The live labels come first and start at the newest audio, as without the staged file.
+    assert meeting.model.steps[calls][0] > 75 * RATE
+    assert meeting.followed.position == 4 * MEMORY_STEP_SAMPLES
+    assert meeting.followed.memory == [4 * MEMORY_STEP_SAMPLES]  # Its own, without the gap of the live labels.
+    meeting.record(30)
+    turns = [turn for kind, event in meeting.events if kind == "follow-speakers" for turn in event["turns"]]
+    assert turns == sorted(turns) and turns[-1][1] > meeting.end // 16 - 15000
+
+    result, message = meeting.stop()
+    assert result["followedGroups"] == 1 and len(meeting.model.steps) <= 2
+    assert message["turns"] == native_turns(0, meeting.end)
+
+
+def test_speakers_shed_until_stop_are_finished_after_it_with_all_threads(meeting):
+    meeting.record(30)
+    meeting.engine.set_allowed(False, False)
+    meeting.record(150)
+    result, message = meeting.stop()
+    assert result["followedGroups"] == 1 and message["turns"] == native_turns(0, meeting.end)
+    (final,) = meeting.loaded
+    assert final.threads == 4 and final.whole == [] and final.steps[0][0] == MEMORY_STEP_SAMPLES
+
+
+def test_slow_steps_are_left_for_after_stop(meeting):
+    meeting.model.seconds = 2.5
+    meeting.record(30)
+    meeting.engine.set_allowed(False, False)
+    meeting.record(60)
+    meeting.engine.set_allowed(True, False)
+    meeting.record(5)
+    assert meeting.followed.position == MEMORY_STEP_SAMPLES
+    result, message = meeting.stop()
+    assert result["followedGroups"] == 1 and message["turns"] == native_turns(0, meeting.end)
+
+
+@pytest.mark.parametrize(
+    "reason", ["import", "changed-audio", "two-groups", "step-fails", "bad-turns", "old-runtime", "look-ahead", "never"]
+)
+def test_the_whole_pass_runs_whenever_the_steps_cannot_be_trusted(meeting, monkeypatch, reason):
+    if reason == "look-ahead":
+
+        def unexpected(_memory):
+            raise ValueError("Unexpected queue")
+
+        meeting.model.forget_look_ahead = unexpected
+        # Without a dropped look-ahead the next live call goes on after it.
+        meeting.model.infer_next = lambda samples, memory=None: (dict(turns=[]), object())
+    if reason == "never":
+        meeting.engine.set_allowed(False, False)
+    meeting.record(60)
+    assert not meeting.engine.unavailable
+    tracks = meeting.tracks()
+    if reason == "import":
+        meeting.follower.close_diarization_staging()
+    elif reason == "changed-audio":
+        with (meeting.session.directory / TRACK).open("r+b") as stream:
+            stream.seek(44 + 2 * RATE)
+            stream.write(struct.pack("<h", 9) * 100)
+    elif reason == "two-groups":
+        tracks.append(dict(tracks[0], id="tab", speaker="track-tab", kind="tab"))
+    elif reason == "step-fails":
+        meeting.model.fail = True
+    elif reason == "bad-turns":
+        monkeypatch.setattr(FollowedSpeakers, "joined", lambda _self: [dict(speaker=0, startMs=5, endMs=1 << 40)])
+    elif reason == "old-runtime":
+        meeting.model.infer_next = None
+    result, message = meeting.stop(tracks=tracks)
+    assert result["followedGroups"] == 0 and "method" not in message
+    whole = meeting.model.whole + [length for model in meeting.loaded for length in model.whole]
+    assert whole == [meeting.end] * len(tracks)
+    assert message["turns"] == native_turns(0, meeting.end)
+
+
+def test_a_track_that_becomes_ineligible_or_starts_over_drops_its_steps(meeting):
+    meeting.record(30)
+    assert meeting.followed.position == MEMORY_STEP_SAMPLES
+    meeting.follower.tracks["system"].prefix_invalidated = True
+    assert meeting.follower.diarization_stager() is None
+    assert not meeting.follower.export_diarization_staged()
+
+
+def test_a_failed_catch_up_step_leaves_live_labels_alone(meeting):
+    meeting.record(30)
+    meeting.engine.set_allowed(False, False)
+    meeting.record(60)
+    meeting.engine.set_allowed(True, False)
+    stager = meeting.follower.diarization_stager()
+
+    def broken(*_args):
+        raise RuntimeError("step")
+
+    stager.speakers.step = broken
+    meeting.follow()
+    assert stager.speakers is None and not meeting.engine.unavailable
+    meeting.record(15)
+    assert meeting.events[-1][1]["turns"][-1][1] > 95000
+
+
+def test_reused_turns_keep_saying_how_they_were_found(meeting, tmp_path):
+    meeting.record(60)
+    _result, message = meeting.stop()
+    group = {key: message[key] for key in ("durationMs", "inputSHA256", "turns", "method")}
+    stored = tmp_path / "speaker-turns.json"
+    document = dict(format=worker_diarization.FORMAT, model=worker_diarization.MODEL_TAG)
+    stored.write_text(json.dumps(dict(document, params=worker_diarization.PARAMS, groups=[dict(group, id="others")])))
+    again = []
+    worker_diarization.run(
+        meeting.tracks(),
+        dict(meeting.options, storedTurnsPath=str(stored)),
+        lambda kind, **value: again.append(value) if kind == "diarized" else None,
+    )
+    assert again[-1]["reused"] and again[-1]["method"] == "followed" and again[-1]["turns"] == message["turns"]
+
+
+@pytest.mark.parametrize("calls", [1, 3, 5])
+def test_stop_during_a_native_step_keeps_that_step_whole(meeting, calls):
+    """The command waits in the pipe while the model runs; the loop reads it right after."""
+    meeting.append(130)
+
+    class Reader:
+        def try_readline(self, _timeout=0.0, **_kw):
+            return b'{"type": "follow-stop"}\n' if len(meeting.model.steps) == calls else None
+
+    store = {}
+    session_follower.run_follow_loop(
+        DeterministicRecognizer("whistle"),
+        Path("/nonexistent"),
+        dict(
+            directory=str(meeting.session.directory),
+            model="whistle@" + "a" * 64,
+            diarization=meeting.options,
+            liveSpeakers=dict(diarize=True, voiceprints=False),
+        ),
+        lambda *_args, **_kw: None,
+        reader=Reader(),
+        detector=DeterministicDetector(),
+        prefix_store={},
+        diarization_store=store,
+        warm_diarizer=Warm(meeting.model),
+    )
+    staged = store[(str(meeting.session.directory.resolve()), "system")]
+    kept = [(first, last) for first, last in saved_steps(meeting.model.steps) if last <= staged.speakers.position]
+    assert staged.speakers.position == MEMORY_STEP_SAMPLES * len(set(kept))
+    meeting.follower.export_diarization_staged = lambda: store
+    result, message = meeting.stop()
+    assert message["turns"] == native_turns(0, meeting.end)
+    assert result["followedGroups"] == int(staged.speakers.position > 0)
