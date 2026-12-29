@@ -95,9 +95,19 @@ def physical_cores(cpu_root=Path("/sys/devices/system/cpu")):
     return min(4, max(1, limit // 2))
 
 
+def _onnx_threads():
+    """The logical budget, but three threads once four CPUs are usable.
+
+    On four real cores, three threads finished about 23% sooner than two, also
+    beside a program that kept one core busy. Four were faster still on an idle
+    computer, but beside that program they took half as long again as two.
+    """
+    return max(recognition_threads(), min(3, available_cpus() - 1))
+
+
 def final_diarization_threads():
     """Bound CPU work when a finished recording needs a new speaker model."""
-    return min(4, physical_cores(), recognition_threads())
+    return min(4, physical_cores(), _onnx_threads())
 
 
 def parakeet_threads():
@@ -106,7 +116,7 @@ def parakeet_threads():
     With four cores and eight hardware threads, six threads were about 20%
     slower than four and used three quarters more processor time.
     """
-    return min(physical_cores(), recognition_threads())
+    return min(physical_cores(), _onnx_threads())
 
 
 def cohere_threads():
