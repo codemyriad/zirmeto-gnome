@@ -123,6 +123,7 @@ with tempfile.TemporaryDirectory() as temporary:
     for path in [one, archive]:
         files.append(Gio.File.new_for_path(str(path)))
     picker = SimpleNamespace(open_multiple_finish=lambda _result: files)
+    window.split.set_collapsed(True)
     with patch.object(archive_import, "preflight", held_preflight):
         app._on_open_chosen(picker, None)
         try:
@@ -134,6 +135,8 @@ with tempfile.TemporaryDirectory() as temporary:
             release.set()
         until(lambda: not window._opening_files and not window._pending_selection)
     assert len(window.snapshot.meetings) == 2 and not window._import_dialogs
+    assert window.split.get_show_content(), "A narrow window opens the last import"
+    window.split.set_collapsed(False)
     assert messages[-1] == " · ".join(
         [
             plural("import.summary.imported", 2),

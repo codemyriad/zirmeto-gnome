@@ -295,8 +295,13 @@ with tempfile.TemporaryDirectory() as temporary:
     assert sum(m.origin == "received" for m in window.snapshot.meetings) == initial_received + 1
     uppercase = incoming.with_suffix(".OPUS")
     shutil.copyfile(incoming, uppercase)
+    # In a narrow window the import opens its page, not only its row behind it.
+    window.split.set_collapsed(True)
+    window.split.set_show_content(False)
     window.open_file(Gio.File.new_for_path(str(uppercase)))
     until(lambda: not window._opening_files and not window._pending_selection)
+    assert window.split.get_show_content() and window.meeting_page.meeting.key == window.selected.key
+    window.split.set_collapsed(False)
     assert sum(m.origin == "received" for m in window.snapshot.meetings) == initial_received + 1
     failures = []
     toast = window.toast
