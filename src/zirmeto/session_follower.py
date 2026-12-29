@@ -1729,6 +1729,7 @@ def run_follow_loop(
 
     # D118 Tier 2: live speakers need the D24 model the app already enabled for this meeting.
     live_options = message.get("liveSpeakers") if isinstance(message.get("liveSpeakers"), dict) else None
+    whole_steps = live_options is not None and live_options.get("wholeSteps") is True
     engine = None
     if live_options is not None and diarization_options is not None and warm_diarizer is not None:
         from .live_diarizer import LiveSpeakerEngine
@@ -1741,6 +1742,7 @@ def run_follow_loop(
             voices=live_options.get("voices"),
             diarize=live_options.get("diarize", True) is not False,
             voiceprints=live_options.get("voiceprints", True) is not False,
+            whole_steps=whole_steps,
         )
         engine.diarizer_checked = retained
 
@@ -1785,9 +1787,9 @@ def run_follow_loop(
             or not follower.ready_for_diarizer_warm()
         ):
             return False
-        warm_attempted = True
         if engine is not None and engine.diarizer_checked:
             return False
+        warm_attempted = True
         from .speech_threads import final_diarization_threads
         from .worker_diarization import WarmDiarizer
 
@@ -1905,8 +1907,10 @@ def run_follow_loop(
 
             # Share one attempt with due windows. After capture and ASR drain,
             # prepare final D24 during publication even if speakers stayed off.
+            # With whole steps only, the engine loads the model when the first step is due.
             drained = follower.all_drained()
-            if (engine is None or engine.diarize or drained) and maybe_prewarm_diarizer(for_final=drained):
+            early = engine is None or (engine.diarize and not whole_steps)
+            if (early or drained) and maybe_prewarm_diarizer(for_final=drained):
                 continue
             if engine is not None:
                 try:

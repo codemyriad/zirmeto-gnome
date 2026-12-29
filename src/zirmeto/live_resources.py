@@ -56,8 +56,14 @@ INTERVAL = 2.0
 
 # D118 shedding ladder above live recognition (HARMONY §3.1): (min CPUs, pause/resume free
 # CPUs, pause/resume MemAvailable). Every threshold is above the rung below it.
-DIARIZE_MIN_CPUS = 6
+DIARIZE_MIN_CPUS = 4
 PAUSE_DIARIZE_FREE_CPUS, RESUME_DIARIZE_FREE_CPUS = 3.0, 4.0
+# With fewer CPUs than this, 4.0 free CPUs are never or hardly ever reached. There speakers start when everything
+# else leaves 3.25: on four CPUs it uses at most three quarters of one. They are shed below 2.5. Both limits stay
+# above recognition's, and the distance keeps a call's peaks from switching speakers on and off. The child then runs
+# whole steps only.
+ROOMY_CPUS = 6
+PAUSE_DIARIZE_FREE_CPUS_SMALL, RESUME_DIARIZE_FREE_CPUS_SMALL = 2.5, 3.25
 PAUSE_DIARIZE_MEMORY, RESUME_DIARIZE_MEMORY = 1280 * 1024 * 1024, 2048 * 1024 * 1024
 VOICEPRINT_MIN_CPUS = 6
 PAUSE_VOICEPRINT_FREE_CPUS, RESUME_VOICEPRINT_FREE_CPUS = 4.0, 5.0
@@ -347,11 +353,13 @@ class LiveTranscriptionGate:
         self.probe = probe
         self.clock = clock
         self.interval = float(interval)
+        # Whether live speakers may run only the steps that also serve the finished transcript.
+        self.whole_steps = self.cpus < ROOMY_CPUS
         self._speakers = _Rung(
             "speakers",
             DIARIZE_MIN_CPUS,
-            PAUSE_DIARIZE_FREE_CPUS,
-            RESUME_DIARIZE_FREE_CPUS,
+            PAUSE_DIARIZE_FREE_CPUS_SMALL if self.whole_steps else PAUSE_DIARIZE_FREE_CPUS,
+            RESUME_DIARIZE_FREE_CPUS_SMALL if self.whole_steps else RESUME_DIARIZE_FREE_CPUS,
             PAUSE_DIARIZE_MEMORY,
             RESUME_DIARIZE_MEMORY,
         )

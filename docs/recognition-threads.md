@@ -13,8 +13,9 @@ unavailable, the usable count falls back to one before applying the minimum.
 A Python CPU-count override remains an upper bound. Counts are sampled during
 worker setup, without restarting an active recognizer. Whistle's explicit
 `ZIRMETO_WHISTLE_THREADS` override remains 1–32. Silero stays at 1/1 threads;
-CAM++ stays at 2, and so does Nemotron during a recording; afterwards Nemotron
-gets up to four (see `diarization.md`). No model, decoder, audio or golden changes.
+CAM++ stays at 2, and so does Nemotron during a recording with six or more usable
+CPUs; otherwise Nemotron gets up to four (see `diarization.md`). No model, decoder,
+audio or golden changes.
 
 ## Live recording policy
 

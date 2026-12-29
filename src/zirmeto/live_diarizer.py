@@ -17,6 +17,10 @@ finished transcript (followed_speakers). Steps that the live labels missed, for
 example while speakers were shed, are read from the staged file when nothing
 else is due. Once these reach the live labels, one pass serves both again.
 
+On a computer with 4 or 5 CPUs the app asks for whole steps only: no calls for
+the live labels in between, the model is loaded when the first step is due, with
+the threads of the final pass, and steps end for this recording when they prove slow.
+
 Recognition always comes first: the engine runs only when the follower has no
 recognition work, and the app sheds prints, then speakers (HARMONY §3.1) with
 `follow-live`. Nothing here reads or writes capture files.
@@ -54,6 +58,11 @@ MAX_CHUNK_SAMPLES = MAX_WINDOW_MS * RATE // 1000
 
 # A slower step could still be running when the app stops waiting for the child at Stop (3 s).
 MAX_CATCH_UP_SECONDS = 2.0
+# With whole steps only, this many slower steps in a row end live speakers: each also holds up the live words. One
+# alone can be a passing load.
+MAX_SLOW_STEPS = 2
+# With whole steps only, the rest after a step that catches up, in step times.
+SMALL_CATCH_UP_REST = 3
 
 LOG = logging.getLogger(__name__)
 
@@ -67,6 +76,7 @@ class LiveWindow:
         self.window = int(window)
         self.hop = int(hop)
         self.keep = self.window
+        self.whole_steps = False
         self.saved_to = 0  # Track sample up to which the speaker memory is saved.
         self.generation = object()
         self.generation_start = 0
@@ -101,6 +111,8 @@ class LiveWindow:
             self.start += len(dropped)
 
     def due(self) -> bool:
+        if self.whole_steps:
+            return self.step_ready()
         fresh = self.end - self.ran_to
         if fresh <= 0 or self._length < MIN_WINDOW_SAMPLES:
             return False
@@ -111,8 +123,9 @@ class LiveWindow:
         wait = 0 if self.ended else PREFIX_BLOCK_SAMPLES
         return self.keep > self.window and self.end - self.saved_to >= MEMORY_READ_SAMPLES + wait
 
-    def remember(self) -> None:
+    def remember(self, whole_steps=False) -> None:
         """Read steps for a model that remembers speakers, instead of whole windows."""
+        self.whole_steps = whole_steps
         self.hop = MEMORY_HOP_SAMPLES
         self.keep = max(self.window, MEMORY_BUFFER_SAMPLES)
 
@@ -149,6 +162,7 @@ class LiveSpeakerEngine:
         extractor_factory=None,
         diarize=True,
         voiceprints=True,
+        whole_steps=False,
     ):
         self.emit = emit
         self.directory = directory
@@ -158,6 +172,9 @@ class LiveSpeakerEngine:
         self.extractor_factory = extractor_factory or _speaker_extractor
         self.diarize = bool(diarize)
         self.voiceprints = bool(voiceprints)
+        self.whole_steps = bool(whole_steps)
+        self.left_for_stop = False  # Set once when whole steps are of no use on this computer.
+        self._slow_steps = 0
         self.stitcher = WindowStitcher()
         self._memory = None  # What the model remembers of this track's speakers; never leaves the child.
         self._labels: deque = deque(maxlen=MAX_TURNS)  # Live turns of this track, to match speaker numbers in _rejoin.
@@ -207,12 +224,14 @@ class LiveSpeakerEngine:
             if generation is not None:
                 self._sequence += 1
                 self._announced = False
-        if not self.diarize or self.unavailable:
+        if not self.diarize or self.unavailable or self.left_for_stop:
             return False
         if window is None:
             return self._catch_up(None, stager, drained)
-        if _remembers(getattr(self.diarizer, "model", None)):
-            window.remember()
+        remembers = _remembers(getattr(self.diarizer, "model", None))
+        if self.whole_steps or remembers:
+            window.remember(self.whole_steps)
+        if remembers:
             self._rejoin(window, stager)
         if not window.due():
             return self._step_print(window) or self._catch_up(window, stager, drained)
@@ -224,13 +243,20 @@ class LiveSpeakerEngine:
             return False
         model = self.diarizer.model
         if not self.diarizer_checked or model is None:
-            if not self.diarizer.warm(self.diarization_options) or self.diarizer.model is None:
+            from .speech_threads import final_diarization_threads
+
+            # With whole steps only, Stop never has to load the model again for more threads.
+            threads = dict(threads=final_diarization_threads()) if self.whole_steps else {}
+            if not self.diarizer.warm(self.diarization_options, **threads) or self.diarizer.model is None:
                 self.unavailable = True
                 LOG.info("Live speakers unavailable: the diarization model could not be loaded")
             else:
                 self.diarizer_checked = True
             return True
         remembers = _remembers(model)
+        if self.whole_steps and not remembers:
+            self._leave_for_stop("this runtime cannot keep speakers between steps")
+            return True
         whole = remembers and window.step_ready()
         first, samples = window.piece() if remembers else window.samples()
         window.ran_to = first + len(samples)
@@ -242,12 +268,12 @@ class LiveSpeakerEngine:
                 staged = stager.read(followed.position, MEMORY_READ_SAMPLES) if followed is not None else None
                 result, memory = model.infer_next(samples if staged is None else staged, self._memory)
                 if whole:
-                    self.step_seconds = result.get("inferenceSeconds", 0.0)
                     saved = self._save(window, model, memory)
                     if staged is not None and saved:
                         followed.add(result, MEMORY_STEP_SAMPLES, self._memory)
                     elif followed is not None and not saved:
                         stager.speakers = None
+                    self._timed(result)
             else:
                 result = model.infer(samples)
         except Exception:
@@ -307,6 +333,20 @@ class LiveSpeakerEngine:
             self._queue_prints(first, window.end, window_start, rows)
         return True
 
+    def _timed(self, result) -> None:
+        """Note the time of a whole step."""
+        self.step_seconds = result.get("inferenceSeconds", 0.0)
+        self._slow_steps = self._slow_steps + 1 if self.step_seconds > MAX_CATCH_UP_SECONDS else 0
+        if self.whole_steps and self._slow_steps >= MAX_SLOW_STEPS:
+            self._leave_for_stop(f"a step takes {self.step_seconds:.1f} s")
+
+    def _leave_for_stop(self, reason) -> None:
+        """End live speakers and give the model's memory back. The steps so far still count after Stop."""
+        LOG.info("Speakers will be found after Stop: %s", reason)
+        self.left_for_stop = True
+        self.diarizer.close()
+        self.diarizer_checked = False  # The follow loop loads it again once the recording has ended.
+
     def _save(self, window, model, memory) -> bool:
         """Keep the memory after a whole step. False when it still holds the look-ahead."""
         try:
@@ -353,7 +393,8 @@ class LiveSpeakerEngine:
     def _catch_up(self, window, stager, drained) -> bool:
         """Read one staged step that the live labels did not read. Until _rejoin they keep their own memory.
 
-        While recording, rest after each step for as long as it took: the app cannot see this load.
+        While recording, rest after each step for as long as it took, or longer with few CPUs: the app cannot see
+        this load.
         """
         followed = stager.speakers if stager is not None else None
         model = self.diarizer.model if self.diarizer is not None and self.diarizer_checked else None
@@ -369,8 +410,9 @@ class LiveSpeakerEngine:
             samples = stager.read(followed.position, MEMORY_READ_SAMPLES)
             if samples is None:
                 return False
-            self.step_seconds = followed.step(model, samples).get("inferenceSeconds", 0.0)
-            self._catch_up_at = time.monotonic() + self.step_seconds
+            self._timed(followed.step(model, samples))
+            rest = self.step_seconds * (SMALL_CATCH_UP_REST if self.whole_steps else 1)
+            self._catch_up_at = time.monotonic() + rest
         except Exception:
             LOG.warning("Speakers will be found after Stop: following the recording failed", exc_info=True)
             stager.speakers = None

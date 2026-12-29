@@ -982,6 +982,45 @@ def test_a_weaker_later_print_never_takes_a_saved_name_from_a_better_match(follo
         queue.preempt_follower(drain=True, wait=True)
 
 
+@pytest.mark.parametrize(
+    "whole_steps, levels, timeout",
+    [
+        (True, [(True, False)], 7.0),
+        (True, [(False, False), (True, False), (False, False)], 7.0),  # A step can still run when speakers are shed.
+        (True, [(False, False)], 3.0),
+        (False, [(True, False)], 3.0),
+    ],
+)
+def test_stop_waits_longer_only_for_speaker_steps_on_few_cpus(follow_env, whole_steps, levels, timeout):
+    session, _bundle, make = follow_env
+    stops = []
+
+    class Client(LiveFollowClient):
+        def poll_follow_event(self, timeout=0.05):
+            if gate.levels:
+                return None
+            return super().poll_follow_event(timeout)
+
+        def stop_follow(self, *, timeout, **_kw):
+            stops.append(timeout)
+            return dict(type="follow-stopped")
+
+    gate = LadderGate(levels)
+    gate.whole_steps = whole_steps
+    queue = make(gate, diarization_models=FakeDiarizationModels())
+    queue.client_factory = Client
+    assert queue.follow_recording(session.directory)
+    with queue._idle:
+        assert queue._idle.wait_for(lambda: FollowClient.instances and FollowClient.instances[0].started, timeout=10)
+    client = FollowClient.instances[0]
+    assert client.replayed.wait(timeout=10)
+    queue.preempt_follower(drain=True, wait=True)
+    assert stops == [timeout]
+    assert client.live_options.get("wholeSteps", False) is whole_steps
+    # The queue gives up on the follower thread later than the child's time is over.
+    assert timeout < queue._follow_stop_timeout + 5.0
+
+
 def test_without_d24_the_child_gets_no_live_speakers(follow_env):
     session, _bundle, make = follow_env
     LiveFollowClient.events = []
