@@ -1,14 +1,17 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """D130: the uncapped recording projection, independent of GTK and the capture clock."""
 
+import itertools
 import time
 import timeit
 from statistics import median
 from types import SimpleNamespace
 
+import pytest
+
 from zirmeto.i18n import using_language
 from zirmeto.live_reading import LiveReading
-from zirmeto.live_transcript import LiveSegment, LiveTranscripts
+from zirmeto.live_transcript import JobLines, LiveSegment, LiveTranscripts
 from zirmeto.meeting_text import FollowRows, find_in_reading, live_markup, set_match_active
 from zirmeto.portable import Word
 from zirmeto.strings import text
@@ -148,3 +151,123 @@ def test_eleven_hours_are_searchable_with_near_linear_worker_cost():
     small = project(5000)
     large = project(10000)
     assert median(large) < 3.5 * median(small), (small, large)
+
+
+def timed(start, *values, length=200):
+    return [
+        dict(startMs=start + i * length, endMs=start + (i + 1) * length, text=value) for i, value in enumerate(values)
+    ]
+
+
+def job_lines(queue, now, changed=lambda: None):
+    return JobLines(queue.store, DIRECTORY, lambda: {DIRECTORY}, changed, clock=lambda: now[0])
+
+
+def test_the_job_adds_only_what_the_recording_did_not_show():
+    queue = source()
+    add(queue, 0, "Shall we start?", track="me", duration=1000)
+    add(queue, 5000, "Yes.", track="others", duration=1000)
+    before, _ = LiveReading().read(queue, DIRECTORY, "en")
+    job = job_lines(queue, [0])
+    # The same speech, recognised again: nothing is added, moved or shown twice.
+    job.add(timed(0, "Shall", "we", "start?"), "me", "microphone")
+    same, common = before.read(queue, DIRECTORY, "en")
+    assert same is before and common == 2
+    # Another track may speak at the same moment, and a segment may start inside a shown line.
+    job.add(timed(5000, "Go", "on"), "me", "microphone")
+    job.add(timed(5600, "Yes.", "I", "agree"), "others", "system")
+    job.finish()
+    after, common = before.read(queue, DIRECTORY, "en")
+    assert [turn.text for turn in after.turns] == ["Shall we start?", "Go on", "Yes.", "agree"]
+    assert after.turns[0] is before.turns[0] and [turn.start_ms for turn in after.turns] == [0, 5000, 5000, 6000]
+
+
+@pytest.mark.parametrize("repeated", [True, False])
+def test_words_on_both_sides_of_a_shown_line_stay_in_order(repeated):
+    queue = source()
+    add(queue, 1000, "not", track="me", duration=400)
+    add(queue, 3000, "this", track="me", duration=400)
+    add(queue, 2100, "Hm.", track="others", duration=100)  # Another track's line splits nothing.
+    job = job_lines(queue, [0])
+    words = {500: "do", 1050: "not", 2000: "approve", 2400: "of", 3050: "this", 4000: "today"}
+    if not repeated:
+        del words[1050], words[3050]
+    job.add([dict(startMs=at, endMs=at + 300, text=text) for at, text in words.items()], "me", "microphone")
+    job.finish()
+    reading, _ = LiveReading().read(queue, DIRECTORY, "en")
+    assert [(turn.start_ms, turn.end_ms, turn.text) for turn in reading.turns if turn.speaker == "me"] == [
+        (500, 800, "do"),
+        (1000, 1400, "not"),
+        (2000, 2700, "approve of"),
+        (3000, 3400, "this"),
+        (4000, 4300, "today"),
+    ]
+
+
+def test_job_lines_coalesce_until_due_and_name_the_voice_of_a_file():
+    queue = source()
+    now, changes = [0.0], []
+    job = job_lines(queue, now, lambda: changes.append(now[0]))
+    for start in (0, 1000, 2000):
+        job.add(timed(start, "\u4eca\u65e5", "\u306f"), "received", "original")
+    assert changes == [0.0]  # The first words at once, then at most one update a second.
+    now[0] = 1.0
+    job.show()  # A worker message without words is enough.
+    assert changes == [0.0, 1.0]
+    job.finish()
+    assert changes == [0.0, 1.0]
+    reading, _ = LiveReading().read(queue, DIRECTORY, "en")
+    assert [turn.text for turn in reading.turns] == ["\u4eca\u65e5\u306f"] * 3
+    assert [(s.id, s.name, s.provenance) for s in reading.speakers] == [("track-original", "Speaker 1", "unnamed")]
+
+
+def test_a_line_between_shown_ones_does_not_hold_back_the_end():
+    queue = source()
+    for i in range(1, 2001):
+        add(queue, i * 8000, "Shown", track="me")
+    now, updates = [0], []
+    job = job_lines(queue, now, lambda: updates.append(now[0]))
+    job.add(timed(0, "Early"), "me", "microphone")
+    for second in range(1, 41):
+        now[0] = second
+        job.add(timed((2000 + second) * 8000, "End"), "me", "microphone")
+        reading, _ = LiveReading().read(queue, DIRECTORY, "en")
+        assert reading.turns[-1].start_ms == (2000 + second) * 8000
+        # The early line moves at least 2,000 lines, so it is not due before 40 seconds.
+        assert reading.turns[0].text == "Shown"
+    now[0] = 41
+    job.show()
+    reading, _ = LiveReading().read(queue, DIRECTORY, "en")
+    assert reading.turns[0].text == "Early" and len(reading.turns) == 2041
+    assert updates == list(range(1, 42))
+
+
+def test_a_hundred_thousand_words_over_two_tracks_rebuild_a_bounded_number_of_lines():
+    # The second track goes between all lines of the first: a refresh per segment would
+    # rebuild about 12.5 million lines in total.
+    queue = source()
+    segments, words = 10000, 10
+    now, updates = [0], []
+    reading, rebuilt = LiveReading(), 0
+
+    def changed():
+        nonlocal reading, rebuilt
+        reading, common = reading.read(queue, DIRECTORY, "en")
+        rebuilt += len(reading.turns) - common
+        updates.append(now[0])
+
+    job = job_lines(queue, now, changed)
+    for track, kind in (("me", "microphone"), ("others", "system")):
+        for i in range(segments // 2):
+            now[0] += 1
+            job.add(timed(i * 8000, *["word"] * words), track, kind)
+    # The first track, all at the end, shows every segment at once.
+    assert updates[: segments // 2] == list(range(1, segments // 2 + 1))
+    # The second also grows while the job runs: no wait is longer than moving the whole first track.
+    waits = [after - before for before, after in itertools.pairwise(updates[segments // 2 - 1 :] + [now[0]])]
+    assert max(waits) <= segments // 2 // JobLines.MOVED_PER_SECOND + 1
+    assert len(reading.turns) > segments * 0.95
+    job.finish()
+    assert len(reading.turns) == segments and sum(len(t.text.split()) for t in reading.turns) == segments * words
+    assert [turn.index for turn in reading.turns] == list(range(segments))
+    assert rebuilt <= segments + JobLines.MOVED_PER_SECOND * now[0]

@@ -5,6 +5,8 @@ The session follower (D-1121) recognises each speech segment of the capture
 while it records and caches the raw recogniser output. This keeps what the
 recording view shows of it: one line per segment, at its session time, in
 session order, until Stop's transcription publishes the real transcript.
+D130: while that first transcription runs, it adds the words not shown yet: all
+of them when nothing was recognised while recording (`JobLines`).
 
 It is a preview, never a file: placement, presence filtering, speakers and
 voices all run after Stop on the one codepath that writes transcript.json.
@@ -22,12 +24,14 @@ from __future__ import annotations
 import heapq
 import itertools
 import threading
-from bisect import bisect_right
+import time
+from bisect import bisect_right, insort
 from collections import OrderedDict
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from .live_speakers import LiveSpeakers
+from .transcript import join_display
 
 # Recordings whose live transcript is kept at once (live, then saving, then
 # transcribing); older ones are dropped first.
@@ -201,3 +205,89 @@ class LiveTranscripts:
             doomed = {id(self._by_folder[key]) for key in keys if key in self._by_folder}
             for key in [key for key, value in self._by_folder.items() if id(value) in doomed]:
                 del self._by_folder[key]
+
+
+class JobLines:
+    """D130: shows the words of a meeting's first transcription as the job recognises them.
+
+    Lines the recording already showed stay as they are. A word inside one of them,
+    on the same track, is the same speech, so the job adds only the words between them.
+
+    Lines are shown at most once a second. Those at the end move none. A job
+    recognises one track after another, so a second track's lines go between those on
+    screen, and a reader rebuilds every line after the earliest new one. They wait
+    until a second has passed since the last such update for every `MOVED_PER_SECOND`
+    lines they move, so this work grows with the time the job takes, never with the
+    square of the transcript.
+    """
+
+    MOVED_PER_SECOND = 50
+
+    def __init__(self, live, directory, aliases, changed, *, clock=time.monotonic):
+        self._live, self._aliases, self._changed, self._clock = live, aliases, changed, clock
+        self._between: list[LiveSegment] = []
+        self._after: list[LiveSegment] = []
+        self._looked = None
+        self._moved = clock()
+        self._count = 0
+        shown = sorted(live.since(directory)[0])
+        self._starts = [line.session_ms for line in shown]
+        # Per track: the starts of the recording's lines, and the latest end up to each.
+        self._recorded: dict[str, tuple[list[int], list[int]]] = {}
+        for line in shown:
+            starts, ends = self._recorded.setdefault(line.track, ([], []))
+            starts.append(line.session_ms)
+            ends.append(max(line.session_ms + max(0, line.duration_ms), ends[-1] if ends else 0))
+
+    def _gap(self, track, word) -> int | None:
+        """Which gap between the recording's lines on this track the word is in; None inside a line."""
+        starts, ends = self._recorded.get(track, ((), ()))
+        middle = (word["startMs"] + word["endMs"]) / 2
+        index = bisect_right(starts, middle)
+        return None if index and middle <= ends[index - 1] else index
+
+    def add(self, words, track: str, kind: str, name: str = "") -> None:
+        # One result can span lines already shown. Its words on each side are separate lines.
+        gaps: dict[int, list[dict]] = {}
+        for word in words:
+            gap = self._gap(track, word)
+            if gap is not None:
+                gaps.setdefault(gap, []).append(word)
+        for missing in gaps.values():
+            start = min(word["startMs"] for word in missing)
+            duration = max(word["endMs"] for word in missing) - start
+            self._count += 1
+            text = join_display([word["text"] for word in missing])
+            waiting = self._between if self._starts and start < self._starts[-1] else self._after
+            waiting.append(LiveSegment(start, track, f"job:{self._count}", kind, text, duration, name))
+        self.show()
+
+    def show(self) -> None:
+        """Show the waiting lines that are due."""
+        if not self._between and not self._after:
+            return
+        now = self._clock()
+        if self._looked is not None and now - self._looked < 1:
+            return
+        self._looked = now
+        if self._between:
+            moved = len(self._starts) - bisect_right(self._starts, min(self._between).session_ms)
+            if moved <= self.MOVED_PER_SECOND * (now - self._moved):
+                self._moved = now
+                self._release(self._between)
+        self._release(self._after)
+
+    def finish(self) -> None:
+        """Show every waiting line."""
+        self._release(self._between)
+        self._release(self._after)
+
+    def _release(self, waiting) -> None:
+        if not waiting:
+            return
+        aliases = self._aliases()
+        for line in waiting:
+            self._live.add(aliases, line)
+            insort(self._starts, line.session_ms)
+        waiting.clear()
+        self._changed()

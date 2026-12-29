@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""D130: project the capture preview onto the ordinary virtualised reading surface.
+"""D130: project the live transcript onto the ordinary virtualised reading surface.
 
 Only the worker reads the live store and builds snapshots. A segment is one
 verbatim display item, with its real audio interval, never invented word times.

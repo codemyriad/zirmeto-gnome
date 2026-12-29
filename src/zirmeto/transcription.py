@@ -18,7 +18,7 @@ from pathlib import Path
 from . import cohere_model, recognition_cache, voices_logic
 from .library import LibraryScanner, library_root, meeting_id, track_identity, track_rows
 from .library_edits import mutation, transaction
-from .live_transcript import LiveSegment, LiveTranscripts, segment_text
+from .live_transcript import JobLines, LiveSegment, LiveTranscripts, segment_text
 from .meeting_store import atomic_json, read_metadata, saved_transcript, transcript_snapshot, update_metadata
 from .processing_speed import ProcessingSpeedStore
 from .storage_compat import META
@@ -667,7 +667,7 @@ class TranscriptionQueue:
         # D-1283: None runs the follower whenever it may (tests, tools); the app passes a
         # live_resources.LiveTranscriptionGate so it waits for, and pauses without, free room.
         self.resource_gate = resource_gate
-        # Called on the follower thread when a recording's live transcript grows.
+        # Called on the follower or job thread when a meeting's live transcript grows.
         self.live_changed = live_changed
         self.live = LiveTranscripts()
         self.completed = completed
@@ -1433,7 +1433,7 @@ class TranscriptionQueue:
             return path.absolute()
 
     def live_since(self, directory, cursor=None, limit=None):
-        """D-1283: the live partial transcript of a recording (see LiveTranscripts.since)."""
+        """D-1283: the live partial transcript of a meeting (see LiveTranscripts.since)."""
         return self.live.since(directory, cursor, limit)
 
     def live_speakers(self, directory, revision=None):
@@ -2176,6 +2176,17 @@ class TranscriptionQueue:
         replacement = job.get("replacingDefault") is True
         recognised_names = {}
         sources = {}
+        # D130: the first transcription of a published file shows its words as it goes. Words
+        # the file already holds (Resume after Stop) stay on screen until the commit, and
+        # without a published file the scanner reads the growing transcript.json itself.
+        lines = None
+        if meeting.published_file is not None and not replacement and not meeting.words:
+            lines = JobLines(
+                self.live,
+                directory,
+                lambda: {directory, *self._context_aliases()},
+                lambda: self.live_changed(directory),
+            )
 
         def advance_progress(
             *,
@@ -2248,6 +2259,8 @@ class TranscriptionQueue:
                 record_cache(value["cacheEntry"])
             msg_type = value["type"]
             if msg_type == "planning":
+                if lines is not None:
+                    lines.show()
                 advance_progress(
                     step="preparing",
                     fraction=0.04,
@@ -2263,6 +2276,8 @@ class TranscriptionQueue:
                 )
             elif msg_type == "recognised":
                 recognised_summary = value["summary"]
+                if lines is not None:
+                    lines.finish()
                 advance_progress(
                     step="speakers" if has_speaker_stage else "saving",
                     fraction=0.90 if has_speaker_stage else 0.96,
@@ -2336,6 +2351,13 @@ class TranscriptionQueue:
                 published = publisher.flush()
                 if published:
                     flush_cache()
+                if lines is not None:
+                    lines.add(
+                        value["words"],
+                        track.get("captureTrackId", track_id),
+                        track["kind"],
+                        track.get("participantName", ""),
+                    )
                 seg = value.get("segment")
                 if isinstance(seg, dict) and isinstance(seg.get("endSample"), int):
                     end_sample = max(0, seg["endSample"])
