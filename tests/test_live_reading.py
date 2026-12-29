@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """D130: the uncapped recording projection, independent of GTK and the capture clock."""
 
+import itertools
 import time
 import timeit
 from statistics import median
@@ -8,7 +9,7 @@ from types import SimpleNamespace
 
 from zirmeto.i18n import using_language
 from zirmeto.live_reading import LiveReading
-from zirmeto.live_transcript import LiveSegment, LiveTranscripts
+from zirmeto.live_transcript import JobLines, LiveSegment, LiveTranscripts
 from zirmeto.meeting_text import FollowRows, find_in_reading, live_markup, set_match_active
 from zirmeto.portable import Word
 from zirmeto.strings import text
@@ -148,3 +149,77 @@ def test_eleven_hours_are_searchable_with_near_linear_worker_cost():
     small = project(5000)
     large = project(10000)
     assert median(large) < 3.5 * median(small), (small, large)
+
+
+def timed(start, *values, length=200):
+    return [
+        dict(startMs=start + i * length, endMs=start + (i + 1) * length, text=value) for i, value in enumerate(values)
+    ]
+
+
+def job_lines(queue, changed=lambda: None):
+    """A job whose clock moves on by a second whenever it is read."""
+    ticks = itertools.count()
+    return JobLines(queue.store, DIRECTORY, lambda: {DIRECTORY}, changed, clock=lambda: next(ticks))
+
+
+def test_the_job_adds_only_what_the_recording_did_not_show():
+    queue = source()
+    add(queue, 0, "Shall we start?", track="me", duration=1000)
+    add(queue, 5000, "Yes.", track="others", duration=1000)
+    before, _ = LiveReading().read(queue, DIRECTORY, "en")
+    job = job_lines(queue)
+    # The same speech, recognised again: nothing is added, moved or shown twice.
+    job.add(timed(0, "Shall", "we", "start?"), "me", "microphone")
+    same, common = before.read(queue, DIRECTORY, "en")
+    assert same is before and common == 2
+    # Another track may speak at the same moment, and a segment may start inside a shown line.
+    job.add(timed(5000, "Go", "on"), "me", "microphone")
+    job.add(timed(5600, "Yes.", "I", "agree"), "others", "system")
+    job.release()
+    after, common = before.read(queue, DIRECTORY, "en")
+    assert [turn.text for turn in after.turns] == ["Shall we start?", "Go on", "Yes.", "agree"]
+    assert after.turns[0] is before.turns[0] and [turn.start_ms for turn in after.turns] == [0, 5000, 5000, 6000]
+
+
+def test_job_lines_coalesce_until_released_and_name_the_voice_of_a_file():
+    queue = source()
+    now, changes = [0.0], []
+    job = JobLines(queue.store, DIRECTORY, lambda: {DIRECTORY}, lambda: changes.append(now[0]), clock=lambda: now[0])
+    for start in (0, 1000, 2000):
+        job.add(timed(start, "\u4eca\u65e5", "\u306f"), "received", "original")
+    assert changes == [0.0]  # The first words at once, then at most one update a second.
+    now[0] = 1.0
+    job.add([], "received", "original")
+    assert changes == [0.0, 1.0]
+    job.release()
+    assert changes == [0.0, 1.0]
+    reading, _ = LiveReading().read(queue, DIRECTORY, "en")
+    assert [turn.text for turn in reading.turns] == ["\u4eca\u65e5\u306f"] * 3
+    assert [(s.id, s.name, s.provenance) for s in reading.speakers] == [("track-original", "Speaker 1", "unnamed")]
+
+
+def test_a_hundred_thousand_words_over_two_tracks_rebuild_a_bounded_number_of_lines():
+    # The second track goes between all lines of the first: a refresh per segment would
+    # rebuild about 12.5 million lines in total.
+    queue = source()
+    segments, words = 10000, 10
+    reading, rebuilt, updates = LiveReading(), 0, 0
+
+    def changed():
+        nonlocal reading, rebuilt, updates
+        reading, common = reading.read(queue, DIRECTORY, "en")
+        rebuilt += len(reading.turns) - common
+        updates += 1
+
+    job = job_lines(queue, changed)
+    for track, kind in (("me", "microphone"), ("others", "system")):
+        for i in range(segments // 2):
+            job.add(timed(i * 8000, *["word"] * words), track, kind)
+    appended = updates
+    job.release()
+    assert len(reading.turns) == segments and sum(len(t.text.split()) for t in reading.turns) == segments * words
+    assert [turn.index for turn in reading.turns] == list(range(segments))
+    assert rebuilt <= 9 * segments
+    # Lines at the end never wait for others.
+    assert appended >= segments // 2

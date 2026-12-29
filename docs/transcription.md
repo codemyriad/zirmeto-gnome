@@ -273,6 +273,8 @@ with a final snapshot on completion or cancellation. This bounds cumulative
 full-sidecar writes to roughly ten times the final word count rather than one
 whole transcript per segment. Recomputed resumed work does not replace a longer
 partial transcript until it catches up; a complete result can replace it.
+For a published recording, the open meeting shows the words so far from memory,
+not from these snapshots (see [Live reading and Find](exact-transcript.md#live-reading-and-find)).
 Metadata is rewritten only when ETA, speaker data or status actually changes.
 
 The Library preview bounds the legacy aside/overlap grouper to 32 speaker

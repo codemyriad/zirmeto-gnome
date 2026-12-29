@@ -1758,3 +1758,145 @@ def test_received_no_speech_replacement_restores_sidecar(tmp_path, outcome):
         assert LibraryScanner(root).scan().meetings[0].no_speech
     finally:
         queue.close()
+
+
+def _live_job(root, process):
+    """A queue whose job runs `process(notify, shown)`; `shown()` is what the open meeting and the Library read."""
+    from types import SimpleNamespace
+
+    from durable import Finished
+
+    from zirmeto.live_reading import LiveReading
+    from zirmeto.transcription import TranscriptionQueue
+
+    def process_tracks(tracks, send):
+        def words(start, text):
+            send(
+                dict(
+                    type="progress",
+                    trackId=tracks[0]["id"],
+                    trackOrder=0,
+                    language="en",
+                    etaMinutes=1,
+                    words=[dict(startMs=start, endMs=start + 10, text=text)],
+                )
+            )
+
+        process(words, lambda: send(dict(type="recognised", summary={}, etaMinutes=0)))
+        return dict(diagnostics=[])
+
+    client = SimpleNamespace(process_tracks=process_tracks, close=lambda: None, cancel=lambda: None)
+    client.start = lambda: client
+    finished = Finished()
+    queue = TranscriptionQueue(
+        lambda _: None, finished, root=root, bundle=root, client_factory=lambda *_args, **_kwargs: client
+    )
+
+    def shown():
+        (meeting,) = LibraryScanner(root).scan().meetings
+        live, _ = LiveReading().read(queue, meeting.directory, "en")
+        return [turn.text for turn in live.turns], [word.text for word in meeting.words], meeting
+
+    return queue, finished, shown
+
+
+@pytest.mark.parametrize("outcome", ["done", "failed"])
+@pytest.mark.parametrize("kind", ["recording", "followed", "restart", "synced", "import"])
+def test_first_transcription_shows_its_words_only_in_the_open_meeting(tmp_path, monkeypatch, kind, outcome):
+    from zirmeto.live_transcript import LiveSegment
+    from zirmeto.meeting_store import atomic_json, update_metadata
+    from zirmeto.received import import_received
+    from zirmeto.transcription import REFERENCE
+
+    sid, directory = simple_session(tmp_path, 0.1)
+    source = tmp_path / finalize.finalize(tmp_path, sid).name
+    root = tmp_path
+    if kind == "import":
+        root = tmp_path / "received"
+        directory = import_received(source, root).directory
+    elif kind == "synced":
+        # Only the file arrived, without its capture.
+        root = tmp_path / "synced"
+        root.mkdir()
+        shutil.copy(source, root)
+        directory = LibraryScanner(root).scan().meetings[0].directory
+    elif kind == "restart":
+        # A longer attempt that the last run of Zirmeto did not finish.
+        items = [dict(speaker="me", startMs=i, endMs=i, text="kept") for i in range(5)]
+        atomic_json(directory / "transcript.json", dict(_empty_body(), wordCount=5, items=items))
+        update_metadata(directory, transient=True, transcript=dict(status="running", reference=REFERENCE))
+    monkeypatch.setenv("ZIRMETO_LIBRARY_DIR", str(root))
+    seen = []
+
+    def process(words, recognised):
+        words(0, "Hello")
+        seen.append(shown())
+        if outcome == "failed":
+            raise OSError("The recogniser stopped")
+        words(20, "again")
+        recognised()
+        seen.append(shown())
+
+    queue, finished, shown = _live_job(root, process)
+    if kind == "followed":
+        # The recording showed the first line already: it stays, once.
+        queue.live.add([directory], LiveSegment(0, "microphone", "recorded", "microphone", "Hello", 10))
+    with closing(queue):
+        assert queue.enqueue(directory, resume=True)
+        finished.wait()
+        expected = [(["Hello"], []), (["Hello", "again"], [])]
+        if kind == "import":
+            # The scanner reads an import's growing snapshot, so the job shows nothing twice.
+            expected = [([], ["Hello"]), ([], ["Hello"])]
+        assert [row[:2] for row in seen] == (expected if outcome == "done" else expected[:1])
+        for _live, saved, meeting in seen:
+            assert meeting.transcript == "running"
+            assert saved or not (meeting.preview_turns or meeting.quote_line or meeting.turns or meeting.speakers)
+        live, saved, meeting = shown()
+        assert not live and meeting.transcript == outcome
+        assert saved == (["Hello", "again"] if outcome == "done" else [])
+
+
+def test_resume_after_stop_and_a_replacement_keep_the_saved_result_on_screen(tmp_path):
+    import threading
+
+    from durable import durable
+
+    sid, directory = simple_session(tmp_path, 0.1)
+    finalize.finalize(tmp_path, sid)
+    stopped, seen = threading.Event(), []
+
+    def stop(words, _recognised):
+        words(0, "Hello")
+        assert queue.stop(directory, stopped.set)
+        words(20, "again")
+
+    queue, finished, shown = _live_job(tmp_path, stop)
+    with closing(queue):
+        assert queue.enqueue(directory)
+        finished.wait()
+        durable(stopped, "the stopped state")
+        live, saved, meeting = shown()
+        assert (live, saved, meeting.transcript) == ([], ["Hello"], "none")
+
+    def resume(words, recognised):
+        words(0, "Hello")
+        words(20, "again")
+        recognised()
+        seen.append(shown())
+
+    queue, finished, shown = _live_job(tmp_path, resume)
+    with closing(queue):
+        assert queue.enqueue(directory)
+        finished.wait()
+        live, saved, meeting = seen[0]
+        assert (live, saved, meeting.transcript) == ([], ["Hello"], "running")
+        assert shown()[1] == ["Hello", "again"]
+
+    _publish_language(directory, "en", empty=True)
+    queue, finished, shown = _live_job(tmp_path, resume)
+    with closing(queue):
+        assert queue.enqueue(directory)
+        finished.wait()
+        live, saved, meeting = seen[1]
+        assert (live, saved, meeting.transcript) == ([], [], "running")

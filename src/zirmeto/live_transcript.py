@@ -5,6 +5,8 @@ The session follower (D-1121) recognises each speech segment of the capture
 while it records and caches the raw recogniser output. This keeps what the
 recording view shows of it: one line per segment, at its session time, in
 session order, until Stop's transcription publishes the real transcript.
+D130: while that first transcription runs, it adds the words not shown yet: all
+of them when nothing was recognised while recording (`JobLines`).
 
 It is a preview, never a file: placement, presence filtering, speakers and
 voices all run after Stop on the one codepath that writes transcript.json.
@@ -22,12 +24,14 @@ from __future__ import annotations
 import heapq
 import itertools
 import threading
-from bisect import bisect_right
+import time
+from bisect import bisect_right, insort
 from collections import OrderedDict
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from .live_speakers import LiveSpeakers
+from .transcript import join_display
 
 # Recordings whose live transcript is kept at once (live, then saving, then
 # transcribing); older ones are dropped first.
@@ -201,3 +205,62 @@ class LiveTranscripts:
             doomed = {id(self._by_folder[key]) for key in keys if key in self._by_folder}
             for key in [key for key, value in self._by_folder.items() if id(value) in doomed]:
                 del self._by_folder[key]
+
+
+class JobLines:
+    """D130: shows the words of a meeting's first transcription as the job recognises them.
+
+    Lines the recording already showed stay as they are. A word inside one of them,
+    on the same track, is the same speech, so the job adds only the words between them.
+
+    A job recognises one track after another, so a second track's lines go between
+    those on screen, and a reader rebuilds every line after the earliest new one.
+    Lines wait until they number at least an eighth of those they move: all rebuilds
+    together then stay within nine times the transcript. Lines at the end move none.
+    """
+
+    def __init__(self, live, directory, aliases, changed, *, clock=time.monotonic):
+        self._live, self._aliases, self._changed, self._clock = live, aliases, changed, clock
+        self._waiting: list[LiveSegment] = []
+        self._released = None
+        self._count = 0
+        shown = sorted(live.since(directory)[0])
+        self._starts = [line.session_ms for line in shown]
+        # Per track: the starts of the recording's lines, and the latest end up to each.
+        self._recorded: dict[str, tuple[list[int], list[int]]] = {}
+        for line in shown:
+            starts, ends = self._recorded.setdefault(line.track, ([], []))
+            starts.append(line.session_ms)
+            ends.append(max(line.session_ms + max(0, line.duration_ms), ends[-1] if ends else 0))
+
+    def _is_recorded(self, track, word) -> bool:
+        starts, ends = self._recorded.get(track, ((), ()))
+        middle = (word["startMs"] + word["endMs"]) / 2
+        index = bisect_right(starts, middle) - 1
+        return index >= 0 and middle <= ends[index]
+
+    def add(self, words, track: str, kind: str, name: str = "") -> None:
+        words = [word for word in words if not self._is_recorded(track, word)]
+        if words:
+            start = min(word["startMs"] for word in words)
+            duration = max(word["endMs"] for word in words) - start
+            self._count += 1
+            text = join_display([word["text"] for word in words])
+            self._waiting.append(LiveSegment(start, track, f"job:{self._count}", kind, text, duration, name))
+        if not self._waiting or self._released is not None and self._clock() - self._released < 1:
+            return
+        moved = len(self._starts) - bisect_right(self._starts, min(self._waiting).session_ms)
+        if moved <= 8 * len(self._waiting):
+            self.release()
+
+    def release(self) -> None:
+        """Show every waiting line."""
+        if not self._waiting:
+            return
+        aliases = self._aliases()
+        for line in self._waiting:
+            self._live.add(aliases, line)
+            insort(self._starts, line.session_ms)
+        self._waiting.clear()
+        self._released = self._clock()
+        self._changed()
