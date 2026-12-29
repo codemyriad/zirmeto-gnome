@@ -14,6 +14,7 @@ import struct
 import threading
 import time
 import uuid
+import weakref
 
 from zirmeto.browser_service import BrowserService, connect, read_packet, request, send_packet
 from zirmeto.call_history import CallHistory
@@ -71,6 +72,7 @@ def serve_private(tmp_path):
     )
     browser.history_path = history
     browser.path = tmp_path / "broker/browser.sock"
+    browser.earlier_threads = set(threading.enumerate())
     ready = threading.Event()
     worker = threading.Thread(target=browser.serve, args=(browser.path, ready), daemon=True)
     worker.start()
@@ -82,14 +84,27 @@ def close_private(browser, worker):
     browser.close()
     worker.join(BOUND)
     assert not worker.is_alive(), "The private browser service did not exit"
+    # An audio link the test left open would end only when Python collects it,
+    # and the service would then log its loss during some later test.
+    for audio in list(Audio.instances):
+        if audio.path == browser.path:
+            audio.close()
+    for thread in set(threading.enumerate()) - browser.earlier_threads:
+        if thread.name == "ct-brw-conn":
+            thread.join(BOUND)
+            assert not thread.is_alive(), "A connection outlived the private browser service"
 
 
 class Audio:
     """One recording's audio link, as the thin audio host relays it."""
 
+    instances = weakref.WeakSet()
+
     def __init__(self, path, start):
+        self.path = path
         self.connection = connect(path, timeout=BOUND)
         self.stream = self.connection.makefile("rwb")
+        self.instances.add(self)
         send_packet(self.stream, dict(role="audio"))
         self.capture_id = start.get("captureId")  # None: the popup's whole-tab Start
         self.started = self.send(start)

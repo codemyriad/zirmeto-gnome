@@ -1168,6 +1168,23 @@ def test_a_resume_for_an_unknown_recording_is_refused_and_opens_nothing(service)
     refused.close()
 
 
+def test_a_link_left_open_ends_with_the_private_service(tmp_path):
+    """Otherwise the service logs its loss whenever Python collects the link,
+    which failed another file's test that allows no warnings."""
+    from browser_fixture import close_private, serve_private
+
+    browser, worker = serve_private(tmp_path)
+    before = browser.earlier_threads
+    # The popup's whole-tab Start needs no companion.
+    whole_tab = dict(type="start", version=1, title="Meeting", features=[], callGeneration="doc-1")
+    audio = Audio(browser.path, whole_tab)
+    try:
+        assert audio.started["type"] == "started"
+    finally:
+        close_private(browser, worker)
+    assert not [t for t in set(threading.enumerate()) - before if t.name == "ct-brw-conn"]
+
+
 def test_the_control_link_dropping_stops_nothing(service):
     automatic(service)
     companion = Companion(service.path)
