@@ -182,3 +182,10 @@ def test_a_long_block_ends_only_after_a_whole_sentence(ending, closes):
     words = [w("a", i * 400, i * 400 + 400, text) for i, text in enumerate(texts)]
     first = readable_blocks(words, [], lambda *_: False)[0]
     assert len(first) == (96 if closes else 126)
+
+
+@pytest.mark.parametrize("pause, closes", [(2199, False), (2200, True)])
+def test_a_long_block_ends_at_a_pause_without_a_sentence_end(pause, closes):
+    words = [w("a", i * 400 + pause * (i >= 96), i * 400 + 400 + pause * (i >= 96), "word") for i in range(126)]
+    first = readable_blocks(words, [], lambda *_: False)[0]
+    assert len(first) == (96 if closes else 126)

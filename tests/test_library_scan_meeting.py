@@ -239,3 +239,17 @@ def test_queueing_a_meeting_reads_no_other_published_file(library, reads):
     assert reads == [inode]
     with pytest.raises(ValueError):
         _current_meeting(library.targets["unknown meeting"])
+
+
+def test_one_meeting_reads_no_other_session_folder(library, monkeypatch):
+    folders = []
+    original = LibraryScanner._read
+
+    def counted(self, fd, directory, *rest):
+        folders.append(directory.name)
+        return original(self, fd, directory, *rest)
+
+    monkeypatch.setattr(LibraryScanner, "_read", counted)
+    directory = library.targets["published"]
+    assert LibraryScanner(library.root).scan_meeting(directory) is not None
+    assert folders == [directory.name]
