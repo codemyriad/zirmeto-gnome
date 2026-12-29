@@ -25,6 +25,7 @@ from zirmeto.library_window import LibraryWindow  # noqa: E402
 class FakeWidget:
     def __init__(self):
         self.children, self.selected_row, self.label, self.visible_name = [], None, "", "loading"
+        self.show_content = False
 
     def get_label(self):
         return self.label
@@ -56,10 +57,13 @@ class FakeWidget:
     def get_selected_row(self):
         return self.selected_row
 
+    def set_show_content(self, value):
+        self.show_content = value
+
     def ignore(self, *_args):
         pass
 
-    set_visible = set_spinning = handler_block = handler_unblock = set_show_content = ignore
+    set_visible = set_spinning = handler_block = handler_unblock = ignore
 
 
 def make_window():
@@ -107,6 +111,7 @@ def make_window():
         set_date_dialog=None,
         _pending_selection=None,
         _unscanned_imports={},
+        _import_to_open=None,
         _fresh_imports=set(),
         _import_dialogs=SimpleNamespace(discard=lambda _dialog: None),
         _opening_files=0,
@@ -136,7 +141,7 @@ def make_window():
         _refresh_export=lambda: None,
         _recording_line=lambda _recorder: None,
         _stop_playback=lambda **_kwargs: None,
-        _close_right_meeting=lambda **_kwargs: None,
+        _close_right_meeting=lambda **_kwargs: window.split.set_show_content(False),
         _ensure_player=lambda *_args, **_kwargs: True,
         _day_heading=lambda _title: FakeWidget(),
         _failed_import_row=lambda *_: FakeWidget(),
@@ -249,6 +254,37 @@ def test_batch_import_waits_for_a_later_scan_without_opening_another_meeting(tmp
     assert window._pending_selection == "Imported" and window.opened == []
     scanned(window, window.monitor.scan_started, newest, saved(tmp_path, "Other", 6), imported)
     assert window.selected is imported and window._pending_selection is None
+
+
+def test_a_failed_scan_reopens_the_new_import_when_the_library_is_back(tmp_path):
+    window = make_window()
+    newest, imported = saved(tmp_path, "Newest"), saved(tmp_path, "Imported", 5)
+    before = time.monotonic()
+    finished(window, imported)
+    for _ in range(2):
+        scanned(window, before, unavailable=True)
+        assert window.selected is None and not window.split.show_content
+    scanned(window, time.monotonic(), newest, imported)
+    assert window.selected is imported and window.split.show_content and set(window.opened) == {"Imported"}
+
+
+@pytest.mark.parametrize("kind", ["new", "duplicate", "batch"])
+def test_an_import_opens_its_page_in_a_narrow_window_once(tmp_path, kind):
+    window = make_window()
+    newest, imported = saved(tmp_path, "Newest"), saved(tmp_path, "Imported", 5)
+    scanned(window, time.monotonic(), newest)
+    assert window.selected is newest and not window.split.show_content, "A default selection stays in the list"
+    if kind == "batch":
+        batch_finished(window, total=1, imported=1, last_key="Imported")
+    else:
+        finished(window, imported, added=kind == "new")
+    assert window.split.show_content == (kind == "new")
+    scanned(window, time.monotonic(), newest, imported)
+    assert window.selected is imported and window.split.show_content
+    # Back in the list, the next scan does not open it again.
+    window.split.set_show_content(False)
+    scanned(window, time.monotonic(), newest, imported)
+    assert not window.split.show_content
 
 
 def test_a_later_scan_without_the_import_stops_waiting(tmp_path):

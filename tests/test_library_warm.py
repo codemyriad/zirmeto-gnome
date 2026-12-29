@@ -218,6 +218,7 @@ def test_capture_activity_before_first_scan_does_not_trigger_observers_or_clear_
         _pending_recording=None,
         _pending_selection=None,
         _unscanned_imports={},
+        _import_to_open=None,
         _opening_files=0,
         _active_imports={},
         _import_row_widgets=[],

@@ -99,7 +99,7 @@ class ImportDialog(Adw.Dialog):
         if result.last_key:
             if self.window.meeting_page or self.window.search_page:
                 self.window.back_to_library()
-            self.window._pending_selection = result.last_key
+            self.window._pending_selection = self.window._import_to_open = result.last_key
             self.window._unscanned_imports.setdefault(result.last_key, (None, time.monotonic()))
             self.window.monitor.refresh_now()
         self.window.toast(import_feedback.summary(result))

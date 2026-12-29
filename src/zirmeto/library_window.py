@@ -124,6 +124,7 @@ class LibraryWindow(Adw.ApplicationWindow):
         self._pending_selection = None
         # Imports no shown scan can contain yet: key -> (meeting to show meanwhile or None, time it finished).
         self._unscanned_imports = {}
+        self._import_to_open = None  # A finished import whose page also opens in a narrow window.
         # L-57: meetings newly copied into the Library in this session that have
         # not yet shown their one-time "Imported from …" notice.
         self._fresh_imports = set()
@@ -723,7 +724,11 @@ class LibraryWindow(Adw.ApplicationWindow):
         self._awaiting_first_scan = False
         started = self.monitor.scan_started
         self.get_application().meeting_trash.scanned(snapshot, started)
-        if not snapshot.unavailable:
+        if snapshot.unavailable:
+            if self.selected is not None and self.selected.key in self._unscanned_imports:
+                # The failed scan closes the new import. Open it again when the Library is back.
+                self._pending_selection = self._import_to_open = self.selected.key
+        else:
             # A scan that started before an import finished neither drops nor replaces its row.
             self._unscanned_imports = {k: v for k, v in self._unscanned_imports.items() if v[1] >= started}
             snapshot = _with_meetings(snapshot, [m for m, _ in self._unscanned_imports.values() if m is not None])
@@ -2360,7 +2365,7 @@ class LibraryWindow(Adw.ApplicationWindow):
             and not awaiting_import
             and not any(m.key == self._pending_selection for m in snapshot.meetings)
         ):
-            self._pending_selection = None
+            self._pending_selection = self._import_to_open = None
         active_imports = LibraryWindow._active_import_list(self)
         import_cards = bool(active_imports or LibraryWindow._failed_import_list(self))
         pending_row = any(m.key == self._pending_selection for m in snapshot.meetings)
@@ -2681,6 +2686,9 @@ class LibraryWindow(Adw.ApplicationWindow):
         meeting = row.meeting
         if not self._updating_rows_selection:
             self._pending_selection = None  # The user's choice wins over a finished import.
+        reveal = not self._updating_rows_selection or meeting.key == self._import_to_open
+        if reveal:
+            self._import_to_open = None
         if not self._external_meeting and not self.search_page:
             was_recording = bool(self.recording_controls)
             if self._preview_key != meeting.key:
@@ -2707,7 +2715,7 @@ class LibraryWindow(Adw.ApplicationWindow):
                     self._show_right_meeting(meeting, rebind_player=True)
                 else:
                     self._show_right_meeting(meeting)
-                if not self._updating_rows_selection:
+                if reveal:
                     self.split.set_show_content(True)
                 if was_recording and not self._updating_rows_selection:
                     update_live = getattr(self, "_update_live", None)
@@ -2965,7 +2973,7 @@ class LibraryWindow(Adw.ApplicationWindow):
         if self._preview_key != meeting.key or self._loaded_key != meeting.key:
             self._stop_playback()
         self._external_meeting = False
-        self._pending_selection = None
+        self._pending_selection = self._import_to_open = None
         self._preview_key = meeting.key
         self.selected = meeting
         row = self._row_by_key.get(meeting.key)
@@ -3161,7 +3169,7 @@ class LibraryWindow(Adw.ApplicationWindow):
                 if self.meeting_page or self.search_page:
                     self.back_to_library()
                 new = bool(added and added[0])
-                self._pending_selection = meeting.key
+                self._pending_selection = self._import_to_open = meeting.key
                 self._unscanned_imports.setdefault(meeting.key, (meeting if new else None, time.monotonic()))
                 if new:
                     self._fresh_imports.add(meeting.key)

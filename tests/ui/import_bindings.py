@@ -35,6 +35,7 @@ def shell():
         _opening_files=0,
         _import_dialogs=set(),
         _unscanned_imports={},
+        _import_to_open=None,
         _import_executor=HeldExecutor(),
         meeting_page=None,
         recording_controls=None,
