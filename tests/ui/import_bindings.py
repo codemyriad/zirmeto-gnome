@@ -34,6 +34,7 @@ def shell():
         monitor=SimpleNamespace(_closed=False, refresh_now=lambda: refreshes.append(True)),
         _opening_files=0,
         _import_dialogs=set(),
+        _unscanned_imports={},
         _import_executor=HeldExecutor(),
         meeting_page=None,
         recording_controls=None,

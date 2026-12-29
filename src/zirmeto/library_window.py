@@ -37,6 +37,17 @@ def label(value, *classes, **kwargs):
     return Gtk.Label(label=value, css_classes=list(classes), **kwargs)
 
 
+def _with_meetings(snapshot, newer):
+    if not newer:
+        return snapshot
+    meetings = {row.key: row for row in (*snapshot.meetings, *newer)}
+    return replace(
+        snapshot,
+        meetings=tuple(sorted(meetings.values(), key=_sort)),
+        directories=tuple(sorted(set(snapshot.directories) | {m.directory for m in newer})),
+    )
+
+
 def vertical(spacing=0, **kwargs):
     return Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=spacing, **kwargs)
 
@@ -111,6 +122,8 @@ class LibraryWindow(Adw.ApplicationWindow):
         self.rename_dialog = None
         self.set_date_dialog = None
         self._pending_selection = None
+        # Imports no shown scan can contain yet: key -> (meeting to show meanwhile or None, time it finished).
+        self._unscanned_imports = {}
         # L-57: meetings newly copied into the Library in this session that have
         # not yet shown their one-time "Imported from …" notice.
         self._fresh_imports = set()
@@ -708,8 +721,13 @@ class LibraryWindow(Adw.ApplicationWindow):
         if hasattr(self, "_stars"):
             LibraryWindow._ensure_star_store(self)
         self._awaiting_first_scan = False
+        started = self.monitor.scan_started
+        self.get_application().meeting_trash.scanned(snapshot, started)
+        if not snapshot.unavailable:
+            # A scan that started before an import finished neither drops nor replaces its row.
+            self._unscanned_imports = {k: v for k, v in self._unscanned_imports.items() if v[1] >= started}
+            snapshot = _with_meetings(snapshot, [m for m, _ in self._unscanned_imports.values() if m is not None])
         self._source_snapshot = snapshot
-        self.get_application().meeting_trash.scanned(snapshot, self.monitor.scan_started)
         self._updated(snapshot)
 
     def _draw_warm(self, warm):
@@ -741,14 +759,7 @@ class LibraryWindow(Adw.ApplicationWindow):
         # A direct Open result is a newer observation than the cached scan.
         # Promote it before opening its page so activity/trash reprojection
         # cannot restore older metadata while the next full scan is pending.
-        source = self._source_snapshot or self.snapshot or LibrarySnapshot()
-        meetings = {row.key: row for row in source.meetings}
-        meetings[meeting.key] = meeting
-        source = replace(
-            source,
-            meetings=tuple(sorted(meetings.values(), key=_sort)),
-            directories=tuple(sorted(set(source.directories) | {meeting.directory})),
-        )
+        source = _with_meetings(self._source_snapshot or self.snapshot or LibrarySnapshot(), [meeting])
         self._source_snapshot = source
         self._updated(source)
 
@@ -2341,10 +2352,12 @@ class LibraryWindow(Adw.ApplicationWindow):
         self.received_hint.set_visible(
             bool(snapshot.meetings) and all(m.origin == "received" for m in snapshot.meetings)
         )
+        awaiting_import = self._pending_selection in self._unscanned_imports
         if (
             self._pending_selection
             and fresh_scan
             and not self._opening_files
+            and not awaiting_import
             and not any(m.key == self._pending_selection for m in snapshot.meetings)
         ):
             self._pending_selection = None
@@ -2482,7 +2495,8 @@ class LibraryWindow(Adw.ApplicationWindow):
             LibraryWindow._sync_import_rows(self, active_imports)
             default_row = None
             if (selected is not None or old is not None or not was_library) and self._row_by_key:
-                default_row = None if selected is not None else LibraryWindow._default_row(self)
+                # An awaited import opens next: do not open another meeting first.
+                default_row = None if selected is not None or awaiting_import else LibraryWindow._default_row(self)
                 self.rows.select_row(selected or default_row)
             else:
                 self.rows.select_row(None)
@@ -2665,6 +2679,8 @@ class LibraryWindow(Adw.ApplicationWindow):
             self._refresh_export()
             return
         meeting = row.meeting
+        if not self._updating_rows_selection:
+            self._pending_selection = None  # The user's choice wins over a finished import.
         if not self._external_meeting and not self.search_page:
             was_recording = bool(self.recording_controls)
             if self._preview_key != meeting.key:
@@ -2949,6 +2965,7 @@ class LibraryWindow(Adw.ApplicationWindow):
         if self._preview_key != meeting.key or self._loaded_key != meeting.key:
             self._stop_playback()
         self._external_meeting = False
+        self._pending_selection = None
         self._preview_key = meeting.key
         self.selected = meeting
         row = self._row_by_key.get(meeting.key)
@@ -3143,9 +3160,14 @@ class LibraryWindow(Adw.ApplicationWindow):
             if imported:
                 if self.meeting_page or self.search_page:
                     self.back_to_library()
-                if added and added[0]:
-                    self._fresh_imports.add(meeting.key)
+                new = bool(added and added[0])
                 self._pending_selection = meeting.key
+                self._unscanned_imports.setdefault(meeting.key, (meeting if new else None, time.monotonic()))
+                if new:
+                    self._fresh_imports.add(meeting.key)
+                    self._library_loaded(meeting)
+                elif self._source_snapshot is not None:
+                    self._updated(self._source_snapshot)  # A duplicate may already have its row.
                 self.monitor.refresh_now()
             else:
                 from .library_location import owned_directory

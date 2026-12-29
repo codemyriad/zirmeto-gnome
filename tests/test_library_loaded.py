@@ -104,7 +104,12 @@ def test_real_direct_open_survives_an_unrelated_incremental_monitor_scan(
     original = monitor.scanner.scan(changed_directories=None if already_scanned else {other.directory})
     delivered, opened, increments = [], [], []
     window = SimpleNamespace(
-        monitor=monitor, _source_snapshot=original, snapshot=original, _opening_files=0, meeting_page=None
+        monitor=monitor,
+        _source_snapshot=original,
+        snapshot=original,
+        _opening_files=0,
+        _unscanned_imports={},
+        meeting_page=None,
     )
     window.get_application = lambda: SimpleNamespace(meeting_trash=SimpleNamespace(scanned=lambda *_: None))
 
@@ -289,6 +294,7 @@ def test_stop_updates_live_row_in_place_without_rebuilding_unrelated_5000_rows(t
         set_date_dialog=None,
         _pending_recording=None,
         _pending_selection=None,
+        _unscanned_imports={},
         _opening_files=0,
         _active_imports={},
         _import_row_widgets=[],

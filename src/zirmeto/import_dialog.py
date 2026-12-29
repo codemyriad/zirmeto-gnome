@@ -2,6 +2,7 @@
 """D96 batch progress; dedicated serial worker keeps the Library monitor free."""
 
 import logging
+import time
 from concurrent.futures import CancelledError
 from dataclasses import replace
 from threading import Event
@@ -99,6 +100,7 @@ class ImportDialog(Adw.Dialog):
             if self.window.meeting_page or self.window.search_page:
                 self.window.back_to_library()
             self.window._pending_selection = result.last_key
+            self.window._unscanned_imports.setdefault(result.last_key, (None, time.monotonic()))
             self.window.monitor.refresh_now()
         self.window.toast(import_feedback.summary(result))
         return GLib.SOURCE_REMOVE
