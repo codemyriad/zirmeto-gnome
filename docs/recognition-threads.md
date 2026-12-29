@@ -1,7 +1,10 @@
 # D92: recognition thread headroom
 
-Parakeet and the Whistle default use
+The Whistle default uses
 `min(8, max(2, usable_cpus - 2))`: logical CPUs, not physical cores.
+Parakeet and the speaker step use the same count, but three threads when four
+CPUs are usable, and never more threads than physical cores (see "Four usable
+CPUs" below).
 After review, the coordinator approved clamping the reported `os.cpu_count()`
 by the process affinity and every visible cgroup-v2 `cpu.max` quota along its
 process path and ancestors. Fractional quota capacity is rounded down to whole
@@ -10,7 +13,8 @@ unavailable, the usable count falls back to one before applying the minimum.
 A Python CPU-count override remains an upper bound. Counts are sampled during
 worker setup, without restarting an active recognizer. Whistle's explicit
 `ZIRMETO_WHISTLE_THREADS` override remains 1–32. Silero stays at 1/1 threads;
-Nemotron and CAM++ stay at 2. No model, decoder, audio or golden changes.
+CAM++ stays at 2, and so does Nemotron during a recording; afterwards Nemotron
+gets up to four (see `diarization.md`). No model, decoder, audio or golden changes.
 
 ## Live recording policy
 
@@ -89,6 +93,30 @@ Machine-readable receipts are in `evidence/d92-recognition-threads.json`.
 arguments, logical-count boundaries/fallback, Whistle override/rejection,
 priority inheritance/permission failure, and isolated direct worker bootstrap.
 Source CI Ruff check/format and diff checks passed. No golden files changed.
+
+## Four usable CPUs (2026-12-29)
+
+On a computer with four CPUs and no second hardware thread per core, the formula
+gave two threads. Parakeet and the speaker step were timed with two, three and
+four, on GitHub-hosted runners with four Arm cores. The app itself supports only
+x86-64, so this shows the effect of the thread count, not the speed of a real
+computer. The recording was 501 seconds of synthetic audio: one public 41-second
+clip with two readers, repeated twelve times. Medians of three runs, in seconds:
+
+| Threads | Idle: words | Idle: speakers | Idle: both | Busy: words | Busy: speakers | Busy: both |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 2 | 26.3 | 18.2 | 44.5 | 24.6 | 17.6 | 42.3 |
+| 3 | 20.8 | 13.5 | 34.3 | 19.7 | 12.9 | 32.5 |
+| 4 | 18.6 | 10.5 | 29.2 | 39.5 | 24.0 | 63.0 |
+
+"Busy" means that another program kept one core busy at normal priority. Idle and
+busy ran on different machines, so compare only within each. Three threads used
+about 10% more processor time than two. Words, times and speaker turns were
+identical in all runs.
+
+Two cores with four hardware threads keep two threads: there, three made the
+words slower on an idle computer (54.8 instead of 31.2 seconds). Cohere keeps its
+own rule, one thread per core up to four cores.
 
 ## Review correction: automatic CPU detection
 
