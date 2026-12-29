@@ -15,7 +15,7 @@ np = pytest.importorskip("numpy")
 
 from fake_follow_worker import DeterministicDetector, DeterministicRecognizer  # noqa: E402
 
-from zirmeto import live_diarizer, session_follower, worker_diarization  # noqa: E402
+from zirmeto import live_diarizer, live_resources, session_follower, worker_diarization  # noqa: E402
 from zirmeto.followed_speakers import FollowedSpeakers  # noqa: E402
 from zirmeto.live_speakers import MEMORY_READ_SAMPLES, MEMORY_STEP_SAMPLES, RATE  # noqa: E402
 from zirmeto.recording_session import RecordingSession  # noqa: E402
@@ -128,6 +128,7 @@ class Meeting:
         self.session = RecordingSession(tmp_path, "Followed", source="gnome")
         self.session.add_track("system", None, "system", RATE, 1, filename=TRACK)
         self.end = 0
+        self.memory = 8 << 30  # Available, in bytes.
         self.events = []
         self.model = Model()
         self.loaded = []
@@ -523,7 +524,7 @@ def test_few_cpus_give_speakers_up_after_two_slow_steps_in_a_row(small):
     small.record(24)
     assert small.followed.position == 3 * MEMORY_STEP_SAMPLES and not small.model.closed
     small.record(24)
-    assert small.model.closed and not small.engine.unavailable
+    assert small.engine.left_for_stop and not small.engine.unavailable
     calls = len(small.model.steps)
     small.engine.set_allowed(False, False)
     small.engine.set_allowed(True, False)
@@ -534,6 +535,51 @@ def test_few_cpus_give_speakers_up_after_two_slow_steps_in_a_row(small):
     assert result["followedGroups"] == 1 and message["turns"] == native_turns(0, small.end)
     (final,) = small.loaded
     assert final.threads == 4 and final.steps[0][0] == 4 * MEMORY_STEP_SAMPLES
+
+
+@pytest.mark.parametrize("seconds", [0.5, 2.5])
+@pytest.mark.parametrize("late", [20, 30, 36, 45, 130])
+def test_few_cpus_read_only_what_stop_can_use_when_speakers_start_late(small, late, seconds):
+    small.model.seconds = seconds
+    small.engine.set_allowed(False, False)
+    small.record(late)
+    small.engine.set_allowed(True, False)
+    small.record(100)
+    kept = saved_steps(small.model.steps)
+    assert len(small.model.steps) == len(kept)
+    assert [first for first, _last in kept] == list(range(0, small.followed.position, MEMORY_STEP_SAMPLES))
+    if seconds > live_diarizer.MAX_CATCH_UP_SECONDS:
+        assert small.followed.position == 2 * MEMORY_STEP_SAMPLES and small.engine.left_for_stop
+    else:
+        # Caught up, and the live labels go on from the staged steps.
+        assert small.followed.position > small.end - MEMORY_READ_SAMPLES - RATE
+        assert small.labels[0][0] < 1000 and small.labels[-1][1] > (late + 60) * 1000
+    result, message = small.stop()
+    assert result["followedGroups"] == 1 and message["turns"] == native_turns(0, small.end)
+
+
+def test_few_cpus_run_nothing_without_the_staged_track(small):
+    small.record(20)
+    small.follower.diarization_stager().speakers = None
+    small.record(60)
+    assert small.model.steps == [] and not small.engine.unavailable
+
+
+def test_few_cpus_never_read_whole_windows_with_a_loaded_model_that_forgets_speakers(small):
+    small.model.remembers_speakers = False
+    small.record(60)
+    assert small.engine.left_for_stop and small.model.steps == small.model.whole == [] and not small.model.closed
+
+
+def test_few_cpus_do_not_keep_the_next_track_waiting(small):
+    small.record(20)
+    small.follower.diarization_stager().speakers = None
+    small.record(20)
+    window = small.follower.live_window()
+    window.ended = True
+    assert window.due()  # The follower offers the window of a track that ended for as long as this holds.
+    small.follow()
+    assert not window.due() and small.model.steps == []
 
 
 def test_few_cpus_rest_longer_between_missed_steps(small):
@@ -559,11 +605,13 @@ class IdleReader:
         return self.actions.pop(0)() if timeout else None
 
 
-def follow_on_few_cpus(meeting, monkeypatch, *actions, emit=lambda *_args, **_kw: None):
+def follow_on_few_cpus(meeting, monkeypatch, *actions, emit=lambda *_args, **_kw: None, reader=None, retained=False):
     """The real follow loop and WarmDiarizer. Returns the diarizer and the staged files."""
-    monkeypatch.setattr(worker_diarization, "has_memory_headroom", lambda **_kw: True)
+    monkeypatch.setattr(worker_diarization, "available_memory_bytes", lambda: meeting.memory)
     monkeypatch.setattr("zirmeto.speech_threads.final_diarization_threads", lambda: 3)
     warm, store = worker_diarization.WarmDiarizer(), {}
+    if retained:
+        assert warm.warm(meeting.options, threads=3)
     session_follower.run_follow_loop(
         DeterministicRecognizer("whistle"),
         Path("/nonexistent"),
@@ -574,7 +622,7 @@ def follow_on_few_cpus(meeting, monkeypatch, *actions, emit=lambda *_args, **_kw
             liveSpeakers=dict(diarize=True, voiceprints=False, wholeSteps=True),
         ),
         emit,
-        reader=IdleReader(*actions, lambda: b'{"type": "follow-stop"}\n'),
+        reader=reader or IdleReader(*actions, lambda: b'{"type": "follow-stop"}\n'),
         detector=DeterministicDetector(),
         prefix_store={},
         diarization_store=store,
@@ -614,7 +662,7 @@ def test_few_cpus_have_the_final_model_ready_when_live_speakers_do_not_help(smal
         actions += [lambda: small.append(20), shed, lambda: small.append(20), lambda: small.append(190)]
     warm, store = follow_on_few_cpus(small, monkeypatch, *actions, lambda: small.session.finish() and None)
     assert warm.model is small.loaded[-1] and warm.model.threads == 3 and not warm.model.closed
-    assert [model.closed for model in small.loaded[:-1]] == ([True] if reason in ("slow", "old-runtime") else [])
+    assert len(small.loaded) == 1
     steps = dict(short=0, slow=2, shed=1)
     if reason in steps:
         assert next(iter(store.values())).speakers.position == steps[reason] * MEMORY_STEP_SAMPLES
@@ -631,6 +679,7 @@ def test_speech_during_a_step_is_written_down_before_the_next_step(small, monkey
         return infer_next(model, samples, memory)
 
     monkeypatch.setattr(Model, "infer_next", step)
+    monkeypatch.setattr(live_diarizer, "time", SimpleNamespace(monotonic=itertools.count(step=100).__next__))
     follow_on_few_cpus(
         small,
         monkeypatch,
@@ -640,3 +689,129 @@ def test_speech_during_a_step_is_written_down_before_the_next_step(small, monkey
     steps = [at for at, kind in enumerate(order) if kind == "step"]
     assert len(steps) >= 2 and "words" in order[: steps[0]]
     assert all("words" in order[before:after] for before, after in itertools.pairwise(steps[:4]))
+
+
+class StopAfterSteps:
+    """Stop is sent during a model step: the loop reads it right after that step."""
+
+    def __init__(self, meeting, steps):
+        self.meeting, self.steps = meeting, steps
+        self.idle = 0
+
+    def try_readline(self, timeout=0.0, **_kw):
+        self.idle += bool(timeout)
+        assert self.idle < 100, "the steps never ran"
+        done = sum(len(model.steps) for model in self.meeting.loaded)
+        return b'{"type": "follow-stop"}\n' if done == self.steps else None
+
+
+@pytest.mark.parametrize("steps", [1, 2])
+def test_stop_during_a_slow_step_never_loads_the_model_again(small, monkeypatch, steps):
+    monkeypatch.setattr(Model, "seconds", 4.0)
+    monkeypatch.setattr(live_diarizer, "time", SimpleNamespace(monotonic=itertools.count(step=100).__next__))
+    small.append(100)
+    warm, store = follow_on_few_cpus(small, monkeypatch, reader=StopAfterSteps(small, steps))
+    (model,) = small.loaded
+    assert warm.model is model and model.threads == 3 and not model.closed
+    assert next(iter(store.values())).speakers.position == steps * MEMORY_STEP_SAMPLES
+
+
+@pytest.mark.parametrize("seconds, words", [(2.0, True), (6.0, False)])
+def test_words_that_do_not_fit_after_a_step_at_stop_are_left_to_the_pipeline(small, monkeypatch, seconds, words):
+    now = [0.0]
+    order = []
+    followers = []
+    infer_next = Model.infer_next
+
+    class Follower(session_follower.SessionFollower):
+        def __init__(self, *args, **kw):
+            super().__init__(*args, **kw)
+            followers.append(self)
+
+    def step(model, samples, memory=None):
+        # A line is ready when the step ends.
+        small.append(40)
+        followers[0].refresh()
+        while not any(track.has_ready_segment() for track in followers[0].tracks.values()):
+            assert followers[0].step()
+        order.append("step")
+        now[0] += seconds
+        return infer_next(model, samples, memory)
+
+    monkeypatch.setattr(Model, "infer_next", step)
+    monkeypatch.setattr(session_follower, "SessionFollower", Follower)
+    monkeypatch.setattr(session_follower, "time", SimpleNamespace(monotonic=lambda: now[0]))
+    small.append(30)
+    warm, store = follow_on_few_cpus(
+        small,
+        monkeypatch,
+        reader=StopAfterSteps(small, 1),
+        emit=lambda kind, **_kw: order.append(kind),
+    )
+    after = order[order.index("step") + 1 :]
+    assert ("follow-segment" in after) is words and after[-1] == "follow-stopped"
+    # The loaded model and the finished step survive either way.
+    assert warm.model is small.loaded[0]
+    assert next(iter(store.values())).speakers.position == MEMORY_STEP_SAMPLES
+
+
+def test_the_child_gives_up_new_work_well_before_the_app_stops_waiting():
+    from zirmeto import transcription
+
+    wait = 3.0 + transcription.SMALL_SPEAKER_STEP_SECONDS
+    assert wait >= session_follower.STEP_STOP_SECONDS + 2.0
+
+
+@pytest.mark.parametrize("retained", [False, True])
+@pytest.mark.parametrize("pressure", ["shed", "paused", "slow"])
+def test_few_cpus_give_the_memory_of_an_unused_model_back(small, monkeypatch, pressure, retained):
+    monkeypatch.setattr(Model, "seconds", 3.0 if pressure == "slow" else 0.5)
+    closed = []
+
+    def memory(value):
+        def action():
+            closed.append([model.closed for model in small.loaded])
+            small.memory = value
+
+        return action
+
+    def command(kind):
+        lines = dict(
+            shed=b'{"type": "follow-live", "diarize": false, "voiceprints": false}\n',
+            paused=b'{"type": "follow-pause"}\n',
+            resumed=b'{"type": "follow-resume"}\n',
+        )
+        return lambda: lines.get(kind)
+
+    small.append(30)
+    warm, store = follow_on_few_cpus(
+        small,
+        monkeypatch,
+        lambda: small.append(30),
+        command("paused" if pressure == "paused" else None),
+        command(None if pressure == "slow" else "shed"),
+        memory(live_resources.PAUSE_DIARIZE_MEMORY),
+        memory(live_resources.PAUSE_DIARIZE_MEMORY - 1),
+        memory(8 << 30),
+        command("resumed" if pressure == "paused" else None),
+        lambda: small.session.finish() and None,
+        retained=retained,
+    )
+    assert closed == [[False], [False], [True]]
+    # Once the recording has ended, the final model is ready again, and the steps still count.
+    assert len(small.loaded) == 2 and warm.model is small.loaded[1] and warm.model.threads == 3
+    assert next(iter(store.values())).speakers.position == 2 * MEMORY_STEP_SAMPLES
+
+
+def test_few_cpus_keep_a_model_in_use_and_larger_computers_keep_any(small, monkeypatch):
+    small.record(30)
+    monkeypatch.setattr(worker_diarization, "available_memory_bytes", lambda: 0)
+    small.record(30)
+    assert not small.model.closed
+    small.engine.whole_steps = False
+    small.engine.set_allowed(False, False)
+    small.record(1)
+    assert not small.model.closed
+    small.engine.whole_steps = True
+    small.follow()
+    assert small.model.closed and not small.engine.diarizer_checked

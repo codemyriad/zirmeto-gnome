@@ -210,15 +210,22 @@ two threads read 501 s in 18.2 s (see "Four usable CPUs" in
 `recognition-threads.md`): about 1 s for a whole step, or 0.08 CPU on average. By
 the same measure, the calls in between would add about 0.04 CPU.
 
+- Every step is the next one of the staged file, so all of them count after Stop.
+  When speakers start late or were shed for longer than the live buffer holds, the
+  missed steps come first, with rests of three step times. The live labels go on
+  after them. Without a staged file no step runs.
 - The model is loaded when the first whole step is due, so a recording shorter
   than that never loads it early. A runtime without speaker memory is not used.
 - Recognition waits while a step runs, and goes first after it. When two steps in
-  a row take more than 2 s, live speakers end for this recording and the model is
-  closed. It is loaded again once the recording has ended, as without live
-  speakers, and what the steps found still counts.
-- Between missed steps the child rests three times as long as a step took.
+  a row take more than 2 s, missed ones included, live speakers end for this
+  recording, and what the steps found still counts. The model stays loaded, because Stop needs it.
+- While speakers are shed or have ended and less than 1.25 GiB is available, the
+  model is closed. It is loaded again for the next step, or once the recording has
+  ended. How much memory it uses has not been measured on a small computer.
 - A step or a model load cannot be interrupted. When speakers were on during the
   recording, Stop therefore waits up to 7 s for the child instead of 3 s. It
-  answers as soon as the call ends, and the call's result is used after Stop. A
-  child that does not answer in time is killed: the recognised words are on disk,
-  but the loaded models, the staged audio and the speakers found so far are lost.
+  answers as soon as the call ends, and the call's result is used after Stop. From
+  5 s after the earliest time at which Stop can have asked, the child starts
+  nothing new and leaves the remaining words to the normal transcription. A child
+  that does not answer in time is killed: the recognised words are on disk, but
+  the loaded models, the staged audio and the speakers found so far are lost.
