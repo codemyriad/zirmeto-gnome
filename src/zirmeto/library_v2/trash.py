@@ -827,11 +827,13 @@ def move_to_trash(
     now=None,
     entry_id=None,
     guard=None,
+    before=None,
 ):
     """Move one meeting into a new trash entry; returns its entry id. Refused changes nothing.
 
     `guard` returns a context manager entered under the Library lock (lock order Library ->
-    meeting_store.LOCK), so in-process metadata writers wait for the move."""
+    meeting_store.LOCK), so in-process metadata writers wait for the move. `before` runs right
+    before the move is journaled, when nothing can refuse it any more; if it raises, nothing changes."""
     root = Path(root)
     layout = journal.Layout(root)
     request = {
@@ -854,6 +856,8 @@ def move_to_trash(
             head, steps = plan_trash(root, request)
             if _blocked(layout, identity_key(head["identity"])):
                 raise Refused("an earlier change to this meeting has not finished")
+            if before:
+                before()
             _run(layout, _new_journal(head, steps))
     return request["entryId"]
 

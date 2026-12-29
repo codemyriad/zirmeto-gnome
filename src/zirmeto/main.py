@@ -1820,6 +1820,8 @@ class ZirmetoApplication(Adw.Application):
         )
         if self.meeting_trash.hides(directory) or stopping or self.speech_models is None:
             return
+        if resume and self.meeting_trash.waits(directory):
+            return
         if not self._speech_model_ready():
             if not resume and user_initiated:
                 target = Path(directory)
@@ -2191,7 +2193,9 @@ class ZirmetoApplication(Adw.Application):
             if hasattr(self, "_effective_transcription_mode")
             else ZirmetoApplication._effective_transcription_mode(self)
         )
-        for meeting in snapshot.meetings:
+        trash = getattr(self, "meeting_trash", None)
+        meetings = [m for m in snapshot.meetings if not (trash and trash.waits(m.directory))]
+        for meeting in meetings:
             managed = meeting.directory.parent.name == "sessions" and meeting.directory.parent.parent.name == META
             if managed and meeting.published_file is None:
                 continue  # Keep queued intent, but wait for publication before committing metadata.
@@ -2219,7 +2223,7 @@ class ZirmetoApplication(Adw.Application):
         if mode is TranscriptionMode.TRANSCRIBE_WHILE_RECORDING:
             saving_dirs = [
                 m.directory
-                for m in snapshot.meetings
+                for m in meetings
                 if m.directory.parent.name == "sessions"
                 and m.directory.parent.parent.name == META
                 and m.published_file is None

@@ -186,7 +186,7 @@ def controller_for(app):
     controller.app, controller.cleanup = app, None
     controller.hidden, controller.operations, controller.errors, controller.absent = {}, {}, {}, set()
     controller.toast, controller.waiters, controller.failed_flush = None, [], False
-    controller.listeners = []
+    controller.listeners, controller.waiting = [], {}
     controller.executor = ThreadPoolExecutor(1)
     controller._refresh = lambda: None
     return controller
@@ -365,8 +365,7 @@ def test_a_discarded_recording_forgets_its_history_on_the_worker(tmp_path, monke
         discard_meeting_paths=lambda path: (discarded.append(path), order.append("completed")),
     )
     controller = controller_for(app)
-    scanner = SimpleNamespace(scan=lambda: SimpleNamespace(meetings=[meeting]))
-    monkeypatch.setattr("zirmeto.library.LibraryCollectionScanner", lambda: scanner)
+    monkeypatch.setattr(module, "discarded_meeting", lambda path: meeting)
     monkeypatch.setattr(module, "trash_meeting", lambda m, **_: (order.append("moved"), (tmp_path, "e1"))[1])
 
     def forget_history(path):

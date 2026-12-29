@@ -71,7 +71,7 @@ def _fake_app(app_cls, *, inhibit_cookies=None, active_window=None):
         _record_start_generation=0,
         _record_start_executor=SimpleNamespace(shutdown=lambda **_: None),
         _capture_background=False,
-        meeting_trash=SimpleNamespace(hides=lambda _: False),
+        meeting_trash=SimpleNamespace(hides=lambda _: False, waits=lambda _: False),
         speech_models=SimpleNamespace(ready=lambda: True, close=lambda: None),
         embedding_models=None,
         diarization_models=None,

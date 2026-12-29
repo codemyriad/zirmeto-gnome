@@ -32,7 +32,7 @@ def test_bounded_idle_scan_waits_for_both_models_and_never_runs_two_jobs():
         voice_store=S(preparation=preparation, snapshot=lambda: dict(readOnly=False)),
         transcriber=queue,
         _ensure_transcriber=lambda: queue,
-        meeting_trash=S(hides=lambda _: False),
+        meeting_trash=S(hides=lambda _: False, waits=lambda _: False),
         _transcription_changed=lambda: None,
     )
     controller = VoiceBackfill(
@@ -99,7 +99,7 @@ def test_preempted_job_is_retried_but_failure_is_bounded_per_launch():
         voice_store=S(preparation=lambda _: ({}, False), snapshot=lambda: dict(readOnly=False)),
         transcriber=queue,
         _ensure_transcriber=lambda: queue,
-        meeting_trash=S(hides=lambda _: False),
+        meeting_trash=S(hides=lambda _: False, waits=lambda _: False),
         _transcription_changed=lambda: None,
     )
     controller = VoiceBackfill(
@@ -128,5 +128,23 @@ def test_preempted_job_is_retried_but_failure_is_bounded_per_launch():
         assert not timers
         controller.observe(S(unavailable=False, meetings=(meeting,)))
         assert not timers
+    finally:
+        controller.close()
+
+
+def test_a_discarded_recording_that_waits_for_a_library_move_is_not_prepared():
+    ready = S(snapshot=lambda: dict(ready=False))
+    app = S(
+        transcription_enabled=True,
+        voice_models=ready,
+        diarization_models=ready,
+        meeting_trash=S(hides=lambda _: False, waits=lambda path: path == Path("discarded")),
+    )
+    controller = VoiceBackfill(app, later=lambda _: 1, post=lambda *_: None, cancel=lambda _: None)
+    row = dict(lifecycle="saved", transcript="done", metadata_editable=True, has_audio=True, words=(S(),))
+    meetings = tuple(S(directory=Path(name), speakers=(S(id="others"),), **row) for name in ("kept", "discarded"))
+    try:
+        controller.observe(S(unavailable=False, meetings=meetings))
+        assert list(controller.remaining) == [Path("kept")]
     finally:
         controller.close()
