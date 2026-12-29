@@ -239,19 +239,25 @@ class JobLines:
             starts.append(line.session_ms)
             ends.append(max(line.session_ms + max(0, line.duration_ms), ends[-1] if ends else 0))
 
-    def _is_recorded(self, track, word) -> bool:
+    def _gap(self, track, word) -> int | None:
+        """Which gap between the recording's lines on this track the word is in; None inside a line."""
         starts, ends = self._recorded.get(track, ((), ()))
         middle = (word["startMs"] + word["endMs"]) / 2
-        index = bisect_right(starts, middle) - 1
-        return index >= 0 and middle <= ends[index]
+        index = bisect_right(starts, middle)
+        return None if index and middle <= ends[index - 1] else index
 
     def add(self, words, track: str, kind: str, name: str = "") -> None:
-        words = [word for word in words if not self._is_recorded(track, word)]
-        if words:
-            start = min(word["startMs"] for word in words)
-            duration = max(word["endMs"] for word in words) - start
+        # One result can span lines already shown. Its words on each side are separate lines.
+        gaps: dict[int, list[dict]] = {}
+        for word in words:
+            gap = self._gap(track, word)
+            if gap is not None:
+                gaps.setdefault(gap, []).append(word)
+        for missing in gaps.values():
+            start = min(word["startMs"] for word in missing)
+            duration = max(word["endMs"] for word in missing) - start
             self._count += 1
-            text = join_display([word["text"] for word in words])
+            text = join_display([word["text"] for word in missing])
             waiting = self._between if self._starts and start < self._starts[-1] else self._after
             waiting.append(LiveSegment(start, track, f"job:{self._count}", kind, text, duration, name))
         self.show()

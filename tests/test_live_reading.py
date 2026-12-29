@@ -7,6 +7,8 @@ import timeit
 from statistics import median
 from types import SimpleNamespace
 
+import pytest
+
 from zirmeto.i18n import using_language
 from zirmeto.live_reading import LiveReading
 from zirmeto.live_transcript import JobLines, LiveSegment, LiveTranscripts
@@ -178,6 +180,28 @@ def test_the_job_adds_only_what_the_recording_did_not_show():
     after, common = before.read(queue, DIRECTORY, "en")
     assert [turn.text for turn in after.turns] == ["Shall we start?", "Go on", "Yes.", "agree"]
     assert after.turns[0] is before.turns[0] and [turn.start_ms for turn in after.turns] == [0, 5000, 5000, 6000]
+
+
+@pytest.mark.parametrize("repeated", [True, False])
+def test_words_on_both_sides_of_a_shown_line_stay_in_order(repeated):
+    queue = source()
+    add(queue, 1000, "not", track="me", duration=400)
+    add(queue, 3000, "this", track="me", duration=400)
+    add(queue, 2100, "Hm.", track="others", duration=100)  # Another track's line splits nothing.
+    job = job_lines(queue, [0])
+    words = {500: "do", 1050: "not", 2000: "approve", 2400: "of", 3050: "this", 4000: "today"}
+    if not repeated:
+        del words[1050], words[3050]
+    job.add([dict(startMs=at, endMs=at + 300, text=text) for at, text in words.items()], "me", "microphone")
+    job.finish()
+    reading, _ = LiveReading().read(queue, DIRECTORY, "en")
+    assert [(turn.start_ms, turn.end_ms, turn.text) for turn in reading.turns if turn.speaker == "me"] == [
+        (500, 800, "do"),
+        (1000, 1400, "not"),
+        (2000, 2700, "approve of"),
+        (3000, 3400, "this"),
+        (4000, 4300, "today"),
+    ]
 
 
 def test_job_lines_coalesce_until_due_and_name_the_voice_of_a_file():
