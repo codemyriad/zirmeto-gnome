@@ -32,6 +32,7 @@ from __future__ import annotations
 import base64
 import binascii
 import enum
+import functools
 import hashlib
 import json
 import re
@@ -815,6 +816,35 @@ def packet_samples(packet: bytes) -> int:
     return total
 
 
+# Samples per packet by TOC byte. 0 for code 3, whose duration needs the second byte.
+_TOC_SAMPLES = tuple(packet_samples(bytes([toc])) if toc & 3 != 3 else 0 for toc in range(256))
+
+
+@functools.lru_cache(maxsize=2048)
+def _packet_prefix(size: int) -> bytes:
+    return b"A" + struct.pack("<Q", size)
+
+
+def _whole_packets(lacing: bytes, payload: bytes) -> tuple[bytes, int, int]:
+    """Digest input, samples and number of the audio packets of a page that only holds whole ones."""
+    sizes: bytes | list[int] = lacing
+    if 255 in lacing:
+        sizes, size = [], 0
+        for n in lacing:
+            size += n
+            if n != 255:
+                sizes.append(size)
+                size = 0
+    end = 0
+    packets = [payload[end : (end := end + size)] for size in sizes]
+    # In packet order, so that the first bad packet names the error.
+    samples = [(packet and _TOC_SAMPLES[packet[0]]) or packet_samples(packet) for packet in packets]
+    parts = [b""] * (2 * len(packets))
+    parts[::2] = map(_packet_prefix, sizes)
+    parts[1::2] = packets
+    return b"".join(parts), sum(samples), len(packets)
+
+
 def compute_audio_digest(stream: BinaryIO, cancelled=lambda: False) -> dict[str, Any]:
     """Compute exact-opus-audio-v1 over the whole stream. Raises ValueError on rejection."""
     digest = hashlib.sha256(b"org.cassini.opus-packets/1\x00")
@@ -852,6 +882,15 @@ def compute_audio_digest(stream: BinaryIO, cancelled=lambda: False) -> dict[str,
         if bool(flags & 0x01) != bool(partial):
             raise ValueError(f"invalid continuation flag on page {seq}")
         expect_seq += 1
+        if flags & 0x04:
+            final_granule = granule
+        if index > 1 and not partial and lacing[-1:] != b"\xff":
+            data, samples, count = _whole_packets(lacing, payload)
+            digest.update(data)
+            decoded += samples
+            audio_packets += count
+            index += count
+            continue
         cur = 0
         for n in lacing:
             partial += payload[cur : cur + n]
@@ -875,8 +914,6 @@ def compute_audio_digest(stream: BinaryIO, cancelled=lambda: False) -> dict[str,
                 digest.update(b"A" + struct.pack("<Q", len(packet)) + packet)
                 audio_packets += 1
             index += 1
-        if flags & 0x04:
-            final_granule = granule
     if partial:
         raise ValueError("stream ends inside a packet")
     if final_granule is None or pre_skip is None:
