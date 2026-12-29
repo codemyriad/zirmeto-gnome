@@ -186,7 +186,7 @@ def controller_for(app):
     controller.app, controller.cleanup = app, None
     controller.hidden, controller.operations, controller.errors, controller.absent = {}, {}, {}, set()
     controller.toast, controller.waiters, controller.failed_flush = None, [], False
-    controller.listeners = []
+    controller.listeners, controller.waiting = [], {}
     controller.executor = ThreadPoolExecutor(1)
     controller._refresh = lambda: None
     return controller

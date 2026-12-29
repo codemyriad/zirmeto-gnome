@@ -165,6 +165,9 @@ class LibraryRelocator:
             LOG.exception("Library relocation failed")
             self._error = dict(folder=self._operation_folder, count=self._operation_count)
             self._failed_destination = self._operation_destination
+        else:
+            if not self.closed:
+                self.app.meeting_trash.library_moved(self.state)
         if self._held:
             self._held = False
             self.app.release()

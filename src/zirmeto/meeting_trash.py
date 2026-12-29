@@ -99,8 +99,10 @@ def forget_history(directory):
         call_history.forget(identifier)
 
 
-def trash_meeting(meeting, *, queue=None):
-    """Worker only: move one meeting into the Library's trash. Returns (root, entry id)."""
+def trash_meeting(meeting, *, queue=None, before=None):
+    """Worker only: move one meeting into the Library's trash. Returns (root, entry id).
+
+    `before` runs right before the move, under the routing lock; the move ends if it raises."""
     from . import meeting_store, summary_service
 
     directory = Path(meeting.directory).absolute()
@@ -110,6 +112,8 @@ def trash_meeting(meeting, *, queue=None):
         root, published, session = representations(meeting)
         root = _owned_root(root)
         busy = meeting.origin == "own" and location.capture_busy(meeting.id)
+        if before:
+            before()
         entry_id = storage.move_to_trash(
             root,
             published=published,
@@ -135,26 +139,54 @@ def finished_discards():
     """Worker only: folder names of the discarded recordings that already went to the Trash.
 
     The browser service outlives the app and keeps its discard marks. Without this a
-    restarted app would trash a recording again that the person has restored."""
+    restarted app would trash a recording again that the person has restored. So a list that
+    cannot be read raises OSError or ValueError: it is unknown then, not empty."""
     try:
         names = json.loads(_finished_discards_path().read_text(encoding="utf-8"))
     except FileNotFoundError:
         return []
-    except (OSError, ValueError) as error:
-        LOG.warning("Could not read which discarded recordings are finished: %s", error)
-        return []
-    return [name for name in names if isinstance(name, str)] if isinstance(names, list) else []
+    except ValueError as error:
+        raise ValueError(f"The list of finished discards is damaged: {error}") from error
+    if not isinstance(names, list) or not all(isinstance(name, str) for name in names):
+        raise ValueError("The list of finished discards is damaged")
+    return names
+
+
+def _write_finished_discards(names):
+    path = _finished_discards_path()
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    atomic_json(path, names[-FINISHED_DISCARDS:])
 
 
 def finish_discard(name):
-    """Worker only: never act on this recording's discard mark again."""
-    names = [n for n in finished_discards() if n != name]
-    path = _finished_discards_path()
+    """Worker only: never act on the discard mark of this recording again. It is in the Trash
+    already, so a list that cannot be read (it stays as it is) or written is only logged."""
     try:
-        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        atomic_json(path, [*names, name][-FINISHED_DISCARDS:])
-    except OSError as error:
+        _write_finished_discards([*(n for n in finished_discards() if n != name), name])
+    except (OSError, ValueError) as error:
         LOG.warning("Could not remember a finished discard: %s", error)
+
+
+def _in_trash(name):
+    return any(entry.key == name for root in location.roots() for entry in storage.entries(root))
+
+
+class LibraryMoving(Exception):
+    """This recording still has to move to another Library: `source` is its folder in the old one."""
+
+    def __init__(self, source):
+        super().__init__("The recording still has to move to another Library")
+        self.source = source
+
+
+def _settled_directory(directory):
+    """Where a discarded recording is now. LibraryMoving while a Library move of it is not
+    complete: the Trash window shows only the new Library, and both may have a copy."""
+    directory = location.owned_directory(directory)  # Follows a completed Library move.
+    for entry in location.load()["pending"]:
+        if directory in (Path(entry["source"]), Path(entry["target"])):
+            raise LibraryMoving(entry["source"])
+    return directory
 
 
 def discarded_meeting(directory):
@@ -162,18 +194,40 @@ def discarded_meeting(directory):
     meetings, or None while it cannot be moved (yet)."""
     from .library import LibraryScanner
 
-    source = directory.resolve()
-    for entry in location.load()["pending"]:
-        if Path(entry["source"]) == source and (entry.get("pair") or {}).get("phase") in ("published", "retired"):
-            return None  # Both Libraries may have a copy until this move is complete.
     try:
-        directory = location.owned_directory(directory)  # Follows a completed Library move.
+        directory = _settled_directory(directory)
         meeting = LibraryScanner.for_meeting(directory).scan_meeting(directory)
     except ValueError:
         return None
     if meeting is None or meeting.lifecycle != "saved" or location.capture_busy(meeting.id):
         return None
     return meeting
+
+
+def trash_discarded(directory, meeting, *, queue=None):
+    """Worker only: move a discarded recording to the Trash and never act on its mark again.
+
+    The note comes first. Without it nothing moves, and after a crash in between the
+    recording stays in the Library: a mark must never trash a restored recording."""
+    earlier = finished_discards()
+    noting = False
+
+    def note():
+        nonlocal noting
+        _settled_directory(directory)  # No Library move can be requested until this one ends.
+        noting = True
+        _write_finished_discards([*earlier, directory.name])
+
+    try:
+        return trash_meeting(meeting, queue=queue, before=note)
+    except Exception as error:
+        # A partial move is finished at the next start, so its note stays.
+        if noting and not isinstance(error, storage.Failed) and not _in_trash(directory.name):
+            try:
+                _write_finished_discards(earlier)
+            except OSError as problem:
+                LOG.warning("A discarded recording stays in the Library: %s", problem)
+        raise
 
 
 def forget_purged(voices, root, identities):
@@ -208,6 +262,7 @@ class MeetingTrash:
         self.operations = {}  # Path -> PendingTrash while its move or restore runs
         self.hidden = {}  # Path -> time its move finished, or None while it runs
         self.absent = set()
+        self.waiting = {}  # Path of a discarded recording -> its folder that the Library mover still has to move
         self.errors = {}
         self.toast = None
         self.waiters = []
@@ -272,6 +327,7 @@ class MeetingTrash:
             self.toast.dismiss()  # Only the newest move offers Undo.
         directory = meeting.directory.absolute()
         self.errors.pop(directory, None)
+        self.waiting = {path: source for path, source in self.waiting.items() if path.name != directory.name}
         operation = PendingTrash(meeting, window)
         self.operations[directory] = operation
         self.hidden[directory] = None
@@ -295,19 +351,23 @@ class MeetingTrash:
                     future.result()  # Drain finished/failed writers; their own UI reports the error.
             moved = trash_meeting(meeting, queue=queue)
             forget_history(meeting.directory)
-            # Compare names: the Library may have moved since. Copy: GTK may add a path meanwhile.
-            if directory.name in {Path(path).name for path in tuple(getattr(self.app, "_discarded_paths", ()))}:
+            if directory.name in self._marked():
                 finish_discard(directory.name)  # Its discard failed before; a Restore now stays.
             return moved
 
         future = self.executor.submit(work)
         future.add_done_callback(lambda f: GLib.idle_add(self._moved, operation, f))
 
+    def _marked(self):
+        # Compare names: the Library may have moved since. Copy: GTK may add a path meanwhile.
+        return {Path(path).name for path in tuple(getattr(self.app, "_discarded_paths", ()))}
+
     def discard_recording(self, directory, *, attempts=30, delay=2.0):
         """A discarded browser recording (a calls-v2 false start, or Discard in
         its notification) goes to the Trash once it is saved: hidden at once,
         moved without a toast. It stays in the Library if it never saves, or if
-        this discard already moved it once (it may be restored since)."""
+        this discard already moved it once (it may be restored since). It is shown
+        again while it waits for a Library move: library_moved goes on with it."""
         directory = Path(directory).absolute()
         if directory in self.hidden:
             return
@@ -319,7 +379,7 @@ class MeetingTrash:
         def work():
             if directory.name in finished_discards():
                 return None
-            if any(entry.key == directory.name for root in location.roots() for entry in storage.entries(root)):
+            if _in_trash(directory.name):
                 finish_discard(directory.name)
                 return None
             refused = None
@@ -330,7 +390,7 @@ class MeetingTrash:
                 if meeting is None:
                     continue
                 try:
-                    moved = trash_meeting(meeting, queue=queue)
+                    moved = trash_discarded(directory, meeting, queue=queue)
                 except (storage.Refused, ValueError) as error:
                     # Nothing moved. Look again: it was published, or its Library moved, since the look.
                     found = meeting.directory, meeting.published_file
@@ -339,7 +399,6 @@ class MeetingTrash:
                     refused = found
                     LOG.info("A discarded recording cannot move to the Trash yet: %s", error)
                     continue
-                finish_discard(directory.name)
                 forget_history(directory)
                 return moved
             raise OSError("The discarded recording was not saved in time")
@@ -351,6 +410,10 @@ class MeetingTrash:
                 else:
                     self.hidden[directory] = time.monotonic()
                     self.app.discard_meeting_paths(directory)
+            except LibraryMoving as moving:
+                # Hidden folders are busy for the Library mover, so it could not move this one.
+                self.waiting[directory] = moving.source
+                self.hidden.pop(directory, None)
             except Exception as error:
                 LOG.warning("Could not move a discarded recording to the Trash: %s", error)
                 self.hidden.pop(directory, None)
@@ -359,6 +422,15 @@ class MeetingTrash:
             return GLib.SOURCE_REMOVE
 
         self.executor.submit(work).add_done_callback(lambda f: GLib.idle_add(done, f))
+
+    def library_moved(self, state):
+        """The Library mover ended a pass: go on with the discards whose recording has moved.
+        One whose move failed or is still busy waits on, or for the next start of the app."""
+        pending = {entry["source"] for entry in state["pending"]}
+        for directory, source in list(self.waiting.items()):
+            if source not in pending:
+                del self.waiting[directory]
+                self.discard_recording(state["aliases"].get(source, source))
 
     def _toast_closed(self, operation):
         if self.toast is operation.toast:
@@ -448,7 +520,7 @@ class MeetingTrash:
     def _restore_for_undo(self, operation):
         operation.phase = "restoring"
         root, entry_id = operation.root, operation.entry_id
-        future = self.executor.submit(storage.restore, root, entry_id)
+        future = self.executor.submit(self._restore, root, entry_id)
         future.add_done_callback(lambda f: GLib.idle_add(self._undone, operation, f))
 
     def _undone(self, operation, future):
@@ -525,7 +597,15 @@ class MeetingTrash:
 
     def restore(self, entry_id, done):
         root = self.root()
-        self.submit(lambda: storage.restore(root, entry_id), done)
+        self.submit(lambda: self._restore(root, entry_id), done)
+
+    def _restore(self, root, entry_id):
+        """Worker: also note a discarded recording as finished; that may have failed when it moved."""
+        if marked := self._marked():
+            for entry in storage.entries(root):
+                if entry.entry_id == entry_id and entry.key in marked:
+                    finish_discard(entry.key)
+        return storage.restore(root, entry_id)
 
     def purge(self, entry_id, done):
         root, voices = self.root(), self.app.voice_store

@@ -1285,7 +1285,7 @@ def test_library_relocator_idle_polls_preserve_follower_and_relocation_preempts_
 
         recorder = SimpleNamespace(pipeline=object(), session=session)
         app = SimpleNamespace(
-            meeting_trash=SimpleNamespace(hidden=set()),
+            meeting_trash=SimpleNamespace(hidden=set(), library_moved=lambda _state: None),
             recorder=recorder,
             transcriber=queue,
             comfort=None,

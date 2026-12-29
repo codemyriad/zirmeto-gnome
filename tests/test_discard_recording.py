@@ -16,13 +16,16 @@ try:
 except ValueError:
     pytest.skip("Real publication tests require GStreamer and Adwaita", allow_module_level=True)
 
+from gi.repository import GLib  # noqa: E402
 from library_v2_support import simple_session  # noqa: E402
 from test_meeting_trash import controller_for, drain  # noqa: E402
 
 from zirmeto import library_location as location  # noqa: E402
 from zirmeto import library_v2_index  # noqa: E402
 from zirmeto import meeting_trash as module  # noqa: E402
+from zirmeto.atomic_file import DirectorySyncError, atomic_json  # noqa: E402
 from zirmeto.library import LibraryCollectionScanner, LibraryScanner  # noqa: E402
+from zirmeto.library_relocator import LibraryRelocator  # noqa: E402
 from zirmeto.library_v2 import finalize  # noqa: E402
 from zirmeto.library_v2 import trash as storage  # noqa: E402
 
@@ -74,7 +77,9 @@ def start():
         app.hold = lambda: setattr(app, "holds", app.holds + 1)
         app.release = lambda: setattr(app, "holds", app.holds - 1)
         app.discard_meeting_paths = app.completed.append
-        controller = controller_for(app)
+        app.settings_dialog = app.comfort = app.library_relocator = app.recorder = None
+        app._quitting = False
+        controller = app.meeting_trash = controller_for(app)
         started.append(controller)
         return controller
 
@@ -87,6 +92,60 @@ def discard(controller, directory, *, attempts=3):
     controller.discard_recording(directory, attempts=attempts, delay=0)
     assert controller.hides(directory), "hidden at once"
     drain(controller, lambda: not controller.app.holds)
+
+
+@pytest.fixture
+def mover(monkeypatch):
+    """The app's Library mover. Each call is one of its passes; the app starts one every second."""
+    monkeypatch.setattr(GLib, "timeout_add_seconds", lambda *_: 0)
+    started = {}
+
+    def run(controller, *, retry=False):
+        relocator = started.get(controller) or started.setdefault(controller, LibraryRelocator(controller.app))
+        finish(relocator)
+        relocator.retry() if retry else relocator.poll()
+        finish(relocator)
+        drain(controller, lambda: not controller.app.holds)
+        return relocator.state["pending"]
+
+    def finish(relocator):
+        while relocator.future is not None:
+            GLib.MainContext.default().iteration(True)
+
+    yield run
+    for relocator in started.values():
+        relocator.close()
+
+
+def move_by_hand(controller, directory):
+    window = SimpleNamespace(
+        search_page=None,
+        recording_controls=None,
+        _external_meeting=None,
+        toasts=SimpleNamespace(add_toast=lambda _toast: None),
+    )
+    directory = location.owned_directory(directory)
+    controller.request(LibraryScanner.for_meeting(directory).scan_meeting(directory), window)
+    (operation,) = controller.operations.values()
+    drain(controller, lambda: not controller.operations)
+    return operation
+
+
+def in_trash_window(controller):
+    """What the Trash window lists."""
+    found = []
+    controller.entries(lambda result, error: found.append((result, error)))
+    drain(controller, lambda: found)
+    ((result, error),) = found
+    assert error is None
+    return result
+
+
+def restore_in_trash_window(controller, entry):
+    found = []
+    controller.restore(entry.entry_id, lambda _result, error: found.append(error))
+    drain(controller, lambda: found)
+    assert found == [None]
 
 
 def published(root, title, seconds=0.1):
@@ -149,16 +208,7 @@ def test_a_restore_after_a_failed_discard_and_a_move_by_hand_stays(library, star
         library = tmp_path / "New Library"
         location.request(library)
         location.process()
-    controller.app.settings_dialog = controller.app.comfort = controller.app.library_relocator = None
-    controller.app._quitting = False
-    window = SimpleNamespace(
-        search_page=None,
-        recording_controls=None,
-        _external_meeting=None,
-        toasts=SimpleNamespace(add_toast=lambda _toast: None),
-    )
-    controller.request(module.discarded_meeting(directory), window)
-    drain(controller, lambda: not controller.operations)
+    move_by_hand(controller, directory)
     (entry,) = storage.entries(library)
     storage.restore(library, entry.entry_id)
     discard(start(), directory)
@@ -261,25 +311,254 @@ def test_a_file_without_its_folder_and_a_duplicate(library, start):
     assert len(storage.entries(library)) == 2
 
 
-def test_a_moved_library(library, start, tmp_path):
-    waiting, _file = published(library, "Waiting to be moved")
-    moved, _file = published(library, "Moved", 0.2)
+def test_a_mark_with_the_old_folder_of_a_moved_recording(library, start, tmp_path):
+    moved, _file = published(library, "Moved")
     target = tmp_path / "New Library"
     location.request(target)
-    discard(start(), waiting)
-    assert not waiting.exists() and len(storage.entries(library)) == 1
     assert location.process()["pending"] == []
     assert not moved.exists() and rows(target) == {target / ".cassini/sessions" / moved.name}
     discard(start(), moved)
     assert not rows(target) and [e.key for e in storage.entries(target)] == [moved.name]
 
 
+@pytest.mark.parametrize("saved", ["published", "folder only"])
+@pytest.mark.parametrize("requested", ["before", "after the look"])
+def test_a_discard_during_a_library_move_can_be_restored(
+    library, start, mover, tmp_path, monkeypatch, saved, requested
+):
+    if saved == "published":
+        directory, _file = published(library, "Discarded")
+    else:
+        _sid, directory = simple_session(library, 0.1, title="Discarded")
+    target = tmp_path / "New Library"
+    original, move = module.discarded_meeting, storage.move_to_trash
+    controller = start()
+
+    def look(path):
+        meeting = original(path)
+        if location.primary() != target:
+            location.request(target)
+        return meeting
+
+    def busy_move(*args, **options):
+        assert None in controller.hidden.values(), "the Library mover must see a running move as busy"
+        return move(*args, **options)
+
+    monkeypatch.setattr(storage, "move_to_trash", busy_move)
+    if requested == "before":
+        location.request(target)
+    else:
+        monkeypatch.setattr(module, "discarded_meeting", look)
+    discard(controller, directory)
+    # It waits where the person sees it, and where the Library mover does not count it as busy.
+    assert directory.exists() and not controller.hides(directory) and not controller.hidden
+    assert not storage.entries(library) and not module.finished_discards()
+
+    assert mover(controller) == []
+    moved = target / ".cassini/sessions" / directory.name
+    assert not directory.exists() and not moved.exists() and not rows(target)
+    assert controller.hides(moved) and controller.app.completed == [moved] and not controller.waiting
+    assert not storage.entries(library)
+    (entry,) = in_trash_window(controller)
+    assert entry.key == directory.name
+    restore_in_trash_window(controller, entry)
+    assert rows(target) == {moved} and not in_trash_window(controller)
+
+    mover(controller)
+    restarted = start()
+    discard(restarted, directory)
+    mover(restarted)
+    assert rows(target) == {moved} and not in_trash_window(restarted)
+
+
+def test_a_discard_waits_for_a_library_move_that_is_busy_or_failed(library, start, mover, tmp_path):
+    directory, _file = published(library, "Discarded")
+    target = tmp_path / "New Library"
+    location.request(target)
+    lease = location.capture_lease(directory.name.removeprefix("Recording-"))
+    controller = start()
+    discard(controller, directory)
+    for _ in range(2):
+        assert [entry["state"] for entry in mover(controller)] == ["waiting"]
+        assert rows(library) == {directory} and not controller.hidden
+    os.close(lease)
+    occupied = target / ".cassini/sessions" / directory.name
+    occupied.mkdir(parents=True)
+    for _ in range(2):
+        assert [entry["state"] for entry in mover(controller)] == ["failed"]
+        assert directory.exists() and not controller.hidden and not module.finished_discards()
+
+    controller = start()  # The browser service still has the mark.
+    discard(controller, directory)
+    assert [entry["state"] for entry in mover(controller)] == ["failed"]
+    assert directory.exists() and not controller.hidden
+    occupied.rmdir()
+    assert mover(controller, retry=True) == []
+    assert not directory.exists() and not rows(target)
+    assert [e.key for e in in_trash_window(controller)] == [directory.name]
+
+
+def test_waiting_discards_leave_the_trash_worker_free(library, start, mover, tmp_path, monkeypatch):
+    waiting = [published(library, f"Discarded {n}", 0.1 + n / 50)[0] for n in range(3)]
+    location.request(tmp_path / "New Library")
+    slept = []
+    monkeypatch.setattr(module.time, "sleep", slept.append)
+    controller, served = start(), []
+    for directory in waiting:
+        controller.discard_recording(directory)
+    controller.submit(lambda: "served", lambda result, _error: served.append(result), changes=False)
+    drain(controller, lambda: served)
+    assert not slept and len(controller.waiting) == 3
+    assert mover(controller) == []
+    assert {e.key for e in in_trash_window(controller)} == {directory.name for directory in waiting}
+
+
+def test_a_move_by_hand_ends_a_waiting_discard(library, start, mover, tmp_path):
+    """Also without a note of it, the recording stays after Undo."""
+    directory, _file = published(library, "Discarded")
+    target = tmp_path / "New Library"
+    location.request(target)
+    controller = start()
+    discard(controller, directory)
+    operation = move_by_hand(controller, directory)
+    assert not directory.exists()
+    controller.undo(operation)
+    drain(controller, lambda: not controller.operations)
+    assert directory.exists() and not module.finished_discards()
+    for _ in range(2):
+        assert mover(controller) == []
+    assert rows(target) == {target / ".cassini/sessions" / directory.name} and not storage.entries(target)
+
+
 @pytest.mark.parametrize("phase", ["published", "retired"])
 def test_an_unfinished_move_to_another_library_is_waited_for(library, tmp_path, monkeypatch, phase):
     directory, _file = published(library, "Discarded")
-    location.request(tmp_path / "New Library")
     assert module.discarded_meeting(directory) is not None
+    location.request(tmp_path / "New Library")
     value = location.load()
     value["pending"][0]["pair"] = dict(phase=phase)
     monkeypatch.setattr(location, "load", lambda: value)
-    assert module.discarded_meeting(directory) is None
+    with pytest.raises(module.LibraryMoving) as moving:
+        module.discarded_meeting(directory)
+    assert moving.value.source == str(directory)
+
+
+DAMAGED = {
+    "unreadable": None,  # A folder has its name.
+    "corrupt": b'["Recording-',
+    "not text": b"\xff\xfe",
+    "wrong shape": b'{"finished": []}',
+    "wrong names": b'["Recording-1", 2]',
+}
+
+
+@pytest.fixture(params=DAMAGED)
+def damage(request):
+    def spoil():
+        path, content = module._finished_discards_path(), DAMAGED[request.param]
+        path.unlink(missing_ok=True)
+        if content is None:
+            path.mkdir()
+        else:
+            path.write_bytes(content)
+        return lambda: path.is_dir() if content is None else path.read_bytes() == content
+
+    return spoil
+
+
+def test_an_unreadable_history_moves_nothing_and_stays(library, start, damage):
+    restored, _file = published(library, "Restored")
+    discard(start(), restored)
+    (entry,) = storage.entries(library)
+    storage.restore(library, entry.entry_id)
+    other, _file = published(library, "Other", 0.2)
+    unchanged = damage()
+    controller = start()
+    for directory in (restored, other):
+        discard(controller, directory)
+        assert not controller.hides(directory)
+    assert rows(library) == {restored, other} and not storage.entries(library) and unchanged()
+
+
+def test_a_move_by_hand_works_with_an_unreadable_history(library, start, damage):
+    directory, _file = published(library, "Discarded")
+    module.finish_discard("Recording-earlier")
+    unchanged = damage()
+    controller = start()
+    controller.app._discarded_paths.add(str(directory))
+    move_by_hand(controller, directory)
+    assert not controller.errors and len(storage.entries(library)) == 1 and unchanged()
+
+
+@pytest.mark.parametrize("written", [False, True])
+def test_a_discard_that_cannot_be_noted_moves_nothing(library, start, monkeypatch, written):
+    directory, _file = published(library, "Discarded")
+    module.finish_discard("Recording-earlier")
+
+    def fail(path, value):
+        if written:  # It may be lost in a crash.
+            atomic_json(path, value)
+            raise DirectorySyncError("generated sync failure")
+        raise OSError("generated write failure")
+
+    monkeypatch.setattr(module, "atomic_json", fail)
+    controller = start()
+    discard(controller, directory)
+    assert rows(library) == {directory} and not controller.hides(directory) and not storage.entries(library)
+    assert module.finished_discards() == ["Recording-earlier"]
+
+    controller = start()
+    controller.app._discarded_paths.add(str(directory))
+    move_by_hand(controller, directory)
+    assert not controller.errors and len(storage.entries(library)) == 1
+    monkeypatch.setattr(module, "atomic_json", atomic_json)
+    restore_in_trash_window(controller, *in_trash_window(controller))  # Notes it now.
+    discard(start(), directory)
+    assert rows(library) == {directory} and not storage.entries(library)
+
+
+def test_a_discard_that_could_not_be_noted_is_tried_again_after_a_restart(library, start, monkeypatch):
+    directory, _file = published(library, "Discarded")
+
+    def fail(*_args):
+        raise OSError("generated write failure")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(module, "atomic_json", fail)
+        discard(start(), directory)
+    assert rows(library) == {directory}
+    discard(start(), directory)
+    assert not rows(library) and module.finished_discards() == [directory.name]
+
+
+def test_a_crash_between_the_note_and_the_move_keeps_the_recording(library, start, monkeypatch):
+    directory, _file = published(library, "Discarded")
+
+    def crash(*_args, **_options):
+        assert module.finished_discards() == [directory.name], "the note comes before the move"
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patch:
+        patch.setattr(storage, "move_to_trash", crash)
+        with pytest.raises(KeyboardInterrupt):
+            module.trash_discarded(directory, module.discarded_meeting(directory))
+    controller = start()
+    discard(controller, directory)
+    assert rows(library) == {directory} and not controller.hides(directory)
+
+
+@pytest.mark.parametrize("moved", [False, True])
+def test_a_failed_move_takes_the_note_back_only_if_nothing_moved(library, monkeypatch, moved):
+    directory, _file = published(library, "Discarded")
+    module.finish_discard("Recording-earlier")
+    move = storage.move_to_trash
+
+    def fail(*args, **options):
+        if moved:
+            move(*args, **options)
+        raise OSError("generated move failure")
+
+    monkeypatch.setattr(storage, "move_to_trash", fail)
+    with pytest.raises(OSError, match="generated"):
+        module.trash_discarded(directory, module.discarded_meeting(directory))
+    assert module.finished_discards() == ["Recording-earlier", directory.name][: 1 + moved]
