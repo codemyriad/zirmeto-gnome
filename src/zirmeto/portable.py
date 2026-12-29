@@ -302,24 +302,26 @@ def parse_decimal(value: str | None, tag: str) -> int:
 
 
 def _reject_duplicates(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
-    out: dict[str, Any] = {}
-    for key, value in pairs:
-        if key in out:
-            raise ZirmetoError(f"JSON object repeats the member {key!r}", "json-invalid")
-        out[key] = value
+    out = dict(pairs)
+    if len(out) != len(pairs):
+        seen = set()
+        for key, _value in pairs:
+            if key in seen:
+                raise ZirmetoError(f"JSON object repeats the member {key!r}", "json-invalid")
+            seen.add(key)
     return out
 
 
 def _depth(value: Any, limit: int = MAX_JSON_DEPTH) -> None:
-    stack = [(value, 1)]
-    while stack:
-        item, depth = stack.pop()
-        if depth > limit:
-            raise ZirmetoError("JSON is nested too deeply", "json-invalid")
-        if isinstance(item, dict):
-            stack.extend((v, depth + 1) for v in item.values())
-        elif isinstance(item, list):
-            stack.extend((v, depth + 1) for v in item)
+    level = [value]
+    for _ in range(limit):
+        parents = [item for item in level if isinstance(item, (dict, list))]
+        if not parents:
+            return
+        level = [child for item in parents for child in (item.values() if isinstance(item, dict) else item)]
+    # What is left is one level below the limit; a scalar there counts too.
+    if level:
+        raise ZirmetoError("JSON is nested too deeply", "json-invalid")
 
 
 def decode_chunk_set(

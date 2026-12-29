@@ -2,6 +2,7 @@
 """D24 ordered merge overlays. Original transcript items are never rewritten."""
 
 from dataclasses import replace
+from operator import attrgetter
 
 
 def resolve_merges(entries, known):
@@ -40,8 +41,10 @@ def apply_merges(words, entries, known=()):
 def speaker_metrics(words):
     """One scan-side pass after sorting, independent of UI paragraph limits."""
     result, previous, current = {}, None, None
-    for _index, word in sorted(enumerate(words), key=lambda item: (item[1].start_ms, item[0])):
-        entry = result.setdefault(word.speaker, dict(talkMs=0, last=None, sample=None))
+    for word in sorted(words, key=attrgetter("start_ms")):
+        entry = result.get(word.speaker)
+        if entry is None:
+            entry = result[word.speaker] = dict(talkMs=0, last=None, sample=None)
         start, end = word.start_ms, word.end_ms
         if end > start:
             last = entry["last"]

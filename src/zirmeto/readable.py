@@ -88,19 +88,26 @@ def readable_blocks(words, gaps, gap_break):
     return merged
 
 
-def _candidates(words, indices):
+def spoken(text):
+    """Whether *text* has a letter or digit, usually its first character."""
+    return text[:1].isalnum() or any(map(str.isalnum, text))
+
+
+def _candidates(words, indices, said):
     candidates = []
     position = 0
     while position < len(indices):
         index = indices[position]
-        if not any(c.isalnum() for c in words[index].text):
+        if not said[index]:
             position += 1
             continue
         end = position + 1
-        while end < len(indices) and not any(c.isalnum() for c in words[indices[end]].text):
+        while end < len(indices) and not said[indices[end]]:
             end += 1
         run = indices[position:end]
-        if _FINAL.search("".join(words[i].text for i in run).rstrip()):
+        text = "".join(words[i].text for i in run).rstrip()
+        # _FINAL never matches after a letter or digit.
+        if not text[-1:].isalnum() and _FINAL.search(text):
             candidates.append(run)
         position = end
     return candidates
@@ -115,12 +122,13 @@ def repair_word_ends(words, blocks):
     """
     if not words or all(word.ends_bounded_by_audio for word in words):
         return list(words)
-    candidates = [run for block in blocks for run in _candidates(words, block)]
+    said = [spoken(word.text) for word in words]
+    candidates = [run for block in blocks for run in _candidates(words, block, said)]
     excluded = {index for run in candidates for index in run}
     durations = {}
     for index, word in enumerate(words):
         samples = durations.setdefault(word.speaker, [])
-        if index not in excluded and word.end_ms > word.start_ms and any(c.isalnum() for c in word.text):
+        if index not in excluded and word.end_ms > word.start_ms and said[index]:
             samples.append(word.end_ms - word.start_ms)
     population = [duration for samples in durations.values() for duration in samples]
     fallback = median(population) if len(population) >= 8 else 250

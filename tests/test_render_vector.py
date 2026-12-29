@@ -105,6 +105,18 @@ def test_inflated_end_repair_uses_reference_words_and_provenance():
     assert repair_word_ends(words, [list(range(8)), [8, 9]])[8].end_ms == 5600
 
 
+@pytest.mark.parametrize(
+    "text, repaired", [("Yes.”", True), ("是。」", True), ("”Yes.) ", True), ("Yes", False), ("U.S", False)]
+)
+def test_only_a_word_ending_in_punctuation_has_its_end_repaired(text, repaired):
+    from zirmeto.readable import repair_word_ends
+
+    words = [Word("a", i * 500, i * 500 + 400, "word") for i in range(8)] + [Word("a", 4000, 9000, text)]
+    assert repair_word_ends(words, [list(range(9))])[8].end_ms == (5600 if repaired else 9000)
+    bounded = [Word(word.speaker, word.start_ms, word.end_ms, word.text, ends_bounded_by_audio=True) for word in words]
+    assert reading_turns(bounded)[0].end_ms == 9000
+
+
 def test_continuation_has_sixty_second_boundary_and_keeps_timestamp():
     words = [Word("a", 0, 400, "First"), Word("a", 60400, 60800, "Second"), Word("a", 120801, 121201, "Third")]
     rows = reading_turns(words)

@@ -18,7 +18,7 @@ import unicodedata
 from dataclasses import dataclass, field
 
 from .portable import Word
-from .readable import readable_blocks, repair_word_ends
+from .readable import readable_blocks, repair_word_ends, spoken
 from .source_ownership import own_gap_ranges, turn_break
 
 # How long a turn stays highlighted after its last word, so short gaps
@@ -191,12 +191,12 @@ def _spans(words):
     return [(timed[0].start_ms, timed[-1].end_ms)] if timed else []
 
 
-def _turn_spans(turn):
-    intervals = sorted(
-        span for first, last in turn.fragments or [(0, len(turn.words))] for span in _spans(turn.words[first:last])
-    )
+def _turn_spans(turn, block_spans):
+    """Union of the spans of the blocks in *turn*."""
+    if len(turn.block_positions) == 1:
+        return block_spans[turn.block_positions[0]]
     merged = []
-    for start, end in intervals:
+    for start, end in sorted(span for position in turn.block_positions for span in block_spans[position]):
         if merged and start <= merged[-1][1]:
             merged[-1] = (merged[-1][0], max(end, merged[-1][1]))
         else:
@@ -216,9 +216,9 @@ def _touches(left, right):
 
 def gap_break(gaps, first, second):
     """D63 #2: two words of one speaker never share a turn across one of its gap ranges."""
-    return bool(gaps) and turn_break(
-        own_gap_ranges(gaps, first.speaker), (first.start_ms, first.end_ms), (second.start_ms, second.end_ms)
-    )
+    ranges = own_gap_ranges(gaps, first.speaker) if gaps else ()
+    # Runs for every pair of words, and most speakers have no gap ranges.
+    return bool(ranges) and turn_break(ranges, (first.start_ms, first.end_ms), (second.start_ms, second.end_ms))
 
 
 def build_turns(words: list[Word], gaps: dict | None = None) -> list[Turn]:
@@ -238,8 +238,9 @@ def build_turns(words: list[Word], gaps: dict | None = None) -> list[Turn]:
     fragments = []
     for indices in blocks:
         chunk = [repaired[i] for i in indices]
-        timed = [i for i in indices if any(char.isalnum() for char in words[i].text)] or indices
-        start, end = words[timed[0]].start_ms, words[timed[-1]].end_ms
+        first = next((i for i in indices if spoken(words[i].text)), indices[0])
+        last = next((i for i in reversed(indices) if spoken(words[i].text)), indices[-1])
+        start, end = words[first].start_ms, words[last].end_ms
         if any(repaired[i] is not words[i] for i in indices):
             end = max(start, min(end, max(word.end_ms for word in chunk)))
         fragment = Turn(0, chunk[0].speaker, chunk, indices[0], start, end)
@@ -290,20 +291,24 @@ def build_turns(words: list[Word], gaps: dict | None = None) -> list[Turn]:
         opened[fragment.speaker] = (run, position)
     for run in turns:
         run.display = tuple(displays[run.index])
-    _attach_asides(turns)
-    _mark_overlap(turns)
+    turn_spans = [_turn_spans(turn, spans) for turn in turns]
+    _attach_asides(turns, spans, turn_spans)
+    _mark_overlap(turns, turn_spans)
     return turns
 
 
-def _attach_asides(turns: list[Turn]) -> None:
+def _attach_asides(turns: list[Turn], block_spans, turn_spans) -> None:
     # Index each host seam once, rather than rescanning all its fragments for
     # every short reply. Suffix minima preserve the viewer's last-block rule
     # even when a producer's block timings are not monotone.
     seams, host_bounds = [], {}
     for host in turns:
-        if not _bounds(_turn_spans(host)):
+        if not _bounds(turn_spans[host.index]):
             continue
-        fragments = [(a, b, _bounds(_spans(host.words[a:b]))) for a, b in host.fragments]
+        fragments = [
+            (a, b, _bounds(block_spans[position]))
+            for (a, b), position in zip(host.fragments, host.block_positions, strict=True)
+        ]
         host_bounds[host.index] = sorted(bounds for _a, _b, bounds in fragments if bounds)
         following = float("inf")
         for i in range(len(fragments) - 1, -1, -1):
@@ -318,7 +323,7 @@ def _attach_asides(turns: list[Turn]) -> None:
     seams.sort()
     active, expiry, cursor, candidates = {}, [], 0, {}
     for turn in sorted(turns, key=lambda turn: turn.start_ms):
-        pool = _turn_spans(turn)
+        pool = turn_spans[turn.index]
         if not _bounds(pool) or sum(end - start for start, end in pool) > ASIDE_MAX_MS:
             continue
         while cursor < len(seams) and seams[cursor][0] < turn.start_ms:
@@ -357,11 +362,11 @@ def _attach_asides(turns: list[Turn]) -> None:
         host.asides.sort(key=lambda pair: pair[1].start_ms)
 
 
-def _mark_overlap(turns):
+def _mark_overlap(turns, turn_spans):
     # Sweep actual audible intervals, not long turn envelopes containing
     # thousands of holes. Work tracks spans and real intersections; dense
     # simultaneous speech necessarily has one result per intersecting pair.
-    events = sorted((start, end, turn.index) for turn in turns for start, end in _turn_spans(turn) if end > start)
+    events = sorted((start, end, turn.index) for turn in turns for start, end in turn_spans[turn.index] if end > start)
     active, expiry, durations = {}, [], {}
     for serial, (start, end, index) in enumerate(events):
         while expiry and expiry[0][0] <= start:

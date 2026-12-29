@@ -16,7 +16,7 @@ from zirmeto.library import turn_gaps
 from zirmeto.meeting_text import reading_turns
 from zirmeto.portable import Word
 from zirmeto.source_ownership import speaker_gap_ranges, turn_break
-from zirmeto.transcript import SEAM_GAP_MS, build_turns
+from zirmeto.transcript import SEAM_GAP_MS, build_turns, gap_break
 
 ROOT = Path(__file__).parents[1] / "browser-protocol/conformance/multistream"
 WRITEDOWN = json.loads((ROOT / "writedown.json").read_text())
@@ -96,6 +96,14 @@ def test_files_without_gaps_get_no_breaks():
     assert speaker_gap_ranges([track()]) == {"track-s": ()}
     assert grouped("track-s", words, speaker_gap_ranges([track()])) == ([2],) * 3
     assert grouped("track-s", words, None) == ([2],) * 3
+
+
+def test_a_gap_range_breaks_only_its_own_speakers_words():
+    first, second = words_of("a", [(0, 1000), (2000, 3000)])
+    between = ((16000, 17600),)
+    assert gap_break({"a": between}, first, second)
+    for gaps in (None, {}, {"a": ()}, {"a": (), "b": between}, {"b": between}):
+        assert not gap_break(gaps, first, second)
 
 
 def test_only_the_speakers_own_tracks_split_its_turns():

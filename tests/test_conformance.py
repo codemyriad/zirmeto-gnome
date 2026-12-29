@@ -5,6 +5,9 @@ The vectors and index.json are vendored from zirmeto-format's
 spec/conformance/ (CC0-1.0).
 """
 
+import base64
+import gzip
+import hashlib
 import json
 from pathlib import Path
 
@@ -76,6 +79,35 @@ def test_vector(vector_id):
     for warning in expect.get("warnings", []):
         if warning["code"] == "tag-manifest-disagreement" and warning["tag"].startswith("CASSINI_TX"):
             assert any(n.tag == warning["tag"] for n in meeting.warnings)
+
+
+def decode_json(text):
+    raw = text.encode()
+    tags = {"X_000": base64.urlsafe_b64encode(gzip.compress(raw)).decode()}
+    return portable.decode_chunk_set(tags, "X_", 1, sha256=hashlib.sha256(raw).hexdigest(), raw_bytes=len(raw))
+
+
+@pytest.mark.parametrize(
+    "containers, inside, valid",
+    [(63, "1", True), (63, "{}", True), (64, "", True), (64, "1", False), (64, "[]", False), (65, "", False)],
+)
+def test_json_has_at_most_64_levels(containers, inside, valid):
+    lists = "[" * containers + inside + "]" * containers
+    text = '{"a":' + lists[1:-1] + "}"
+    for value in (lists, text):
+        if valid:
+            assert json.dumps(decode_json(value), separators=(",", ":")) == value
+        else:
+            with pytest.raises(portable.ZirmetoError, match="nested too deeply") as error:
+                decode_json(value)
+            assert error.value.code == "json-invalid"
+
+
+def test_json_names_the_first_repeated_member():
+    assert decode_json('{"b":1,"a":{"b":1}}') == {"b": 1, "a": {"b": 1}}
+    with pytest.raises(portable.ZirmetoError, match="repeats the member 'b'") as error:
+        decode_json('{"x":{"a":1,"b":2,"b":2,"a":1}}')
+    assert error.value.code == "json-invalid"
 
 
 def test_plain_audio_digest_matches_multichunk():
