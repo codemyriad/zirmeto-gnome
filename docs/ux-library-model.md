@@ -43,6 +43,8 @@ gated quotes, consecutive turns and whitespace/override rules follow D6.
 rescan. Parsed JSON, sidecar/embedded words, Opus headers/digests, WAV headers and
 unchanged derived rows are cached by device/inode/size/mtime_ns/ctime_ns. The scanner lock
 serializes cache access. No cache is authoritative or written into the Library.
+`LibraryScanner.for_meeting(directory).scan_meeting(directory)` returns one row
+for background work. It reads only the headers of other meetings' published files.
 A cold scan still checks each received file's integrity, as R3 requires; this is
 worker I/O, not UI-thread work.
 

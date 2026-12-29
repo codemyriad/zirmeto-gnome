@@ -470,17 +470,26 @@ def _summary_markdown(manifest: dict[str, Any]) -> str | None:
     return None
 
 
-def interpret(head, comments, vendor=None, *, stream=None):
-    """Only arbitrate competing families. Keep single-family diagnostics and defer audio verification."""
+def generations(head, comments, vendor=None):
+    """Yield (meeting, mixed) for each tag generation in a header, preferred first.
+
+    Nothing is checked against the words or the audio, so with `mixed` any of them may be the one that counts.
+    """
     comments = [(key.upper(), value) for key, value in comments]
     if not any(key.startswith(READ_PREFIXES[0]) for key, _ in comments):
-        return _interpret(head, comments, vendor)
+        yield _interpret(head, comments, vendor), False
+        return
     common = [(key, value) for key, value in comments if not key.startswith(READ_PREFIXES)]
     mixed = any(key.startswith(WRITE_PREFIX) for key, _ in comments)
-    preferred = None
-    for prefix in READ_PREFIXES:
+    for prefix in READ_PREFIXES if mixed else READ_PREFIXES[:1]:
         family = [(WRITE_PREFIX + key[len(prefix) :], value) for key, value in comments if key.startswith(prefix)]
-        result = _interpret(head, common + family, vendor, generation=prefix, mixed=mixed)
+        yield _interpret(head, common + family, vendor, generation=prefix, mixed=mixed), mixed
+
+
+def interpret(head, comments, vendor=None, *, stream=None):
+    """Only arbitrate competing families. Keep single-family diagnostics and defer audio verification."""
+    preferred = None
+    for result, mixed in generations(head, comments, vendor):
         if not mixed:
             return result
         if preferred is None:

@@ -100,10 +100,11 @@ def current_meeting(directory, *, scanner=None):
     from .library import LibraryScanner
 
     directory = owned_directory(Path(directory))
-    scanner = scanner if scanner is not None else LibraryScanner.for_meeting(directory)
-    meeting = next(
-        (m for m in scanner.scan(changed_directories={directory}).meetings if m.directory == directory), None
-    )
+    if scanner is None:
+        meeting = LibraryScanner.for_meeting(directory).scan_meeting(directory)
+    else:
+        rows = scanner.scan(changed_directories={directory}).meetings
+        meeting = next((m for m in rows if m.directory == directory), None)
     if meeting is None or not meeting.metadata_editable:
         raise ValueError("Speaker edits require an editable meeting in the Library")
     return meeting

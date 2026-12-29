@@ -32,6 +32,13 @@ REFERENCE = dict(kind="sidecar", file="transcript.json", format="cassini.words.v
 RECOGNITION_CACHE_FILE = recognition_cache.FILE
 
 
+def _current_meeting(directory):
+    meeting = LibraryScanner.for_meeting(directory).scan_meeting(directory)
+    if meeting is None:
+        raise ValueError("The meeting is no longer in the Library")
+    return meeting
+
+
 def frozen_style(transcript, preference, *, paused=False):
     """Keep live/paused work and migrate only unfinished implicit Verbatim jobs."""
     status = transcript.get("status")
@@ -1627,8 +1634,7 @@ class TranscriptionQueue:
             if self._follow_directory is not None and not self._any_alias_in(dir_aliases, self._follow_aliases):
                 self._signal_follower_stop_locked(drain=False, cancel_client=True)
         directory = canonical
-        scanner = LibraryScanner.for_meeting(canonical)
-        meeting = next(m for m in scanner.scan(changed_directories={canonical}).meetings if m.directory == canonical)
+        meeting = _current_meeting(canonical)
         metadata = read_metadata(directory)
         if (
             not meeting.metadata_editable
@@ -1726,7 +1732,7 @@ class TranscriptionQueue:
         # How many of its words the job retains is read from that sidecar when it
         # starts (_retained_count), not from these words: a published meeting shows
         # its file's words. An explicit retry follows the same rule as auto-resume.
-        meeting = next(m for m in scanner.scan(changed_directories={canonical}).meetings if m.directory == canonical)
+        meeting = _current_meeting(canonical)
         is_resuming = bool(meeting.words) or recognition_cache.present(canonical)
         if initial_eta is not None or is_resuming:
             # D121 (D-1411): Resume says Resuming from the first frame, before the job starts.
@@ -2722,11 +2728,7 @@ class TranscriptionQueue:
             state = self.voice_store.refresh()
             if state["readOnly"]:
                 return
-            meeting = next(
-                m
-                for m in LibraryScanner.for_meeting(directory).scan(changed_directories={directory}).meetings
-                if m.directory == directory
-            )
+            meeting = _current_meeting(directory)
             if not meeting.metadata_editable:
                 return
             background = affected is None

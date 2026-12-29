@@ -547,14 +547,7 @@ def queue_saved_for_later(path, *, style=None, queued_model="whistle"):
         if value["transcript"]["status"] in ("none", "failed"):
             from .library import LibraryScanner
 
-            meeting = next(
-                (
-                    m
-                    for m in LibraryScanner.for_meeting(directory).scan(changed_directories={directory}).meetings
-                    if m.directory == directory
-                ),
-                None,
-            )
+            meeting = LibraryScanner.for_meeting(directory).scan_meeting(directory)
             if meeting and meeting.has_audio and (meeting.origin != "own" or any(t.frames for t in meeting.tracks)):
                 from .transcription import frozen_style
 

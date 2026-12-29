@@ -24,9 +24,12 @@ def load_open_meeting(path, root=None, *, scanner=None, capture_activity=None):
     except ValueError:
         owned = False
     if path.name == "session.json" or path.is_dir() or owned and directory.name.startswith("Received-"):
-        reader = scanner if owned and scanner is not None else LibraryScanner.for_meeting(directory)
-        snapshot = reader.scan(capture_activity=capture_activity if owned else None, changed_directories={directory})
-        meeting = next((m for m in snapshot.meetings if m.directory == directory), None)
+        activity = capture_activity if owned else None
+        if owned and scanner is not None:
+            rows = scanner.scan(capture_activity=activity, changed_directories={directory}).meetings
+            meeting = next((m for m in rows if m.directory == directory), None)
+        else:
+            meeting = LibraryScanner.for_meeting(directory).scan_meeting(directory, capture_activity=activity)
         if meeting is not None and (path.is_dir() or path.name == "session.json" or meeting.audio_file == path):
             return replace(meeting, metadata_editable=meeting.metadata_editable and owned)
         if path.is_dir() or path.name == "session.json":

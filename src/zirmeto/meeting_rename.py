@@ -37,14 +37,7 @@ def rename_meeting(directory, value):
         directory = location.owned_directory(Path(directory))
         if location.capture_busy(meeting_id(directory)):
             raise ValueError("The meeting is still recording or saving")
-        meeting = next(
-            (
-                m
-                for m in LibraryScanner.for_meeting(directory).scan(changed_directories={directory}).meetings
-                if m.directory == directory
-            ),
-            None,
-        )
+        meeting = LibraryScanner.for_meeting(directory).scan_meeting(directory)
         if meeting is None or meeting.lifecycle != "saved" or not meeting.metadata_editable:
             raise ValueError("Rename requires an editable saved Library meeting")
         current = read_metadata(directory)
