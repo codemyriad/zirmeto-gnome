@@ -155,9 +155,12 @@ with tempfile.TemporaryDirectory() as temporary:
     # The turn menu marks the turn's first word, whatever the playhead.
     turns = [t for t in meeting_page._turns if t.start_ms >= 1000 and t.words]
     turn = turns[0]
-    until(lambda: turn.index in meeting_page.bound or meeting_page.bound, "no transcript rows were built")
-    row = meeting_page.bound.get(turn.index, next(iter(meeting_page.bound.values())))[2]
-    turn = row._turn
+    # Until the new layout is ready, the page keeps the rows of the meeting it showed before.
+    until(
+        lambda: turn.index in meeting_page.bound and meeting_page.bound[turn.index][0] == turn,
+        "the meeting's own transcript rows were not built",
+    )
+    row = meeting_page.bound[turn.index][2]
     popover = meeting_page._open_turn_menu(row, turn, 30, 10)
     until(lambda: popover.get_mapped(), "the turn menu did not open")
     item = next(
