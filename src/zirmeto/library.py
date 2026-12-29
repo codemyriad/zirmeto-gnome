@@ -481,8 +481,11 @@ class LibraryScanner:
     the root. One lock serializes scans/caches, including worker-thread callers.
     """
 
-    def __init__(self, root=None, *, include_published=True):
+    def __init__(self, root=None, *, include_published=True, published_words=True):
         self.include_published = include_published
+        # False: a meeting marked published comes without the words of its folder (see with_words).
+        self.published_words = published_words
+        self._words_for = set()
         self.root = library_root(root)
         self._lock = threading.RLock()
         self._files = FileCache()
@@ -533,6 +536,21 @@ class LibraryScanner:
         with self._lock:
             snapshot = self._scan(capture_activity or {}, {directory}, only=directory)
         return next((m for m in snapshot.meetings if m.directory == directory), None)
+
+    def with_words(self, directories, activity):
+        """Fresh rows, by directory, of the meetings here whose words were left out until now.
+
+        For published meetings without a file. Their words are read in later scans too.
+        """
+        with self._lock:
+            names = {directory.name for directory in directories} - self._words_for
+            if not names:
+                return {}
+            self._words_for |= names
+            for name in names:
+                self._row_cache.pop(name, None)
+            snapshot = self._scan(activity, names)
+        return {m.directory: m for m in snapshot.meetings if m.directory.name in names}
 
     def _scan(self, activity, changed, only=None):
         activity = {str(k).lower(): v for k, v in activity.items()}
@@ -658,6 +676,7 @@ class LibraryScanner:
             self._files.forget(directory)
         self._preview_cache.pop(name, None)
         self._row_cache.pop(name, None)
+        self._words_for.discard(name)
         self._folder_diagnostics.pop(name, None)
         self._directories.pop(name, None)
 
@@ -1049,6 +1068,10 @@ class LibraryScanner:
         self._preview_cache[name] = words, result, rows, gaps, listening, labels
         return result
 
+    def _words_unused(self, directory, metadata):
+        """Whether the published file, which has the words, stands in for this row."""
+        return not self.published_words and metadata.get("published") is True and directory.name not in self._words_for
+
     def _transcript(self, fd, directory, metadata, origin, embedded, trusted, embedded_words, diagnostics):
         value = metadata.get("transcript")
         status = value["status"] if value else None
@@ -1074,7 +1097,9 @@ class LibraryScanner:
                     )
                 ):
                     raise ValueError("received-body-untrusted")
-                if reference["kind"] == "sidecar":
+                if reference["kind"] == "sidecar" and self._words_unused(directory, metadata):
+                    pass
+                elif reference["kind"] == "sidecar":
 
                     def load_words(stream, info):
                         data = stream.read(portable.INFLATE_CEILING + 1)
