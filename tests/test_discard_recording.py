@@ -140,10 +140,15 @@ def test_a_recording_already_in_the_trash_is_not_looked_for(library, calls, star
     assert calls.all == calls.one == 0 and directory.exists()
 
 
-def test_a_restore_after_a_failed_discard_and_a_move_by_hand_stays(library, start):
+@pytest.mark.parametrize("moved", [False, True])
+def test_a_restore_after_a_failed_discard_and_a_move_by_hand_stays(library, start, tmp_path, moved):
     directory, _file = published(library, "Discarded")
     controller = start()
     controller.app._discarded_paths.add(str(directory))
+    if moved:  # The browser service still reports the old folder.
+        library = tmp_path / "New Library"
+        location.request(library)
+        location.process()
     controller.app.settings_dialog = controller.app.comfort = controller.app.library_relocator = None
     controller.app._quitting = False
     window = SimpleNamespace(
@@ -157,7 +162,7 @@ def test_a_restore_after_a_failed_discard_and_a_move_by_hand_stays(library, star
     (entry,) = storage.entries(library)
     storage.restore(library, entry.entry_id)
     discard(start(), directory)
-    assert directory.exists() and not storage.entries(library)
+    assert location.owned_directory(directory).exists() and not storage.entries(library)
 
 
 def test_a_recording_still_being_saved_is_moved_when_its_lease_ends(library, start, monkeypatch):
@@ -192,6 +197,41 @@ def test_a_recording_published_during_the_look_goes_with_its_file(library, start
     discard(start(), directory)
     assert found[0].published_file is None and found[1].published_file is not None and len(found) == 2
     assert not directory.exists() and not list(library.glob("*.opus"))
+
+
+def test_a_library_move_that_ends_during_the_look_is_followed(library, start, tmp_path, monkeypatch):
+    directory, _file = published(library, "Discarded")
+    target = tmp_path / "New Library"
+    found = []
+    original = module.discarded_meeting
+
+    def look(path):
+        found.append(original(path))
+        if len(found) == 1:
+            location.request(target)
+            location.process()
+        return found[-1]
+
+    monkeypatch.setattr(module, "discarded_meeting", look)
+    discard(start(), directory)
+    assert [meeting.directory for meeting in found] == [directory, target / ".cassini/sessions" / directory.name]
+    assert not rows(target) and [e.key for e in storage.entries(target)] == [directory.name]
+
+
+def test_a_refusal_that_stays_the_same_is_not_repeated(library, calls, start, monkeypatch):
+    """Each refused move reads the header of every published file."""
+    published(library, "Other")
+    directory, file = published(library, "Discarded", 0.3)
+    data = bytearray(file.read_bytes())
+    data[-1] ^= 1  # Damaged audio, but the header still names the recording.
+    file.write_bytes(data)
+    identity, read = storage.IDENTITY, []
+    monkeypatch.setattr(storage, "IDENTITY", lambda path, **options: (read.append(path), identity(path, **options))[1])
+    controller = start()
+    discard(controller, directory, attempts=10)
+    assert calls.one == 2 and len(read) == 4
+    assert directory.exists() and file.exists() and not controller.hides(directory)
+    assert not storage.entries(library) and not module.finished_discards()
 
 
 def test_an_unsaved_recording_stays_and_a_restarted_app_tries_again(library, start):

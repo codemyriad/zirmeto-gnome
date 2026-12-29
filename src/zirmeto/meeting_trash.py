@@ -171,7 +171,9 @@ def discarded_meeting(directory):
         meeting = LibraryScanner.for_meeting(directory).scan_meeting(directory)
     except ValueError:
         return None
-    return meeting if meeting is not None and meeting.lifecycle == "saved" else None
+    if meeting is None or meeting.lifecycle != "saved" or location.capture_busy(meeting.id):
+        return None
+    return meeting
 
 
 def forget_purged(voices, root, identities):
@@ -293,7 +295,8 @@ class MeetingTrash:
                     future.result()  # Drain finished/failed writers; their own UI reports the error.
             moved = trash_meeting(meeting, queue=queue)
             forget_history(meeting.directory)
-            if str(directory) in getattr(self.app, "_discarded_paths", ()):
+            # Compare names: the Library may have moved since. Copy: GTK may add a path meanwhile.
+            if directory.name in {Path(path).name for path in tuple(getattr(self.app, "_discarded_paths", ()))}:
                 finish_discard(directory.name)  # Its discard failed before; a Restore now stays.
             return moved
 
@@ -319,6 +322,7 @@ class MeetingTrash:
             if any(entry.key == directory.name for root in location.roots() for entry in storage.entries(root)):
                 finish_discard(directory.name)
                 return None
+            refused = None
             for attempt in range(attempts):
                 if attempt:
                     time.sleep(delay)
@@ -327,7 +331,12 @@ class MeetingTrash:
                     continue
                 try:
                     moved = trash_meeting(meeting, queue=queue)
-                except storage.Refused as error:  # Nothing changed: it is still being saved or published.
+                except (storage.Refused, ValueError) as error:
+                    # Nothing moved. Look again: it was published, or its Library moved, since the look.
+                    found = meeting.directory, meeting.published_file
+                    if found == refused:
+                        raise  # It did not change, and each try reads the header of every published file.
+                    refused = found
                     LOG.info("A discarded recording cannot move to the Trash yet: %s", error)
                     continue
                 finish_discard(directory.name)
