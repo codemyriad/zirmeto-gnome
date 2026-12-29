@@ -23,6 +23,21 @@ def _joined(words, indices):
     return text
 
 
+def _word_count(words, indices):
+    return len(_joined(words, indices).split())
+
+
+def _ends_sentence(words, indices):
+    """Whether the joined text ends a sentence, from its last words only."""
+    text = ""
+    for index in reversed(indices):
+        text = words[index].text.strip() + text
+        # Only a word that starts with ")" can close a sentence ended before it.
+        if text and text[0] != ")":
+            break
+    return bool(_SENTENCE.search(text))
+
+
 def readable_blocks(words, gaps, gap_break):
     """Group in file order, then merge small neighbors (portable.ts)."""
     grouped = []
@@ -32,7 +47,6 @@ def readable_blocks(words, gaps, gap_break):
             first, last = words[current[0]], words[current[-1]]
             gap = max(0, word.start_ms - last.end_ms)
             target = len(current) >= 96 or last.end_ms - first.start_ms >= 45000
-            boundary = bool(_SENTENCE.search(_joined(words, current))) or gap >= 2200
             if (
                 word.speaker != first.speaker
                 or gap_break(gaps, last, word)
@@ -40,7 +54,7 @@ def readable_blocks(words, gaps, gap_break):
                 or word.end_ms - first.start_ms > 90000
                 or len(current) + 1 > 140
                 or target
-                and boundary
+                and (gap >= 2200 or _ends_sentence(words, current))
             ):
                 grouped.append(current)
                 current = []
@@ -48,13 +62,13 @@ def readable_blocks(words, gaps, gap_break):
     if current:
         grouped.append(current)
     merged = []
+    previous_count = 0
     for block in grouped:
+        block_count = _word_count(words, block)
         if merged:
             previous = merged[-1]
             a, b = words[previous[0]], words[previous[-1]]
             c, d = words[block[0]], words[block[-1]]
-            previous_count = len(_joined(words, previous).split())
-            block_count = len(_joined(words, block).split())
             small = (
                 previous_count < 18 or block_count < 18 or b.end_ms - a.start_ms < 8000 or d.end_ms - c.start_ms < 8000
             )
@@ -67,8 +81,10 @@ def readable_blocks(words, gaps, gap_break):
                 and small
             ):
                 previous.extend(block)
+                previous_count = _word_count(words, previous)
                 continue
         merged.append(block)
+        previous_count = block_count
     return merged
 
 

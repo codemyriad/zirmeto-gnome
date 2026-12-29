@@ -1,7 +1,10 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 
+import pytest
+
 from zirmeto import transcript
 from zirmeto.portable import Word
+from zirmeto.readable import readable_blocks
 
 
 def w(speaker, start, end, text):
@@ -161,3 +164,21 @@ def test_d38_in_reader_search_matches_displayed_text():
     assert transcript.find_matches(turns, "“said") == [(0, 0)]
     assert transcript.find_matches(turns, "”") == [(0, 1)]
     assert transcript.find_matches(turns, '"') == []
+
+
+@pytest.mark.parametrize(
+    "ending, closes",
+    [
+        (["end."], True),
+        (["end.", "", " "], True),
+        (["end", "?", ")", ')"'], True),
+        (["end.", '"'], False),  # Joined with a space, so not part of the sentence end.
+        (["end", ")"], False),
+        ([".", "end"], False),
+    ],
+)
+def test_a_long_block_ends_only_after_a_whole_sentence(ending, closes):
+    texts = ["word"] * (96 - len(ending)) + ending + ["Next"] * 30
+    words = [w("a", i * 400, i * 400 + 400, text) for i, text in enumerate(texts)]
+    first = readable_blocks(words, [], lambda *_: False)[0]
+    assert len(first) == (96 if closes else 126)
