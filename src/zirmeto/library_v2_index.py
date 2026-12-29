@@ -310,7 +310,8 @@ class PublishedIndex:
         published_key = audio.file_key if transcript != "damaged" else None
         language = audio.language if transcript == "done" or audio.words else None
         # S-12 Q9: transient status may run ahead; Q14 keeps the file's default
-        # words authoritative. Live working-copy display is pending R54.
+        # words authoritative. The open meeting shows a first transcription's words
+        # so far from the queue's live transcript (D130), never from this projection.
         local_revision = working.metadata.get("revision") if working else None
         if working and working.metadata_editable and type(local_revision) is int and local_revision >= revision:
             local = working.metadata

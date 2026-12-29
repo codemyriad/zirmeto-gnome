@@ -105,6 +105,10 @@ def track_label(track: str, kind: str, name: str = "") -> SpeakerLabel:
 
     if kind in OWN_KINDS:
         return SpeakerLabel("me", text("live.speaker.you"))
+    if kind == "original":
+        # A file without its capture is one track that holds everyone. Its finished
+        # transcript says the same where D24 does not separate the voices.
+        return SpeakerLabel("track-original", text("common.speaker.unnamed", n=1), provisional=True)
     if name and kind not in OWN_KINDS and kind != "system":
         return SpeakerLabel("track-" + track, name)
     return SpeakerLabel("others", text("live.speaker.others"))

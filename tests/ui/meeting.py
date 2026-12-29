@@ -535,6 +535,27 @@ with tempfile.TemporaryDirectory() as temporary:
         until(lambda: page._live_future is None)
         assert page._turns is original and page.find_entry.get_text() == "Second"
 
+        # D130: the running job adds its own words from its thread, and the app tells the open page.
+        import threading
+
+        from zirmeto.live_transcript import JobLines
+
+        def job():
+            queue = app._ensure_transcriber()
+            lines = JobLines(
+                queue.live, queued.directory, lambda: {queued.directory}, lambda: queue.live_changed(queued.directory)
+            )
+            for start, word in ((30000, "Between."), (70000, "Last.")):
+                lines.add([dict(startMs=start, endMs=start + 400, text=word)], "microphone", "microphone")
+            lines.finish()
+
+        worker = threading.Thread(target=job)
+        worker.start()
+        until(lambda: not worker.is_alive() and page.list.ready and len(page.bound) == 4)
+        assert [page.bound[i][1].get_text() for i in range(4)] == ["First.", "Between.", "Second line.", "Last."]
+        until(lambda: page._find_matches and page._find_matches[0].row_index == 2)
+        assert page.find_entry.get_text() == "Second"
+
         running = replace(meeting, transcript="running", eta_minutes=3)
         live_prog = TranscriptionProgress(
             step="words",
