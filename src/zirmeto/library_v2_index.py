@@ -60,12 +60,18 @@ def root_audio(stream, info):
     )
 
 
-def named_session(stream, _info):
-    """The session folder name in a file's header, or None. The audio and words are not read."""
-    embedded = portable.interpret(*portable.read_header(stream), stream=stream)
-    extension = (embedded.manifest or {}).get("x")
-    ours = extension.get(xschema.DOMAIN) if isinstance(extension, dict) else None
-    return f"{ours.get('origin')}-{ours.get('sessionId')}" if isinstance(ours, dict) else None
+def named_sessions(stream, _info):
+    """The session folder names in a file's header. The audio and words are not read.
+
+    A file with both tag generations can name two. Only a full read tells which one counts.
+    """
+    names = set()
+    for embedded, _mixed in portable.generations(*portable.read_header(stream)):
+        extension = (embedded.manifest or {}).get("x")
+        ours = extension.get(xschema.DOMAIN) if isinstance(extension, dict) else None
+        if isinstance(ours, dict):
+            names.add(f"{ours.get('origin')}-{ours.get('sessionId')}")
+    return names
 
 
 class PublishedIndex:
@@ -98,7 +104,7 @@ class PublishedIndex:
         if path == only:
             return True
         try:
-            return self.files.get(fd, path, "published-session", named_session) == only.name
+            return only.name in self.files.get(fd, path, "published-sessions", named_sessions)
         except (OSError, ValueError, KeyError, TypeError):
             return False  # A full read fails too, and then the file is a row of its own.
 

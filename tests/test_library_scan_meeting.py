@@ -2,6 +2,7 @@
 # ruff: noqa: E402 - runtime-dependent fixtures follow explicit dependency checks.
 """LibraryScanner.scan_meeting: the row of a full scan, without reading other meetings' files."""
 
+import os
 import shutil
 from datetime import UTC, datetime
 from types import SimpleNamespace
@@ -35,6 +36,24 @@ def rewrite(path, change):
         vendor, fields = edit.comment_fields(stream)
     stage = path.with_suffix(".test-stage")
     edit.rewrite(path, stage, edit.edited_fields(fields, tags, chunk_prefixes=(edit.MANIFEST_PREFIX,)), vendor)
+    stage.replace(path)
+
+
+def add_generation(path, change=lambda manifest: None):
+    """Add the newer tag family beside the old one, with its own manifest."""
+    old, new = portable.WRITE_PREFIX, portable.READ_PREFIXES[0]
+    live = portable.read_meeting(str(path))
+    manifest = live.manifest
+    change(manifest)
+    for group in ("transcripts", "readableTranscripts"):
+        for entry in manifest.get(group, []):
+            entry["payloadRef"]["prefix"] = entry["payloadRef"]["prefix"].replace(old, new)
+    tags = {**live.tags, **chunk_set(edit.MANIFEST_PREFIX, manifest, MANIFEST_MIME)[0]}
+    added = [f"{name.replace(old, new)}={value}".encode() for name, value in tags.items() if name.startswith(old)]
+    with path.open("rb") as stream:
+        vendor, fields = edit.comment_fields(stream)
+    stage = path.with_suffix(".test-stage")
+    edit.rewrite(path, stage, fields + added, vendor)
     stage.replace(path)
 
 
@@ -108,6 +127,22 @@ def library(tmp_path):
     shutil.rmtree(directory)
     add("foreign file", path, path.name)
 
+    _sid, _directory, path = published("two tag generations", "Both generations")
+    add_generation(path)
+
+    # The generations name different meetings: only a full read tells which one counts.
+    for kind, damaged in (("newer", False), ("older", True)):
+        _sid, directory, path = published(f"generations differ, {kind} counts", kind)
+        other = str(uuid4())
+
+        def name_other(manifest, other=other, damaged=damaged):
+            manifest["x"][xschema.DOMAIN]["sessionId"] = other
+            if damaged:
+                manifest["integrity"]["opusAudioSha256"] = "0" * 64
+
+        add_generation(path, name_other)
+        add(f"generations differ, {kind} counts, other meeting", layout.session("Recording", other), path.name)
+
     broken = tmp_path / "broken.opus"
     broken.write_bytes(b"bad")
     add("broken file", broken, broken.name)
@@ -167,6 +202,7 @@ def full(root):
 
 
 GONE = {
+    "generations differ, older counts, other meeting",
     "v1 folder with a session",
     "pending delete",
     "pending trash",
@@ -197,6 +233,8 @@ def test_one_meeting_is_the_row_of_a_full_scan_and_reads_only_its_files(library,
     assert rows["untrusted file"].published_missing and rows["missing file"].published_missing
     assert rows["untrusted file itself"].transcript == rows["broken file"].transcript == "damaged"
     assert rows["untrusted copy"].metadata_editable
+    assert rows["generations differ, newer counts"].published_missing
+    assert not rows["generations differ, older counts"].published_missing
 
 
 def test_a_full_scan_after_one_meeting_is_complete_and_keeps_its_reads(library, reads):
@@ -239,6 +277,28 @@ def test_queueing_a_meeting_reads_no_other_published_file(library, reads):
     assert reads == [inode]
     with pytest.raises(ValueError):
         _current_meeting(library.targets["unknown meeting"])
+
+
+def test_other_files_with_two_tag_generations_are_not_checked(library, monkeypatch):
+    hashed, decoded = [], []
+    digest, words = portable.compute_audio_digest, portable.load_words
+
+    def counted_digest(stream, *rest):
+        hashed.append(os.fstat(stream.fileno()).st_ino)
+        return digest(stream, *rest)
+
+    def counted_words(*arguments):
+        decoded.append(arguments)
+        return words(*arguments)
+
+    monkeypatch.setattr(portable, "compute_audio_digest", counted_digest)
+    monkeypatch.setattr(portable, "load_words", counted_words)
+    inode = (library.root / next(iter(library.files["published"]))).stat().st_ino
+    assert LibraryScanner(library.root).scan_meeting(library.targets["published"]) is not None
+    assert set(hashed) == {inode} and not decoded
+
+    LibraryScanner(library.root).scan_meeting(library.targets["two tag generations"])
+    assert decoded
 
 
 def test_one_meeting_reads_no_other_session_folder(library, monkeypatch):
