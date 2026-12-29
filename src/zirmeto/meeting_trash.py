@@ -9,6 +9,7 @@ at launch and hourly. All file work runs on one worker thread, in request order.
 """
 
 import contextlib
+import json
 import logging
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -19,6 +20,7 @@ from pathlib import Path
 from gi.repository import Adw, Gio, GLib
 
 from . import library_location as location
+from .atomic_file import atomic_json
 from .library_publication import root_for
 from .library_v2 import journal
 from .library_v2 import trash as storage
@@ -28,6 +30,7 @@ from .trash_cleanup import TrashCleanup
 
 LOG = logging.getLogger(__name__)
 EXPIRY_SECONDS = 3600
+FINISHED_DISCARDS = 100  # The browser service lists its last 20 recordings.
 
 
 def menu_item():
@@ -120,6 +123,55 @@ def trash_meeting(meeting, *, queue=None):
             guard=lambda: meeting_store.LOCK,
         )
     return root, entry_id
+
+
+def _finished_discards_path():
+    from .call_history import history_path
+
+    return history_path().with_name("finished-discards.json")
+
+
+def finished_discards():
+    """Worker only: folder names of the discarded recordings that already went to the Trash.
+
+    The browser service outlives the app and keeps its discard marks. Without this a
+    restarted app would trash a recording again that the person has restored."""
+    try:
+        names = json.loads(_finished_discards_path().read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return []
+    except (OSError, ValueError) as error:
+        LOG.warning("Could not read which discarded recordings are finished: %s", error)
+        return []
+    return [name for name in names if isinstance(name, str)] if isinstance(names, list) else []
+
+
+def finish_discard(name):
+    """Worker only: never act on this recording's discard mark again."""
+    names = [n for n in finished_discards() if n != name]
+    path = _finished_discards_path()
+    try:
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        atomic_json(path, [*names, name][-FINISHED_DISCARDS:])
+    except OSError as error:
+        LOG.warning("Could not remember a finished discard: %s", error)
+
+
+def discarded_meeting(directory):
+    """Worker only: the current row of one discarded recording, without reading the other
+    meetings, or None while it cannot be moved (yet)."""
+    from .library import LibraryScanner
+
+    source = directory.resolve()
+    for entry in location.load()["pending"]:
+        if Path(entry["source"]) == source and (entry.get("pair") or {}).get("phase") in ("published", "retired"):
+            return None  # Both Libraries may have a copy until this move is complete.
+    try:
+        directory = location.owned_directory(directory)  # Follows a completed Library move.
+        meeting = LibraryScanner.for_meeting(directory).scan_meeting(directory)
+    except ValueError:
+        return None
+    return meeting if meeting is not None and meeting.lifecycle == "saved" else None
 
 
 def forget_purged(voices, root, identities):
@@ -241,6 +293,8 @@ class MeetingTrash:
                     future.result()  # Drain finished/failed writers; their own UI reports the error.
             moved = trash_meeting(meeting, queue=queue)
             forget_history(meeting.directory)
+            if str(directory) in getattr(self.app, "_discarded_paths", ()):
+                finish_discard(directory.name)  # Its discard failed before; a Restore now stays.
             return moved
 
         future = self.executor.submit(work)
@@ -249,7 +303,8 @@ class MeetingTrash:
     def discard_recording(self, directory, *, attempts=30, delay=2.0):
         """A discarded browser recording (a calls-v2 false start, or Discard in
         its notification) goes to the Trash once it is saved: hidden at once,
-        moved without a toast. It stays in the Library if it never saves."""
+        moved without a toast. It stays in the Library if it never saves, or if
+        this discard already moved it once (it may be restored since)."""
         directory = Path(directory).absolute()
         if directory in self.hidden:
             return
@@ -259,23 +314,34 @@ class MeetingTrash:
         queue = self.app.transcriber
 
         def work():
-            from .library import LibraryCollectionScanner
-
-            for _ in range(attempts):
-                meetings = LibraryCollectionScanner().scan().meetings
-                meeting = next((m for m in meetings if Path(m.directory).absolute() == directory), None)
-                if meeting is not None and meeting.lifecycle == "saved":
+            if directory.name in finished_discards():
+                return None
+            if any(entry.key == directory.name for root in location.roots() for entry in storage.entries(root)):
+                finish_discard(directory.name)
+                return None
+            for attempt in range(attempts):
+                if attempt:
+                    time.sleep(delay)
+                meeting = discarded_meeting(directory)
+                if meeting is None:
+                    continue
+                try:
                     moved = trash_meeting(meeting, queue=queue)
-                    forget_history(directory)
-                    return moved
-                time.sleep(delay)
+                except storage.Refused as error:  # Nothing changed: it is still being saved or published.
+                    LOG.info("A discarded recording cannot move to the Trash yet: %s", error)
+                    continue
+                finish_discard(directory.name)
+                forget_history(directory)
+                return moved
             raise OSError("The discarded recording was not saved in time")
 
         def done(future):
             try:
-                future.result()
-                self.hidden[directory] = time.monotonic()
-                self.app.discard_meeting_paths(directory)
+                if future.result() is None:
+                    self.hidden.pop(directory, None)  # Nothing to do; show it if it was restored.
+                else:
+                    self.hidden[directory] = time.monotonic()
+                    self.app.discard_meeting_paths(directory)
             except Exception as error:
                 LOG.warning("Could not move a discarded recording to the Trash: %s", error)
                 self.hidden.pop(directory, None)
