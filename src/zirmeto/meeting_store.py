@@ -176,9 +176,7 @@ def saved_transcript(directory, metadata, *, meeting=None):
     if not legacy_empty_candidate(metadata):
         return metadata["transcript"]
     if meeting is None:
-        scanner = LibraryScanner.for_meeting(directory)
-        rows = scanner.scan(changed_directories={directory}).meetings
-        meeting = next((row for row in rows if row.directory == directory), None)
+        meeting = LibraryScanner.for_meeting(directory).scan_meeting(directory)
     if (
         meeting is not None
         and meeting.published_file is None

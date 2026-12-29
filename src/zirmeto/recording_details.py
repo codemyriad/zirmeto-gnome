@@ -168,16 +168,7 @@ def live_meeting(directory, phase="recording"):
 
     directory = owned_directory(Path(directory))
     identifier = meeting_id(directory)
-    return next(
-        (
-            m
-            for m in LibraryScanner.for_meeting(directory)
-            .scan(changed_directories={directory}, capture_activity={identifier: phase})
-            .meetings
-            if m.directory == directory
-        ),
-        None,
-    )
+    return LibraryScanner.for_meeting(directory).scan_meeting(directory, capture_activity={identifier: phase})
 
 
 def live_observation(meeting):

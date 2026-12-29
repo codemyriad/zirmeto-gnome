@@ -500,7 +500,7 @@ class LibraryScanner:
         Background callers (queueing a write-down, live details, renames) share
         one scanner per root: its lock makes concurrent scans single-flight and
         its stat-keyed caches spare the next caller re-parsing and re-hashing
-        every published Opus file (D-1215).
+        the meeting's published Opus file (D-1215). Use scan_meeting() on it.
         """
         from .library_publication import root_for
 
@@ -522,7 +522,19 @@ class LibraryScanner:
         with self._lock:
             return self._scan(capture_activity or {}, changed_directories)
 
-    def _scan(self, activity, changed):
+    def scan_meeting(self, directory, *, capture_activity=None):
+        """The current row of one meeting, or None.
+
+        The same row as in a scan, but other meetings' published files are not
+        read: in a large Library that takes seconds and hundreds of megabytes.
+        A file without our metadata is found by its own path, also when a scan
+        would show an identical copy in its place.
+        """
+        with self._lock:
+            snapshot = self._scan(capture_activity or {}, {directory}, only=directory)
+        return next((m for m in snapshot.meetings if m.directory == directory), None)
+
+    def _scan(self, activity, changed, only=None):
         activity = {str(k).lower(): v for k, v in activity.items()}
         diagnostics = []
         try:
@@ -633,7 +645,7 @@ class LibraryScanner:
 
             if self._published_index is None:
                 self._published_index = PublishedIndex(self)
-            return self._published_index.combine(snapshot, activity)
+            return self._published_index.combine(snapshot, activity, only=only)
         except OSError:
             return LibrarySnapshot(diagnostics=(Diagnostic(self.root, "library-unreadable"),), unavailable=True)
         finally:

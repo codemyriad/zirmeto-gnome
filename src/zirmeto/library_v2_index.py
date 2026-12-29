@@ -60,6 +60,14 @@ def root_audio(stream, info):
     )
 
 
+def named_session(stream, _info):
+    """The session folder name in a file's header, or None. The audio and words are not read."""
+    embedded = portable.interpret(*portable.read_header(stream), stream=stream)
+    extension = (embedded.manifest or {}).get("x")
+    ours = extension.get(xschema.DOMAIN) if isinstance(extension, dict) else None
+    return f"{ours.get('origin')}-{ours.get('sessionId')}" if isinstance(ours, dict) else None
+
+
 class PublishedIndex:
     def __init__(self, scanner):
         self.scanner = scanner
@@ -67,7 +75,7 @@ class PublishedIndex:
         self.hidden = None
         self.projected = {}
 
-    def _sessions(self, root, activity):
+    def _sessions(self, root, activity, only):
         from .library import Diagnostic, LibraryScanner, LibrarySnapshot
 
         layout = journal.Layout(root)
@@ -82,13 +90,24 @@ class PublishedIndex:
             return LibrarySnapshot(diagnostics=(Diagnostic(layout.meta, "unsafe-sessions-directory"),)), None, False
         if self.hidden is None or self.hidden.root != layout.sessions:
             self.hidden = LibraryScanner(layout.sessions, include_published=False)
-        return self.hidden.scan(capture_activity=activity), layout.sessions, True
+        changed = None if only is None else {layout.sessions / only.name}
+        return self.hidden.scan(capture_activity=activity, changed_directories=changed), layout.sessions, True
 
-    def combine(self, base, activity):
+    def _may_be(self, fd, path, only):
+        """Whether this file can decide the row of *only*. The full read still checks what the header claims."""
+        if path == only:
+            return True
+        try:
+            return self.files.get(fd, path, "published-session", named_session) == only.name
+        except (OSError, ValueError, KeyError, TypeError):
+            return False  # A full read fails too, and then the file is a row of its own.
+
+    def combine(self, base, activity, *, only=None):
+        """All rows, or just the row of the meeting directory *only*, without reading other meetings' files."""
         from .library import Diagnostic, LibrarySnapshot, _sort
 
         root = self.scanner.root.resolve()
-        hidden, sessions, safe_sessions = self._sessions(root, activity)
+        hidden, sessions, safe_sessions = self._sessions(root, activity, only)
         layout = journal.Layout(root)
         pending = journal.pending(layout, cleanup=False)
         deleted = {
@@ -119,7 +138,9 @@ class PublishedIndex:
                 try:
                     if not stat.S_ISREG(os.stat(name, dir_fd=fd, follow_symlinks=False).st_mode):
                         continue
-                    names.add(name)
+                    names.add(name)  # Skipped files keep their cached reads too.
+                    if only is not None and not self._may_be(fd, path, only):
+                        continue
                     audio = self.files.get(fd, path, "published-opus", root_audio)
                     own = audio.ours
                     working = raw.get(f"{own['origin']}-{own['sessionId']}") if own else None
@@ -162,6 +183,9 @@ class PublishedIndex:
             rows[identity] = meeting
         for identity in deleted:
             rows.pop(identity, None)
+        if only is not None:
+            # The other rows are incomplete: their files were not read.
+            rows = {identity: meeting for identity, meeting in rows.items() if meeting.directory == only}
         for identity, meeting in list(rows.items()):
             if identity not in published and meeting.metadata.get("published") is True:
                 rows[identity] = replace(

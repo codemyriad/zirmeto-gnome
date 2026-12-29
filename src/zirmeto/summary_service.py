@@ -79,8 +79,7 @@ def model_input(words, speakers):
 def load(directory):
     from .library import LibraryScanner
 
-    meetings = LibraryScanner.for_meeting(directory).scan(changed_directories={directory}).meetings
-    return next((m for m in meetings if m.directory == directory), None)
+    return LibraryScanner.for_meeting(directory).scan_meeting(directory)
 
 
 def eligible(meeting):

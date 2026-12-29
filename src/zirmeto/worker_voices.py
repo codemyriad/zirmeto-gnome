@@ -31,12 +31,8 @@ def read_words(path):
 def historical_words(directory):
     # Use the validated reader for both embedded Received transcripts and
     # sidecars. Long transcripts never cross the 512 KiB worker request pipe.
-    meeting = next(
-        m
-        for m in LibraryScanner.for_meeting(directory).scan(changed_directories={directory}).meetings
-        if m.directory == directory
-    )
-    if meeting.transcript != "done" or not meeting.metadata_editable:
+    meeting = LibraryScanner.for_meeting(directory).scan_meeting(directory)
+    if meeting is None or meeting.transcript != "done" or not meeting.metadata_editable:
         raise ValueError("Historical meeting is no longer ready for voices")
     return [dict(speaker=w.speaker, startMs=w.start_ms, endMs=w.end_ms) for w in meeting.words]
 
