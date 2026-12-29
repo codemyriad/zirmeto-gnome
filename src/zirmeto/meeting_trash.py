@@ -102,7 +102,8 @@ def forget_history(directory):
 def trash_meeting(meeting, *, queue=None, before=None):
     """Worker only: move one meeting into the Library's trash. Returns (root, entry id).
 
-    `before` runs right before the move, under the routing lock; the move ends if it raises."""
+    `before` runs right before the move, under the routing and the Library lock; nothing
+    moves if it raises."""
     from . import meeting_store, summary_service
 
     directory = Path(meeting.directory).absolute()
@@ -112,8 +113,6 @@ def trash_meeting(meeting, *, queue=None, before=None):
         root, published, session = representations(meeting)
         root = _owned_root(root)
         busy = meeting.origin == "own" and location.capture_busy(meeting.id)
-        if before:
-            before()
         entry_id = storage.move_to_trash(
             root,
             published=published,
@@ -125,6 +124,7 @@ def trash_meeting(meeting, *, queue=None, before=None):
             received=meeting.origin == "received",
             active_lease=busy,
             guard=lambda: meeting_store.LOCK,
+            before=before,
         )
     return root, entry_id
 
@@ -140,7 +140,9 @@ def finished_discards():
 
     The browser service outlives the app and keeps its discard marks. Without this a
     restarted app would trash a recording again that the person has restored. So a list that
-    cannot be read raises OSError or ValueError: it is unknown then, not empty."""
+    cannot be read raises OSError or ValueError: it is unknown then, not empty. A damaged list
+    may only be deleted together with a restart of the browser service: without the list, all
+    marks the service still has count again."""
     try:
         names = json.loads(_finished_discards_path().read_text(encoding="utf-8"))
     except FileNotFoundError:
@@ -280,6 +282,11 @@ class MeetingTrash:
         # Path.absolute() is a getcwd() for relative paths; most calls find nothing hidden.
         return bool(self.hidden) and Path(directory).absolute() in self.hidden
 
+    def waits(self, directory):
+        """A discarded recording that is shown until the Library mover has moved it. Nothing may
+        start work on it by itself: the mover would wait for that work, and the discard for the mover."""
+        return bool(self.waiting) and Path(directory).name in {path.name for path in self.waiting}
+
     def allowed(self, meeting, window=None):
         return bool(
             meeting
@@ -414,6 +421,8 @@ class MeetingTrash:
                 # Hidden folders are busy for the Library mover, so it could not move this one.
                 self.waiting[directory] = moving.source
                 self.hidden.pop(directory, None)
+                if self.app.speech_models is not None:
+                    self.app.stop_transcription(directory)  # The mover waits for a queued or running one.
             except Exception as error:
                 LOG.warning("Could not move a discarded recording to the Trash: %s", error)
                 self.hidden.pop(directory, None)

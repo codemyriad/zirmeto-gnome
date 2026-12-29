@@ -54,6 +54,7 @@ class VoiceBackfill:
             and m.words
             and any(s.id != "me" for s in m.speakers)
             and not self.app.meeting_trash.hides(m.directory)
+            and not self.app.meeting_trash.waits(m.directory)
         }
         changed = candidates.keys() != self.meetings.keys()
         self.meetings = candidates

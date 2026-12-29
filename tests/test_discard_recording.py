@@ -3,7 +3,8 @@
 
 import os
 import shutil
-from types import SimpleNamespace
+from threading import Event
+from types import MethodType, SimpleNamespace
 
 import pytest
 
@@ -28,6 +29,9 @@ from zirmeto.library import LibraryCollectionScanner, LibraryScanner  # noqa: E4
 from zirmeto.library_relocator import LibraryRelocator  # noqa: E402
 from zirmeto.library_v2 import finalize  # noqa: E402
 from zirmeto.library_v2 import trash as storage  # noqa: E402
+from zirmeto.main import ZirmetoApplication  # noqa: E402
+from zirmeto.meeting_store import read_metadata  # noqa: E402
+from zirmeto.transcription import TranscriptionQueue  # noqa: E402
 
 
 @pytest.fixture
@@ -77,7 +81,7 @@ def start():
         app.hold = lambda: setattr(app, "holds", app.holds + 1)
         app.release = lambda: setattr(app, "holds", app.holds - 1)
         app.discard_meeting_paths = app.completed.append
-        app.settings_dialog = app.comfort = app.library_relocator = app.recorder = None
+        app.settings_dialog = app.comfort = app.library_relocator = app.recorder = app.speech_models = None
         app._quitting = False
         controller = app.meeting_trash = controller_for(app)
         started.append(controller)
@@ -223,13 +227,13 @@ def test_a_recording_still_being_saved_is_moved_when_its_lease_ends(library, sta
 
     def look(path):
         looked.append(path)
-        if len(looked) == 2:
+        if len(looked) == 4:
             os.close(descriptor)
         return original(path)
 
     monkeypatch.setattr(module, "discarded_meeting", look)
-    discard(start(), directory)
-    assert len(looked) == 2 and not directory.exists() and len(storage.entries(library)) == 1
+    discard(start(), directory, attempts=6)
+    assert len(looked) == 4 and not directory.exists() and len(storage.entries(library)) == 1
 
 
 def test_a_recording_published_during_the_look_goes_with_its_file(library, start, monkeypatch):
@@ -398,6 +402,74 @@ def test_a_discard_waits_for_a_library_move_that_is_busy_or_failed(library, star
     assert [e.key for e in in_trash_window(controller)] == [directory.name]
 
 
+@pytest.fixture
+def queue(tmp_path):
+    """The app's transcription queue, busy with another recording."""
+    finish = Event()
+    queue = TranscriptionQueue(lambda _: None, lambda _: None, bundle=tmp_path / "no model")
+    queue.executor.submit(finish.wait)
+    yield queue
+    finish.set()
+    queue.close()
+
+
+@pytest.mark.parametrize("transcript", ["none", "queued"])
+def test_a_waiting_discard_is_not_transcribed(library, start, mover, tmp_path, monkeypatch, queue, transcript):
+    """A transcription would hold up the Library move, and the move the discard."""
+    directory, _file = published(library, "Discarded")
+    controller = start()
+    app, window = controller.app, SimpleNamespace(observed=None, seen=[])
+
+    def updated(snapshot):
+        snapshot = controller.project(snapshot)
+        ZirmetoApplication.observe_library(app, snapshot, window.observed)
+        window.observed = {
+            m.key: (m.lifecycle, m.capture_state, m.published_file is not None) for m in snapshot.meetings
+        }
+        window.seen.append({m.directory for m in snapshot.meetings})
+
+    def refresh_now():
+        window._source_snapshot = LibraryCollectionScanner().scan()
+        updated(window._source_snapshot)
+
+    window._updated, window.monitor = updated, SimpleNamespace(refresh_now=refresh_now, _closed=True)
+    app.get_windows = lambda: [window]
+    app.speech_models = SimpleNamespace(ready=lambda: True)
+    app.transcriber, app.transcription_enabled, app.transcription_mode = queue, True, "transcribeWhileRecording"
+    app._capture_exiting, app._setup_prompt_dismissed, app.voice_backfill = False, True, None
+    app._voice_library_keys = app._transcription_generation = app._transcription_holds = 0
+    app._ensure_transcriber, app._speech_model_ready = lambda: queue, lambda: True
+    app.acquire_suspend_inhibit = app.release_suspend_inhibit = lambda: None
+    app._sync_live_follower = lambda **_: None
+    app.write_down = MethodType(ZirmetoApplication.write_down, app)
+    app.stop_transcription = MethodType(ZirmetoApplication.stop_transcription, app)
+    del controller._refresh  # The real one updates the window.
+    refresh_now()
+
+    def status():
+        return read_metadata(directory)["transcript"]["status"]
+
+    if transcript == "queued":
+        assert queue.enqueue(directory)
+        queue.preparer.submit(lambda: None).result(timeout=10)
+        refresh_now()
+    assert status() == transcript
+    location.request(tmp_path / "New Library")
+    controller.discard_recording(directory, delay=0)
+    assert window.seen[-1] == set()
+    while not controller.waiting or ZirmetoApplication.transcription_stopping(app, directory):
+        GLib.MainContext.default().iteration(True)
+    assert controller.waits(directory) and window.seen[-1] == {directory}
+    window.observed = {}  # As in a window that did not list it yet.
+    refresh_now()
+    app.write_down(str(directory), resume=True)  # As when its saving ends.
+    assert not queue.pending and status() == "none"
+
+    assert mover(controller) == []
+    assert not controller.waiting and window.seen[-1] == set()
+    assert [e.key for e in in_trash_window(controller)] == [directory.name]
+
+
 def test_waiting_discards_leave_the_trash_worker_free(library, start, mover, tmp_path, monkeypatch):
     waiting = [published(library, f"Discarded {n}", 0.1 + n / 50)[0] for n in range(3)]
     location.request(tmp_path / "New Library")
@@ -490,8 +562,9 @@ def test_a_move_by_hand_works_with_an_unreadable_history(library, start, damage)
     assert not controller.errors and len(storage.entries(library)) == 1 and unchanged()
 
 
+@pytest.mark.parametrize("restored", ["Trash window", "Undo"])
 @pytest.mark.parametrize("written", [False, True])
-def test_a_discard_that_cannot_be_noted_moves_nothing(library, start, monkeypatch, written):
+def test_a_discard_that_cannot_be_noted_moves_nothing(library, start, monkeypatch, written, restored):
     directory, _file = published(library, "Discarded")
     module.finish_discard("Recording-earlier")
 
@@ -509,10 +582,14 @@ def test_a_discard_that_cannot_be_noted_moves_nothing(library, start, monkeypatc
 
     controller = start()
     controller.app._discarded_paths.add(str(directory))
-    move_by_hand(controller, directory)
+    operation = move_by_hand(controller, directory)
     assert not controller.errors and len(storage.entries(library)) == 1
     monkeypatch.setattr(module, "atomic_json", atomic_json)
-    restore_in_trash_window(controller, *in_trash_window(controller))  # Notes it now.
+    if restored == "Undo":  # Both note it now.
+        controller.undo(operation)
+        drain(controller, lambda: not controller.operations)
+    else:
+        restore_in_trash_window(controller, *in_trash_window(controller))
     discard(start(), directory)
     assert rows(library) == {directory} and not storage.entries(library)
 
@@ -531,34 +608,39 @@ def test_a_discard_that_could_not_be_noted_is_tried_again_after_a_restart(librar
     assert not rows(library) and module.finished_discards() == [directory.name]
 
 
-def test_a_crash_between_the_note_and_the_move_keeps_the_recording(library, start, monkeypatch):
+@pytest.mark.parametrize("step", ["plan_trash", "_run"])
+def test_a_crash_before_the_move_never_trashes_a_restored_recording(library, start, monkeypatch, step):
+    """Only a crash right behind the note keeps the recording. One while the move waits for
+    the Library lock or reads the Library, as at the app's own restart, only delays the discard."""
     directory, _file = published(library, "Discarded")
+    noted = [directory.name] if step == "_run" else []
 
     def crash(*_args, **_options):
-        assert module.finished_discards() == [directory.name], "the note comes before the move"
+        assert module.finished_discards() == noted, "the note comes right before the move"
         raise KeyboardInterrupt
 
     with monkeypatch.context() as patch:
-        patch.setattr(storage, "move_to_trash", crash)
+        patch.setattr(storage, step, crash)
         with pytest.raises(KeyboardInterrupt):
             module.trash_discarded(directory, module.discarded_meeting(directory))
     controller = start()
     discard(controller, directory)
-    assert rows(library) == {directory} and not controller.hides(directory)
+    assert rows(library) == ({directory} if noted else set()) and controller.hides(directory) is not bool(noted)
 
 
 @pytest.mark.parametrize("moved", [False, True])
 def test_a_failed_move_takes_the_note_back_only_if_nothing_moved(library, monkeypatch, moved):
     directory, _file = published(library, "Discarded")
     module.finish_discard("Recording-earlier")
-    move = storage.move_to_trash
+    run = storage._run
 
     def fail(*args, **options):
+        assert module.finished_discards() == ["Recording-earlier", directory.name]
         if moved:
-            move(*args, **options)
+            run(*args, **options)
         raise OSError("generated move failure")
 
-    monkeypatch.setattr(storage, "move_to_trash", fail)
+    monkeypatch.setattr(storage, "_run", fail)
     with pytest.raises(OSError, match="generated"):
         module.trash_discarded(directory, module.discarded_meeting(directory))
     assert module.finished_discards() == ["Recording-earlier", directory.name][: 1 + moved]

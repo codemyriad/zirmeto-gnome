@@ -539,7 +539,7 @@ def test_fresh_install_record_setup_then_transcribe_without_settings_visit(tmp_p
         diarization_models = diar
         voice_models = voices
         recording_settings = None
-        meeting_trash = SimpleNamespace(hides=lambda _d: False)
+        meeting_trash = SimpleNamespace(hides=lambda _d: False, waits=lambda _d: False)
         transcriber = queue
         default_setup = DefaultSetupController()
         default_setup_dialog = None
@@ -786,7 +786,7 @@ def test_dialog_primary_recovers_parakeet_preference_when_weights_on_disk(tmp_pa
         diarization_models = _FakeModel(_opt_state(dl=True, ready=True))
         voice_models = _FakeModel(_opt_state(dl=True, ready=True))
         recording_settings = settings
-        meeting_trash = SimpleNamespace(hides=lambda _d: False)
+        meeting_trash = SimpleNamespace(hides=lambda _d: False, waits=lambda _d: False)
         transcriber = queue
         default_setup = DefaultSetupController()
         default_setup_dialog = None
@@ -915,7 +915,7 @@ def test_closing_dialog_during_active_download_preserves_pending_transcription(t
         diarization_models = diar
         voice_models = voices
         recording_settings = None
-        meeting_trash = SimpleNamespace(hides=lambda _d: False)
+        meeting_trash = SimpleNamespace(hides=lambda _d: False, waits=lambda _d: False)
         transcriber = queue
         default_setup = DefaultSetupController()
         default_setup_dialog = None
@@ -1058,7 +1058,7 @@ def test_sherpa_only_dialog_routes_to_parakeet_preferences_and_transcribes_pendi
         diarization_models = diar
         voice_models = voices
         recording_settings = None
-        meeting_trash = SimpleNamespace(hides=lambda _d: False)
+        meeting_trash = SimpleNamespace(hides=lambda _d: False, waits=lambda _d: False)
         transcriber = queue
         default_setup = DefaultSetupController()
         default_setup_dialog = None
