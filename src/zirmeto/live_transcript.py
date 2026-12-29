@@ -213,16 +213,22 @@ class JobLines:
     Lines the recording already showed stay as they are. A word inside one of them,
     on the same track, is the same speech, so the job adds only the words between them.
 
-    A job recognises one track after another, so a second track's lines go between
-    those on screen, and a reader rebuilds every line after the earliest new one.
-    Lines wait until they number at least an eighth of those they move: all rebuilds
-    together then stay within nine times the transcript. Lines at the end move none.
+    Lines are shown at most once a second. Those at the end move none. A job
+    recognises one track after another, so a second track's lines go between those on
+    screen, and a reader rebuilds every line after the earliest new one. They wait
+    until a second has passed since the last such update for every `MOVED_PER_SECOND`
+    lines they move, so this work grows with the time the job takes, never with the
+    square of the transcript.
     """
+
+    MOVED_PER_SECOND = 50
 
     def __init__(self, live, directory, aliases, changed, *, clock=time.monotonic):
         self._live, self._aliases, self._changed, self._clock = live, aliases, changed, clock
-        self._waiting: list[LiveSegment] = []
-        self._released = None
+        self._between: list[LiveSegment] = []
+        self._after: list[LiveSegment] = []
+        self._looked = None
+        self._moved = clock()
         self._count = 0
         shown = sorted(live.since(directory)[0])
         self._starts = [line.session_ms for line in shown]
@@ -246,21 +252,36 @@ class JobLines:
             duration = max(word["endMs"] for word in words) - start
             self._count += 1
             text = join_display([word["text"] for word in words])
-            self._waiting.append(LiveSegment(start, track, f"job:{self._count}", kind, text, duration, name))
-        if not self._waiting or self._released is not None and self._clock() - self._released < 1:
-            return
-        moved = len(self._starts) - bisect_right(self._starts, min(self._waiting).session_ms)
-        if moved <= 8 * len(self._waiting):
-            self.release()
+            waiting = self._between if self._starts and start < self._starts[-1] else self._after
+            waiting.append(LiveSegment(start, track, f"job:{self._count}", kind, text, duration, name))
+        self.show()
 
-    def release(self) -> None:
+    def show(self) -> None:
+        """Show the waiting lines that are due."""
+        if not self._between and not self._after:
+            return
+        now = self._clock()
+        if self._looked is not None and now - self._looked < 1:
+            return
+        self._looked = now
+        if self._between:
+            moved = len(self._starts) - bisect_right(self._starts, min(self._between).session_ms)
+            if moved <= self.MOVED_PER_SECOND * (now - self._moved):
+                self._moved = now
+                self._release(self._between)
+        self._release(self._after)
+
+    def finish(self) -> None:
         """Show every waiting line."""
-        if not self._waiting:
+        self._release(self._between)
+        self._release(self._after)
+
+    def _release(self, waiting) -> None:
+        if not waiting:
             return
         aliases = self._aliases()
-        for line in self._waiting:
+        for line in waiting:
             self._live.add(aliases, line)
             insort(self._starts, line.session_ms)
-        self._waiting.clear()
-        self._released = self._clock()
+        waiting.clear()
         self._changed()

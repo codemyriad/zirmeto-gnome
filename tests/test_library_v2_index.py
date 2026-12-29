@@ -1826,18 +1826,21 @@ def test_first_transcription_shows_its_words_only_in_the_open_meeting(tmp_path, 
         atomic_json(directory / "transcript.json", dict(_empty_body(), wordCount=5, items=items))
         update_metadata(directory, transient=True, transcript=dict(status="running", reference=REFERENCE))
     monkeypatch.setenv("ZIRMETO_LIBRARY_DIR", str(root))
-    seen = []
+    seen, changes, told = [], [], []
 
     def process(words, recognised):
         words(0, "Hello")
         seen.append(shown())
+        told.append(list(changes))
         if outcome == "failed":
             raise OSError("The recogniser stopped")
         words(20, "again")
         recognised()
         seen.append(shown())
+        told.append(list(changes))
 
     queue, finished, shown = _live_job(root, process)
+    queue.live_changed = changes.append
     if kind == "followed":
         # The recording showed the first line already: it stays, once.
         queue.live.add([directory], LiveSegment(0, "microphone", "recorded", "microphone", "Hello", 10))
@@ -1849,12 +1852,38 @@ def test_first_transcription_shows_its_words_only_in_the_open_meeting(tmp_path, 
             # The scanner reads an import's growing snapshot, so the job shows nothing twice.
             expected = [([], ["Hello"]), ([], ["Hello"])]
         assert [row[:2] for row in seen] == (expected if outcome == "done" else expected[:1])
+        # The open page reads the live transcript only when it is told of new lines.
+        updates = dict(followed=[0, 1], **{"import": [0, 0]}).get(kind, [1, 2])
+        assert told == [[directory] * count for count in updates[: len(seen)]]
         for _live, saved, meeting in seen:
             assert meeting.transcript == "running"
             assert saved or not (meeting.preview_turns or meeting.quote_line or meeting.turns or meeting.speakers)
         live, saved, meeting = shown()
         assert not live and meeting.transcript == outcome
         assert saved == (["Hello", "again"] if outcome == "done" else [])
+
+
+def test_a_participants_words_show_their_name_while_transcribing(tmp_path):
+    from zirmeto.live_reading import LiveReading
+
+    sid, directory = simple_session(tmp_path, 0.1)
+    session = json.loads((directory / "session.json").read_text())
+    session["tracks"][0].update(kind="remote", label="Alice", labelSource="dom")
+    (directory / "session.json").write_text(json.dumps(session))
+    finalize.finalize(tmp_path, sid)
+    names = []
+
+    def process(words, recognised):
+        words(0, "Hello")
+        live, _ = LiveReading().read(queue, directory, "en")
+        names.extend(label.name for label in live.labels)
+        recognised()
+
+    queue, finished, _shown = _live_job(tmp_path, process)
+    with closing(queue):
+        assert queue.enqueue(directory)
+        finished.wait()
+        assert names == ["Alice"]
 
 
 def test_resume_after_stop_and_a_replacement_keep_the_saved_result_on_screen(tmp_path):

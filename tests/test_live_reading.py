@@ -157,10 +157,8 @@ def timed(start, *values, length=200):
     ]
 
 
-def job_lines(queue, changed=lambda: None):
-    """A job whose clock moves on by a second whenever it is read."""
-    ticks = itertools.count()
-    return JobLines(queue.store, DIRECTORY, lambda: {DIRECTORY}, changed, clock=lambda: next(ticks))
+def job_lines(queue, now, changed=lambda: None):
+    return JobLines(queue.store, DIRECTORY, lambda: {DIRECTORY}, changed, clock=lambda: now[0])
 
 
 def test_the_job_adds_only_what_the_recording_did_not_show():
@@ -168,7 +166,7 @@ def test_the_job_adds_only_what_the_recording_did_not_show():
     add(queue, 0, "Shall we start?", track="me", duration=1000)
     add(queue, 5000, "Yes.", track="others", duration=1000)
     before, _ = LiveReading().read(queue, DIRECTORY, "en")
-    job = job_lines(queue)
+    job = job_lines(queue, [0])
     # The same speech, recognised again: nothing is added, moved or shown twice.
     job.add(timed(0, "Shall", "we", "start?"), "me", "microphone")
     same, common = before.read(queue, DIRECTORY, "en")
@@ -176,27 +174,48 @@ def test_the_job_adds_only_what_the_recording_did_not_show():
     # Another track may speak at the same moment, and a segment may start inside a shown line.
     job.add(timed(5000, "Go", "on"), "me", "microphone")
     job.add(timed(5600, "Yes.", "I", "agree"), "others", "system")
-    job.release()
+    job.finish()
     after, common = before.read(queue, DIRECTORY, "en")
     assert [turn.text for turn in after.turns] == ["Shall we start?", "Go on", "Yes.", "agree"]
     assert after.turns[0] is before.turns[0] and [turn.start_ms for turn in after.turns] == [0, 5000, 5000, 6000]
 
 
-def test_job_lines_coalesce_until_released_and_name_the_voice_of_a_file():
+def test_job_lines_coalesce_until_due_and_name_the_voice_of_a_file():
     queue = source()
     now, changes = [0.0], []
-    job = JobLines(queue.store, DIRECTORY, lambda: {DIRECTORY}, lambda: changes.append(now[0]), clock=lambda: now[0])
+    job = job_lines(queue, now, lambda: changes.append(now[0]))
     for start in (0, 1000, 2000):
         job.add(timed(start, "\u4eca\u65e5", "\u306f"), "received", "original")
     assert changes == [0.0]  # The first words at once, then at most one update a second.
     now[0] = 1.0
-    job.add([], "received", "original")
+    job.show()  # A worker message without words is enough.
     assert changes == [0.0, 1.0]
-    job.release()
+    job.finish()
     assert changes == [0.0, 1.0]
     reading, _ = LiveReading().read(queue, DIRECTORY, "en")
     assert [turn.text for turn in reading.turns] == ["\u4eca\u65e5\u306f"] * 3
     assert [(s.id, s.name, s.provenance) for s in reading.speakers] == [("track-original", "Speaker 1", "unnamed")]
+
+
+def test_a_line_between_shown_ones_does_not_hold_back_the_end():
+    queue = source()
+    for i in range(1, 2001):
+        add(queue, i * 8000, "Shown", track="me")
+    now, updates = [0], []
+    job = job_lines(queue, now, lambda: updates.append(now[0]))
+    job.add(timed(0, "Early"), "me", "microphone")
+    for second in range(1, 41):
+        now[0] = second
+        job.add(timed((2000 + second) * 8000, "End"), "me", "microphone")
+        reading, _ = LiveReading().read(queue, DIRECTORY, "en")
+        assert reading.turns[-1].start_ms == (2000 + second) * 8000
+        # The early line moves at least 2,000 lines, so it is not due before 40 seconds.
+        assert reading.turns[0].text == "Shown"
+    now[0] = 41
+    job.show()
+    reading, _ = LiveReading().read(queue, DIRECTORY, "en")
+    assert reading.turns[0].text == "Early" and len(reading.turns) == 2041
+    assert updates == list(range(1, 42))
 
 
 def test_a_hundred_thousand_words_over_two_tracks_rebuild_a_bounded_number_of_lines():
@@ -204,22 +223,27 @@ def test_a_hundred_thousand_words_over_two_tracks_rebuild_a_bounded_number_of_li
     # rebuild about 12.5 million lines in total.
     queue = source()
     segments, words = 10000, 10
-    reading, rebuilt, updates = LiveReading(), 0, 0
+    now, updates = [0], []
+    reading, rebuilt = LiveReading(), 0
 
     def changed():
-        nonlocal reading, rebuilt, updates
+        nonlocal reading, rebuilt
         reading, common = reading.read(queue, DIRECTORY, "en")
         rebuilt += len(reading.turns) - common
-        updates += 1
+        updates.append(now[0])
 
-    job = job_lines(queue, changed)
+    job = job_lines(queue, now, changed)
     for track, kind in (("me", "microphone"), ("others", "system")):
         for i in range(segments // 2):
+            now[0] += 1
             job.add(timed(i * 8000, *["word"] * words), track, kind)
-    appended = updates
-    job.release()
+    # The first track, all at the end, shows every segment at once.
+    assert updates[: segments // 2] == list(range(1, segments // 2 + 1))
+    # The second also grows while the job runs: no wait is longer than moving the whole first track.
+    waits = [after - before for before, after in itertools.pairwise(updates[segments // 2 - 1 :] + [now[0]])]
+    assert max(waits) <= segments // 2 // JobLines.MOVED_PER_SECOND + 1
+    assert len(reading.turns) > segments * 0.95
+    job.finish()
     assert len(reading.turns) == segments and sum(len(t.text.split()) for t in reading.turns) == segments * words
     assert [turn.index for turn in reading.turns] == list(range(segments))
-    assert rebuilt <= 9 * segments
-    # Lines at the end never wait for others.
-    assert appended >= segments // 2
+    assert rebuilt <= segments + JobLines.MOVED_PER_SECOND * now[0]

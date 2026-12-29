@@ -2259,6 +2259,8 @@ class TranscriptionQueue:
                 record_cache(value["cacheEntry"])
             msg_type = value["type"]
             if msg_type == "planning":
+                if lines is not None:
+                    lines.show()
                 advance_progress(
                     step="preparing",
                     fraction=0.04,
@@ -2275,7 +2277,7 @@ class TranscriptionQueue:
             elif msg_type == "recognised":
                 recognised_summary = value["summary"]
                 if lines is not None:
-                    lines.release()
+                    lines.finish()
                 advance_progress(
                     step="speakers" if has_speaker_stage else "saving",
                     fraction=0.90 if has_speaker_stage else 0.96,
