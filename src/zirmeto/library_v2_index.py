@@ -95,7 +95,7 @@ class PublishedIndex:
         except (OSError, ValueError):
             return LibrarySnapshot(diagnostics=(Diagnostic(layout.meta, "unsafe-sessions-directory"),)), None, False
         if self.hidden is None or self.hidden.root != layout.sessions:
-            self.hidden = LibraryScanner(layout.sessions, include_published=False)
+            self.hidden = LibraryScanner(layout.sessions, include_published=False, published_words=False)
         changed = None if only is None else {layout.sessions / only.name}
         return self.hidden.scan(capture_activity=activity, changed_directories=changed), layout.sessions, True
 
@@ -192,6 +192,17 @@ class PublishedIndex:
         if only is not None:
             # The other rows are incomplete: their files were not read.
             rows = {identity: meeting for identity, meeting in rows.items() if meeting.directory == only}
+        # Nothing stands in for a session whose file is missing: its row needs the folder's own words.
+        missing = {
+            meeting.directory: identity
+            for identity, meeting in rows.items()
+            if identity not in published
+            and meeting.metadata.get("published") is True
+            and raw.get(meeting.directory.name) is meeting
+        }
+        if missing:
+            for directory, meeting in self.hidden.with_words(missing, activity).items():
+                rows[missing[directory]] = meeting
         for identity, meeting in list(rows.items()):
             if identity not in published and meeting.metadata.get("published") is True:
                 rows[identity] = replace(
