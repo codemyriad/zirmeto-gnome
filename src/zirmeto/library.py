@@ -1380,21 +1380,27 @@ def _lane_row(logical, read, stated):
     return _track_row(read[0]) if read else _unplaced(logical)
 
 
+def _first_spoken(words):
+    """Each speaker's earliest (start, word index)."""
+    first = {}
+    for index, word in enumerate(words):
+        known = first.get(word.speaker)
+        if known is None or word.start_ms < known[0]:
+            first[word.speaker] = word.start_ms, index
+    return first
+
+
 def _speakers(words, values, embedded, *, stored_labels=False, raw_words=None):
     from .speaker_merges import speaker_metrics
 
     metrics = speaker_metrics(words)
     metadata = {s["id"]: s for s in values}
     labels = {s.id: s.label for s in embedded.speakers} if embedded else {}
+    first = _first_spoken(words)
     raw_rank = None
     if raw_words is not None:
-        raw_first = {}
-        for index, word in enumerate(raw_words):
-            raw_first[word.speaker] = min(raw_first.get(word.speaker, (word.start_ms, index)), (word.start_ms, index))
+        raw_first = first if raw_words is words else _first_spoken(raw_words)
         raw_rank = {identifier: index for index, identifier in enumerate(sorted(raw_first, key=raw_first.get))}
-    first = {}
-    for index, word in enumerate(words):
-        first[word.speaker] = min(first.get(word.speaker, (word.start_ms, index)), (word.start_ms, index))
     result = []
     for rank, identifier in enumerate(sorted(first, key=first.get)):
         value = metadata.get(identifier, {})

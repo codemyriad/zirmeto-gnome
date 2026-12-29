@@ -40,6 +40,29 @@ def test_short_overlapping_turn_becomes_aside():
     assert turns[2].host is None  # does not overlap: its own paragraph
 
 
+def test_a_rejoined_turn_keeps_its_aside_and_its_overlap():
+    words = [
+        w("a", 0, 1000, "One"),
+        w("b", 900, 1100, "Yes"),  # Folds into a, which goes on after it.
+        w("a", 1100, 2000, "two"),
+        w("c", 1500, 3500, "Competing"),
+    ]
+    host, aside, other = transcript.build_turns(words)
+    assert (host.words, host.fragments, host.block_positions) == ([words[0], words[2]], [(0, 1), (1, 2)], [0, 2])
+    assert host.asides == [(0, aside)] and aside.host is host
+    assert (host.over, aside.over, other.over) == (["c"], [], ["a"])
+
+
+def test_block_times_come_from_the_first_and_last_word_with_a_letter_or_digit():
+    def bounds(*texts):
+        words = [w("a", i * 100, i * 100 + 100, text) for i, text in enumerate(texts)]
+        (turn,) = transcript.build_turns(words)
+        return turn.block_bounds
+
+    assert bounds("“", "Yes", "7", "”") == [(100, 300)]
+    assert bounds("…", "?", "—") == [(0, 300)]  # No such word: the whole block.
+
+
 def test_visible_turns_show_all_participants_and_fold_asides():
     turns = transcript.build_turns(WORDS)
     assert [t.index for t in transcript.visible_turns(turns)] == [0, 2]

@@ -153,6 +153,22 @@ def test_explicit_unnamed_overrides_received_label_but_absent_entry_inherits():
     assert _speakers(words, [dict(id="a", name=None, provenance="unnamed")], embedded)[0].name == "Speaker 1"
 
 
+def test_speaker_order_and_colours_come_from_the_earliest_word():
+    # File order differs from time order, and b and c start together.
+    starts = (("a", 500), ("b", 200), ("c", 200), ("b", 200))
+    raw = tuple(portable.Word(speaker, start, start + 100, "word") for speaker, start in starts)
+
+    def rows(words, raw_words):
+        speakers = _speakers(words, [], None, raw_words=raw_words)
+        return [(s.id, s.first_spoken_ms, s.colour_index, s.stored_colour_index) for s in speakers]
+
+    unmerged = [("b", 200, 0, 0), ("c", 200, 1, 1), ("a", 500, 2, 2)]
+    assert rows(raw, raw) == rows(raw, tuple(list(raw))) == unmerged
+    assert rows(raw, None) == [(*row[:3], None) for row in unmerged]
+    merged = apply_merges(raw, [{"from": "b", "into": "a"}])
+    assert rows(merged, raw) == [("a", 200, 0, 2), ("c", 200, 1, 1)]
+
+
 def test_resolved_names_and_merges_reach_search_and_both_exports(meeting, tmp_path):
     before = hashes(meeting.directory)
     merge_into(meeting.directory, "a", "b")
