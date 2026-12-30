@@ -190,7 +190,10 @@ Native messaging hosts never start or retire a broker (D-1440): the control
 host and the audio host only connect. With no broker listening, the control host
 exits cleanly and the companion reconnects with its own backoff; an independent
 Start or resume is refused. The app starts the broker. A status reply reads each
-capture's last published snapshot when a checkpoint holds the capture lock.
+capture's last published details when a checkpoint holds the capture lock.
+Requesting Stop does not by itself clear the recording flag. Once the audio writer
+has stopped, a busy capture reports saving until publication finishes. This
+lets the app use the confirmed path for automatic transcription.
 
 ### Browser loss evidence
 

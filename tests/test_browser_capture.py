@@ -15,6 +15,76 @@ def recording_ids(service):
     return sorted(s["captureId"] for s in request(path=service.path)["statuses"] if s.get("recording"))
 
 
+def test_stop_confirms_a_saving_capture_even_when_its_lock_is_busy(service, monkeypatch):
+    """The Stop reply supplies the paths for automatic transcription. It must not
+    repeat the previous recording status just because publication holds the lock."""
+    import threading
+    from concurrent.futures import Future
+
+    from browser_fixture import BOUND
+
+    from zirmeto import browser_service, library_publication
+    from zirmeto.capture_guard import stop_browser_captures
+
+    client = asked_audio(service, service.path, "saving")
+    capture = service.registry.get("saving")
+    saving = Future()
+    locked, release = threading.Event(), threading.Event()
+
+    def hold():
+        with capture.lock:
+            locked.set()
+            assert release.wait(BOUND), "Stop waited for publication"
+
+    holder = threading.Thread(target=hold, daemon=True)
+
+    def publish(*args, **kwargs):
+        holder.start()
+        assert locked.wait(BOUND)
+        return saving
+
+    def send(action, **fields):
+        return request(action, path=service.path, **fields)
+
+    monkeypatch.setattr(library_publication, "root_for", lambda directory: Path(directory).parent)
+    monkeypatch.setattr(library_publication, "submit_stopped", publish)
+    monkeypatch.setattr(browser_service, "request", send)
+    try:
+        remote(client, "other")
+        directory = client.started["path"]
+        assert recording_ids(service) == ["saving"]
+        assert stop_browser_captures(directory) == [directory]
+        assert locked.is_set() and not release.is_set()
+        assert capture.stopping and not capture.finished
+        assert recording_ids(service) == []
+        assert request(path=service.path)["statuses"][0]["phase"] == "saving"
+    finally:
+        release.set()
+        if holder.ident is not None:
+            holder.join(BOUND)
+        saving.set_result(None)
+        client.close()
+
+
+def test_a_busy_snapshot_distinguishes_stop_requested_from_stop_confirmed(service):
+    client = asked_audio(service, service.path, "one")
+    try:
+        remote(client, "other")
+        capture = service.registry.get("one")
+        assert recording_ids(service) == ["one"]
+        capture.request_stop(reason="user")
+        # A request fixes the boundary. The capture has not yet finished writing it.
+        with capture.lock:
+            assert recording_ids(service) == ["one"]
+        capture.stop(reason="user")
+        assert capture.finished
+        with capture.lock:
+            status = request(path=service.path)["statuses"][0]
+            assert not status["recording"] and not status["stopping"] and status["phase"] is None
+    finally:
+        client.close()
+
+
 def test_independent_writers_copy_only_the_selected_microphone(service):
     root = service.registry.parent
     one = asked_audio(service, service.path, "first", title="first")
