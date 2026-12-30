@@ -1013,6 +1013,17 @@ def test_preemption_manual_enqueue_model_change_trash_and_close(tmp_path):
         mode=TranscriptionMode.TRANSCRIBE_WHILE_RECORDING,
         follow_poll_interval_ms=15,
     )
+
+    def wait_for_started_follower(model):
+        # The queue selects the model before starting the process. The tracker registers
+        # a client only once its child has answered, before the queue notifies waiters.
+        wait_on_queue(
+            queue,
+            lambda: queue._follow_client_model == model and queue._follow_client in tracker["clients"],
+            message=f"{model} follower did not start",
+        )
+        assert [c for c in tracker["clients"] if c.is_alive()] == [queue._follow_client]
+
     live_session = RecordingSession(capture_parent(lib), "Live", source="gnome")
     saved_session = RecordingSession(lib, "Saved", source="gnome")
     try:
@@ -1034,18 +1045,14 @@ def test_preemption_manual_enqueue_model_change_trash_and_close(tmp_path):
 
         # 2) Re-attach follower, then switch model -> model_changed() preempts follower!
         assert queue.follow_recording(live_session.directory)
-        wait_on_queue(queue, lambda: queue._follow_client_model == "whistle", message="Follower did not reattach")
-        assert sum(1 for c in tracker["clients"] if c.is_alive()) == 1
+        wait_for_started_follower("whistle")
         models.select_for_test(PARAKEET_MODEL_ID)
         queue.model_changed()
         wait_on_queue(queue, lambda: queue._follow_directory is None, message="model_changed did not preempt follower")
 
         # 3) Re-attach follower on Parakeet, then Trash (cancel_meeting) cancels & waits cleanly!
         assert queue.follow_recording(live_session.directory)
-        wait_on_queue(
-            queue, lambda: queue._follow_client_model == PARAKEET_MODEL_ID, message="Parakeet follower did not start"
-        )
-        assert sum(1 for c in tracker["clients"] if c.is_alive()) == 1
+        wait_for_started_follower(PARAKEET_MODEL_ID)
         assert all(not alive for alive in tracker["concurrent_alive_at_start"])
         with queue.cancel_meeting(live_session.directory):
             assert queue._follow_directory is None
