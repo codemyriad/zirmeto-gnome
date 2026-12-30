@@ -457,6 +457,13 @@ def test_stop_all_stops_a_start_the_browser_admitted_but_has_not_answered(servic
         assert result["stoppedPaths"] == [str(capture.host.session.directory)]
         assert not [s for s in result["statuses"] if s.get("phase") in ("starting", "recording")]
         assert capture.end_reason == ("appQuit" if quitting else "user")
+        # The app's reply and the companion's Stop travel on different sockets.
+        # Read through a marker on the same outbound queue before counting Stops.
+        marker = dict(type="recordRequestResult", requestId="after-stop", ok=True)
+        with service.lock:
+            peer = next(iter(service.peers.values()))
+        peer.send(marker)
+        wait_for(lambda: marker in companion.commands, message="the commands queued before the Stop reply")
         stops = [(c.get("captureId"), c["reason"]) for c in companion.commands if c.get("action") == "stop"]
         assert stops == [("capture-call-1", "appQuit" if quitting else "user")]
     finally:
