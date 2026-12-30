@@ -680,6 +680,77 @@ def test_abandoning_a_job_waiting_for_publication_drops_only_its_live_words(tmp_
         queue.close()
 
 
+@pytest.mark.parametrize("final", ["none", "failed", "done-empty", "done-words", "queued", "running"])
+def test_a_scan_can_resume_only_work_that_is_still_queued_or_running(tmp_path, final):
+    from test_library import fingerprint
+
+    from zirmeto.transcription import REFERENCE
+
+    directory = capture(tmp_path).directory
+    write_metadata(directory, transcript=dict(status="queued", reference=REFERENCE))
+    finished = Finished()
+    release = threading.Event()
+    started = []
+    queue = TranscriptionQueue(lambda _: None, finished, root=tmp_path, bundle=tmp_path)
+    queue._job = lambda path, *_: started.append(path)
+    try:
+        # The scan saw queued work. Let a newer status win before preparation gets the lock.
+        barrier = queue.preparer.submit(durable, release, "The status change did not finish")
+        assert queue.enqueue(directory, only_if_queued=True)
+        status = final.split("-", 1)[0]
+        if status == "done":
+            items = [dict(speaker="mic", startMs=0, endMs=162, text="Saved")] if final == "done-words" else []
+            (directory / "transcript.json").write_text(
+                json.dumps(dict(format="cassini.words.v1", language="und", complete=True, items=items))
+            )
+        reference = REFERENCE if status in ("done", "queued", "running") else None
+        write_metadata(
+            directory,
+            revision=1,
+            transcript=dict(status=status, reference=reference),
+            error=dict(id="transcribe-failed", action="Try again") if status == "failed" else None,
+        )
+        before = fingerprint(directory)
+        release.set()
+        barrier.result(timeout=DURABLE_BOUND)
+        finished.wait(1, exactly=True)
+        assert not queue.pending
+        if status in ("queued", "running"):
+            assert started == [directory]
+            assert read_metadata(directory)["transcript"]["status"] == "queued"
+        else:
+            assert not started
+            assert {k: v for k, v in fingerprint(directory).items() if k != ".meeting.lock"} == before
+    finally:
+        release.set()
+        queue.close()
+
+
+@pytest.mark.parametrize("scans", [(True,), (False, True), (True, False)])
+def test_retry_keeps_a_scans_status_check_but_never_cancels_a_recorders_handoff(tmp_path, scans):
+    directory = capture(tmp_path).directory
+    write_metadata(directory)
+    finished = Finished()
+    release = threading.Event()
+    started = []
+    queue = TranscriptionQueue(lambda _: None, finished, root=tmp_path, bundle=tmp_path)
+    queue._job = lambda path, *_: started.append(path)
+    try:
+        barrier = queue.preparer.submit(durable, release, "The pending request did not arrive")
+        assert queue.enqueue(directory, only_if_queued=True)
+        for scan in scans:
+            assert not queue.enqueue(directory, resume=True, only_if_queued=scan)
+        release.set()
+        barrier.result(timeout=DURABLE_BOUND)
+        finished.wait(1, exactly=True)
+        assert started == ([] if all(scans) else [directory])
+        assert read_metadata(directory)["transcript"]["status"] == ("none" if all(scans) else "queued")
+        assert not queue.pending and not queue._resume_pending
+    finally:
+        release.set()
+        queue.close()
+
+
 def test_enqueue_resume_while_prepare_is_in_flight_does_not_strand_queued_meeting(tmp_path):
     from zirmeto.transcription import REFERENCE
 
@@ -717,13 +788,13 @@ def test_enqueue_resume_while_prepare_is_in_flight_does_not_strand_queued_meetin
     original_mark = queue._mark_queued
     first_pass = True
 
-    def gated_mark(directory, resume):
+    def gated_mark(directory, resume, only_if_queued=False):
         nonlocal first_pass
         if first_pass:
             first_pass = False
             entered.set()
             durable(release, "the test did not release in-flight prepare")
-        return original_mark(directory, resume)
+        return original_mark(directory, resume, only_if_queued)
 
     queue._mark_queued = gated_mark
     try:

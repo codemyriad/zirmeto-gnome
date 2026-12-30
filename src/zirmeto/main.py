@@ -1822,6 +1822,9 @@ class ZirmetoApplication(Adw.Application):
             return
         if resume and self.meeting_trash.waits(directory):
             return
+        # A scan reports earlier intent. A recorder handing off its path can still
+        # start a fresh job, even when there was no queued status at Stop.
+        from_scan = resume and getattr(meeting, "transcript", None) in ("queued", "running")
         if not self._speech_model_ready():
             if not resume and user_initiated:
                 target = Path(directory)
@@ -1829,12 +1832,10 @@ class ZirmetoApplication(Adw.Application):
                     self._pending_transcribe_after_setup.append(target)
                 self.open_default_setup()
                 return
-            if resume and getattr(meeting, "transcript", None) in ("queued", "running"):
-                # Clear stale queued/running status off-thread (restoring prior transcripts).
-                self._ensure_transcriber()
-                if self.transcriber.enqueue(directory, resume=True):
-                    ZirmetoApplication._acquire_transcription_hold(self)
-            return
+            # The worker clears stale intent and restores the previous transcript
+            # off-thread when the chosen model is unavailable.
+            if not from_scan:
+                return
         if (
             not resume
             and user_initiated
@@ -1849,7 +1850,11 @@ class ZirmetoApplication(Adw.Application):
                 return
             self._pending_transcribe_after_setup.remove(target)
         self._ensure_transcriber()
-        if self.transcriber.enqueue(directory, resume=resume):
+        if from_scan:
+            accepted = self.transcriber.enqueue(directory, resume=True, only_if_queued=True)
+        else:
+            accepted = self.transcriber.enqueue(directory, resume=resume)
+        if accepted:
             ZirmetoApplication._acquire_transcription_hold(self)
 
     def _load_voices(self):
