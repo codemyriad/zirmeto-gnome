@@ -1843,11 +1843,9 @@ def run_follow_loop(
                         break
             except (OSError, ValueError):
                 pass
-            # Leave at least a second of the drain budget for a cold load,
-            # plus the client's extra second for handoff. Otherwise D24 loads
-            # in the pipeline, safely outside the three-second Stop timeout.
-            if deadline - time.monotonic() >= 1.0:
-                maybe_prewarm_diarizer(for_final=True)
+            # The saved job is waiting for these words and the prepared audio.
+            # Keep any warm model, but leave a cold load to the speaker stage,
+            # outside the handover timeout and after the remaining words.
             report = live_report()
             close_engine()
             exported = follower.export_prefixes()
