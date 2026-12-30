@@ -359,3 +359,43 @@ def test_limiter_fast_path_matches_while_the_gain_recovers():
     got = np.concatenate(list(mixdown.limited(blocks)))
     np.testing.assert_allclose(got.astype(np.float32), expected, atol=2e-6)
     assert abs(got[9100]) < 0.5 * abs(signal[9100])  # still attenuated 100 samples after the peak
+
+
+def test_quiet_blocks_keep_the_exact_delay_without_building_a_gain_curve(monkeypatch):
+    def unexpected_gain_curve(_values):
+        pytest.fail("At unity gain there is nothing to release")
+
+    quiet = np.resize(np.array([-0.95, 0.95, 0.0, -0.0, 0.125]), RATE + 13)
+    limiter = mixdown.Limiter()
+    with monkeypatch.context() as patch:
+        patch.setattr(np, "exp", unexpected_gain_curve)
+        assert not len(limiter.process(quiet[:239]))
+        assert not len(limiter.process(quiet[239:240]))
+        blocks = [limiter.process(quiet[240:241]), limiter.process(quiet[241:]), limiter.flush()]
+    assert [len(block) for block in blocks] == [1, len(quiet) - 241, 240]
+    assert np.concatenate(blocks).tobytes() == quiet.tobytes()
+
+
+@pytest.mark.parametrize("width", (1, 2, 17, 240, 241, 537, 538))
+def test_limiter_peaks_include_both_ends_of_each_complete_window(width):
+    data = np.random.default_rng(59).random(537)
+    expected = [data[i : i + width].max() for i in range(len(data) - width + 1)]
+    np.testing.assert_array_equal(mixdown.sliding_max(data, width), expected)
+
+
+@pytest.mark.parametrize("drift", (-5, 0, 5))
+def test_whole_and_partial_clock_mapped_blocks_match_the_same_interpolation(drift):
+    # The first and last blocks only partly overlap the span. All frames in the middle blocks belong to it.
+    raw = np.random.default_rng(61).uniform(-0.2, 0.2, 3 * RATE).astype(np.float32)
+    track = span(start_ms=125, frames=len(raw), anchors=[(0, 0), (RATE + drift, 10**9)])
+    reader = mixdown.Reader(track, blocks=iter([raw[:100], raw[100:]]))
+    total = 4 * RATE
+    got = np.concatenate(list(mixdown.mixed([track], total, readers=[reader])))
+    position = mixdown.Mapping(track).source(np.arange(total, dtype=np.float64))
+    inside = (position >= 0) & (position <= len(raw) - 1)
+    left = np.floor(position[inside]).astype(np.int64)
+    weight = position[inside] - left
+    samples = np.append(raw.astype(np.float64), 0.0)
+    expected = np.zeros(total)
+    expected[inside] += samples[left] * (1 - weight) + samples[left + 1] * weight
+    assert got.tobytes() == expected.tobytes()

@@ -371,14 +371,16 @@ def _add(out, reader, mapping, start, count):
         if ended:
             reader.close()
         return
-    j = j[inside]
-    low = np.floor(j).astype(np.int64)
+    # Most blocks lie entirely inside the span. A slice avoids gathering and scattering a whole second.
+    take = slice(None) if inside.all() else inside
+    j = j[take]
+    low = j.astype(np.int64)  # all positions are nonnegative, so truncation gives the left sample
     weight = j - low
-    first = int(low.min())
-    segment = reader.get(first, int(low.max()) + 2)
+    first, last = int(low.min()), int(low.max())
+    segment = reader.get(first, last + 2)
     index = low - first
-    out[inside] += segment[index] * (1 - weight) + segment[index + 1] * weight
-    reader.release(int(low.max()))
+    out[take] += segment[index] * (1 - weight) + segment[index + 1] * weight
+    reader.release(last)
     if ended:
         reader.close()
 
@@ -421,8 +423,8 @@ def sliding_max(values, width):
     blocks = padded.reshape(-1, width)
     prefix = np.maximum.accumulate(blocks, axis=1).ravel()
     suffix = np.maximum.accumulate(blocks[:, ::-1], axis=1)[:, ::-1].ravel()
-    index = np.arange(n - width + 1)
-    return np.maximum(suffix[index], prefix[index + width - 1])
+    right = prefix[width - 1 : n]
+    return np.maximum(suffix[: len(right)], right)
 
 
 class Limiter:
@@ -463,8 +465,13 @@ class Limiter:
         if first >= n:
             self.pending = delay
             return np.zeros(0)
+        quiet = magnitude.max() <= self.limit
+        if quiet and self.attenuation == 0.0:
+            # Nothing to release. Keep the lookahead delay even when every sample has unity gain.
+            self.pending = delay[n - first :]
+            return delay[: n - first]
         steps = np.arange(n - first, dtype=np.float64) * self.log_decay
-        if magnitude.max() <= self.limit:
+        if quiet:
             # No peak reaches the ceiling: need = 1 everywhere, so h only decays (the usual case).
             attenuation = self.attenuation * np.exp(steps + self.log_decay)
         else:
