@@ -22,6 +22,7 @@ from .player import Player
 from .track_source import OpusDecoder
 
 CHUNK_FRAMES = 2048
+EXPORT_WAV_FRAMES = 24000
 
 
 class PCMSource:
@@ -48,6 +49,10 @@ class PCMSource:
         self.decoder = None
         self.frames, self.rate, self.channels = track.pcm_frames, track.pcm_rate, track.channels
         self.local = local and not self.mapped
+        # Export collects a second at a time. Feed it half-second reads for WAV at its own rate.
+        # Keep playback, Opus decoding and resampling on their original block boundaries.
+        plain_wav = self.local and self.codec == "pcm" and self.rate == 48000
+        self.chunk_frames = EXPORT_WAV_FRAMES if plain_wav else CHUNK_FRAMES
         self.leading_frames = 0 if self.local else frame(track.start_offset_ms, self.rate)
         self.end_frame = self.leading_frames + self.frames
         # Where this source ends on the publication's 48 kHz grid (mixdown.Mapping.end).
@@ -124,7 +129,7 @@ class PCMSource:
             with self.lock:
                 self._open()
                 cursor = self.cursor
-                frames = min(CHUNK_FRAMES, self.end_frame - cursor)
+                frames = min(self.chunk_frames, self.end_frame - cursor)
                 if frames <= 0:
                     src.emit("end-of-stream")
                     return
