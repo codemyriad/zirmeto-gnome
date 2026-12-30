@@ -223,9 +223,15 @@ class BrowserCapture:
     def snapshot(self):
         """The capture's state for a status reply, never waiting for its lock:
         a checkpoint holds it while it fsyncs (D-1440), and status has 250 ms.
-        A held lock answers with the state last published under it."""
+        A held lock answers with the last published details and any confirmed Stop."""
         if not self.lock.acquire(blocking=self._last_snapshot is None):
-            return self._copy(self._last_snapshot)
+            value = self._copy(self._last_snapshot)
+            # Stop replies use this same nonblocking snapshot. Once PCM has
+            # stopped, an old "recording" flag would cost the app the path it
+            # queues for transcription. Both events are one-way per capture.
+            if self._pcm_stopped.is_set():
+                value.update(recording=False, starting=False, stopping=not self.stopped.is_set())
+            return value
         try:
             self._last_snapshot = self._fresh_snapshot()
             return self._copy(self._last_snapshot)
