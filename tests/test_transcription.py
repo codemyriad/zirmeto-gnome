@@ -642,6 +642,44 @@ def test_retry_keeps_partial_words_until_recomputation_catches_up(tmp_path, stat
         queue.close()
 
 
+@pytest.mark.parametrize("reason", ["stop", "trash", "publication-failed"])
+def test_abandoning_a_job_waiting_for_publication_drops_only_its_live_words(tmp_path, monkeypatch, reason):
+    from zirmeto.library_publication import capture_parent
+    from zirmeto.live_transcript import LiveSegment
+
+    root = tmp_path / "Library"
+    monkeypatch.setenv("ZIRMETO_LIBRARY_DIR", str(root))
+    directory = capture(capture_parent(root)).directory
+    link = tmp_path / "linked-library"
+    link.symlink_to(root, target_is_directory=True)
+    alias = link / directory.relative_to(root)
+    other = tmp_path / "other"
+    finished = Finished()
+    queue = TranscriptionQueue(lambda _: None, finished, root=root, bundle=tmp_path)
+    try:
+        for path in (alias, other):
+            assert queue.live.add([path], LiveSegment(0, "mic", "start", "microphone", "Opening"))
+        assert queue.enqueue(alias, resume=True)
+        finished.wait(1, exactly=True)
+        assert read_metadata(directory)["transcript"]["status"] == "queued"
+        assert queue.has_live_transcript(directory)
+        if reason == "stop":
+            stopped = threading.Event()
+            assert queue.stop(directory, stopped.set)
+            durable(stopped, "the deferred transcription did not stop")
+            assert read_metadata(directory)["transcript"]["status"] == "none"
+        elif reason == "trash":
+            with queue.cancel_meeting(directory):
+                pass
+        else:
+            queue.release_failed_publication(directory)
+        assert not queue.has_live_transcript(directory)
+        assert not queue.has_live_transcript(alias)
+        assert queue.has_live_transcript(other)
+    finally:
+        queue.close()
+
+
 def test_enqueue_resume_while_prepare_is_in_flight_does_not_strand_queued_meeting(tmp_path):
     from zirmeto.transcription import REFERENCE
 
