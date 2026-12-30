@@ -766,7 +766,7 @@ def rejoin_with_staged(
     heartbeat=lambda: None,
     check_full_budget=None,
 ):
-    """Reuse verified staged 16 kHz prefix + append < 60 s tail, or fall back cleanly to full rejoin."""
+    """Reuse verified staged 16 kHz prefix + append the tail, or fall back cleanly to full rejoin."""
     ready_staged = None
     if staged is not None and len(tracks) == 1:
         import numpy as np

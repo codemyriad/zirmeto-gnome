@@ -584,7 +584,7 @@ def test_multi_track_earliest_session_time_fairness_and_bounded_memory(tmp_path)
 
 
 # ---------------------------------------------------------------------------
-# 5. Native clock drift (+100 ppm across multiple 60 s anchors) + negative control
+# 5. Native clock drift (+100 ppm across multiple anchors) + negative control
 # ---------------------------------------------------------------------------
 
 
@@ -593,7 +593,7 @@ def test_native_clock_drift_multi_minute_and_negative_control(tmp_path, engine):
     bundle = FakeBundle.create(tmp_path)
     drift_ppm = 100
 
-    # Positive control: 130 s stereo 48 kHz with utterances in minute 1, spanning 60 s boundary, and in minute 2.
+    # Positive control: 130 s stereo 48 kHz with utterances in minute 1, spanning an anchor boundary, and in minute 2.
     # Keep total speech compact (sparse utterances separated by silence) so test executes fast (~1 s).
     spec_long = [
         (1.0, 440.0, 0.3),
@@ -630,7 +630,7 @@ def test_native_clock_drift_multi_minute_and_negative_control(tmp_path, engine):
                 queue,
                 lambda: cached_segment_count(session.directory, engine, bundle) >= 3,
                 timeout=20.0,
-                message="Drifted multi-minute follower did not decode across consecutive 60 s fixed intervals",
+                message="Drifted multi-minute follower did not decode across consecutive fixed intervals",
             )
 
     pos_root = tmp_path / "pos"
@@ -642,7 +642,7 @@ def test_native_clock_drift_multi_minute_and_negative_control(tmp_path, engine):
     assert live["tracker"]["planned"][0]["prefixesReused"] == 1
     assert live["tracker"]["completes"][0]["postStopAsrCalls"] < batch["tracker"]["completes"][0]["postStopAsrCalls"]
 
-    # Negative control: < 60 s (+100 ppm drifted) recording MUST get 0 pre-Stop cache entries and match batch!
+    # Negative control: < 10 s (+100 ppm drifted) recording MUST get 0 pre-Stop cache entries and match batch!
     spec_short = [(1.2, 440.0, 0.3), (1.0, 0.0, 0.0), (1.2, 550.0, 0.3), (1.0, 0.0, 0.0)]
     pcm_short = make_speech_pcm16(48000, 2, spec_short)
     pre_stop_cache_existed = []
@@ -674,7 +674,7 @@ def test_native_clock_drift_multi_minute_and_negative_control(tmp_path, engine):
             direct.refresh()
             while direct.step():
                 pass
-            assert not pre_stop_cache_existed, "< 60 s drifted recording must produce 0 pre-Stop cache entries"
+            assert not pre_stop_cache_existed, "< 10 s drifted recording must produce 0 pre-Stop cache entries"
             assert not (session.directory / RECOGNITION_CACHE_FILE).exists()
 
     neg_root = tmp_path / "neg"

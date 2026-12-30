@@ -1,10 +1,27 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Sparse native sample/host-clock observations for the S-12 elapsed-time map.
 
-Keep the first sample stamp, one point per source minute and the latest buffer's
+Keep the first sample stamp, one point per ten source seconds and the latest buffer's
 first-sample stamp. Arrival time and inferred buffer ends are never observations.
 Invalid/backwards observations are ignored; saved PCM is never changed here.
+
+Audio can be read while recording only up to the last kept point, so their
+distance is how long live words wait. Readers accept any distance. After eight
+hours a point per minute keeps session.json and the 512 KiB worker request small.
+
+The map drops a point more than 1 % off the line from the last one it used, so a
+lost 210 ms needs 21 s of line. When a file ends sooner, points before the loss
+are removed: otherwise everything after it would stay early by the whole loss.
 """
+
+SPACING_S = 10
+LONG_SPACING_S = 60
+LONG_AFTER_NS = 8 * 3600 * 1_000_000_000
+# A loss of 1 s or more is written as silence; a shorter one needs at most 100 s of line.
+# This leaves room for a second one.
+END_LINE_S = 200
+# Not worth a changed map: the 1 % rule leaves such an error only on the last 5 s.
+END_ERROR_S = 0.05
 
 
 class ClockAnchors:
@@ -25,12 +42,35 @@ class ClockAnchors:
         point = sample_index, relative
         if self.latest is not None and (point[0] <= self.latest[0] or point[1] <= self.latest[1]):
             return
-        if not self.fixed or sample_index - self.fixed[-1][0] >= self.rate * 60:
+        # Session time, not a point count: a rotated file starts a new list.
+        spacing = SPACING_S if relative < LONG_AFTER_NS else LONG_SPACING_S
+        if not self.fixed or sample_index - self.fixed[-1][0] >= self.rate * spacing:
             self.fixed.append(point)
         self.latest = point
 
-    def values(self):
-        values = list(self.fixed)
+    def _fixed_at_end(self):
+        """The fixed points without the last few, if only that lets the map reach the latest stamp."""
+        from .library_v2.mixdown import valid_anchors
+
+        last, at = self.latest
+        used = valid_anchors([*self.fixed, self.latest], self.rate)
+        index, seconds = used[-1]
+        if abs(at / 1e9 - seconds - (last - index) / self.rate) <= END_ERROR_S:
+            return self.fixed
+        # Removing a point changes nothing before it, so only the end of the list is checked again.
+        first = next((i for i, _ in reversed(used) if last - i > self.rate * END_LINE_S), used[0][0])
+        line = [point for point in self.fixed if point[0] >= first]
+        while index != last:
+            if index == first:
+                return self.fixed
+            # A point rejected before can be used now, and must then go as well.
+            line = [point for point in line if point[0] != index]
+            index = valid_anchors([*line, self.latest], self.rate)[-1][0]
+        return [point for point in self.fixed if point[0] < first] + line
+
+    def values(self, *, ended=False):
+        """The points to save. `ended`: no audio follows in this file, so the latest stamp is its end."""
+        values = list(self._fixed_at_end() if ended and self.latest is not None else self.fixed)
         if self.latest is not None and self.latest != self.fixed[-1]:
             values.append(self.latest)
         return [list(point) for point in values]

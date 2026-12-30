@@ -50,7 +50,7 @@ class RotatingWAV:
         if self.gap_frames:
             row.update(gapFrames=self.gap_frames, gapMaterialized=True)
         row["ended"] = bool(self.session.finished or self.track.get("ended"))
-        anchors = self.span_clock.values()
+        anchors = self.span_clock.values(ended=row["ended"])
         if anchors:
             row["clockAnchors"] = anchors
         self.track["frames"] = self.frames
@@ -67,14 +67,13 @@ class RotatingWAV:
         self.rows[-1]["ended"] = True
         if self.gap_frames:
             self.rows[-1].update(gapFrames=self.gap_frames, gapMaterialized=True)
-        anchors = self.span_clock.values()
+        anchors = self.span_clock.values(ended=True)
         if anchors:
             self.rows[-1]["clockAnchors"] = anchors
         self.base += self.current.frames
         clock = self.session._native_clocks.get(self.identifier)
-        offset = (
-            mapped_end_sample(self.base, self.rate, track.get("startOffsetMs"), clock.values() if clock else ()) / 48
-        )
+        anchors = clock.values(ended=True) if clock else ()
+        offset = mapped_end_sample(self.base, self.rate, track.get("startOffsetMs"), anchors) / 48
         path = self.session.directory / f"track-{uuid4()}.wav"
         self.current = self.session.writer_factory(path, self.rate, self.channels)
         self.gap_frames = 0

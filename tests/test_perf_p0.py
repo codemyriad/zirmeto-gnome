@@ -554,7 +554,7 @@ def test_clock_knot_correction_invalidates_prefix_and_matches_cold_transcript(tm
     frame_bytes = 2
     total_frames = len(pcm) // frame_bytes
     cursor = 0
-    # Write 125 s so 3 anchors exist (anchors[:-1] = 2 fixed knots covering [0..60 s]).
+    # Write 125 s so anchors[:-1] holds fixed knots every 10 s, covering [0..120 s].
     while cursor < 48000 * 125:
         take = min(block_frames, 48000 * 125 - cursor)
         chunk = pcm[cursor * frame_bytes : (cursor + take) * frame_bytes]

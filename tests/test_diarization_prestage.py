@@ -161,7 +161,7 @@ def test_record_only_and_after_stop_do_zero_diarization_staging_or_warming(tmp_p
 
 
 # ---------------------------------------------------------------------------
-# 2. Multi-minute anchored prefix + <60 s tail + warm Nemotron paired test
+# 2. Multi-minute anchored prefix + tail + warm Nemotron paired test
 # ---------------------------------------------------------------------------
 
 
@@ -170,8 +170,8 @@ def test_paired_multi_minute_anchored_prefix_and_tail_byte_identical_turns_and_w
     bundle = FakeBundle.create(tmp_path)
     drift_ppm = 100
     # 142 s stereo 48 kHz recording:
-    # - Two permanently fixed 60 s knots ([0..60 s], [60..120 s])
-    # - < 60 s tail ([120..142 s])
+    # - Permanently fixed knots every 10 s
+    # - The tail after the last knot the follower read before Stop
     # - Alternating speaker 0 (<495 Hz: 390/420 Hz) and speaker 1 (>=495 Hz: 560/620 Hz)
     spec = [
         (1.2, 410.0, 0.3),  # Speaker 0 in minute 1
@@ -180,9 +180,9 @@ def test_paired_multi_minute_anchored_prefix_and_tail_byte_identical_turns_and_w
         (1.0, 0.0, 0.0),
         (1.2, 420.0, 0.3),  # Speaker 0 in minute 2
         (58.0, 0.0, 0.0),
-        (1.3, 610.0, 0.3),  # Speaker 1 in the <60 s post-knot tail (t=121.1..122.4 s)
+        (1.3, 610.0, 0.3),  # Speaker 1 after the 120 s knot (t=121.1..122.4 s)
         (1.0, 0.0, 0.0),
-        (1.2, 390.0, 0.3),  # Speaker 0 in the <60 s post-knot tail
+        (1.2, 390.0, 0.3),  # Speaker 0 after the 120 s knot
         (17.4, 0.0, 0.0),
     ]
     pcm = make_speech_pcm16(48000, 2, spec)
@@ -208,7 +208,7 @@ def test_paired_multi_minute_anchored_prefix_and_tail_byte_identical_turns_and_w
                 session.checkpoint()
         session.checkpoint()
         if live:
-            # Wait event-driven until segments across both anchored 60 s intervals are precomputed.
+            # Wait event-driven until segments across both minutes are precomputed.
             wait_on_queue(
                 queue,
                 lambda: cached_segment_count(session.directory, engine, bundle) >= 4,
@@ -240,7 +240,7 @@ def test_paired_multi_minute_anchored_prefix_and_tail_byte_identical_turns_and_w
     assigned = {w["speaker"] for w in transcript_words}
     assert {"me", "others~1", "others~2"}.issubset(assigned)
 
-    # Verify warm handoff, staged 16 kHz prefix reuse, <60 s tail append, and warm Nemotron reuse!
+    # Verify warm handoff, staged 16 kHz prefix reuse, tail append, and warm Nemotron reuse!
     live_complete = live["tracker"]["completes"][0]
     batch_complete = batch["tracker"]["completes"][0]
     assert len(live["tracker"]["pids"]) == 1
@@ -314,7 +314,7 @@ def test_rejoin_with_staged_bit_exact_across_rotating_spans_warped_and_nonzero_o
         pcm_all = make_speech_pcm16(48000, 2, spec)
         frame_bytes = 4
         total_frames = len(pcm_all) // frame_bytes
-        pre_frames = 48000 * 123  # Two fixed 60 s knots committed before tail
+        pre_frames = 48000 * 123  # Fixed knots up to 120 s committed before tail
         block_frames = 48000 * 5
         cur = 0
         while cur < pre_frames:
@@ -480,7 +480,7 @@ def test_negative_controls_reject_staged_prefix_and_fall_back_to_exact_full_rejo
     tracks, _speakers = prepare_tracks(meeting)
 
     if mutation_kind == "mutated-clock-anchor":
-        # Perturb the 60 s anchor timestamp in finalized track metadata.
+        # Perturb the first fixed anchor timestamp in finalized track metadata.
         anchors = [list(pt) for pt in tracks[0]["clockAnchors"]]
         anchors[1][1] += 25_000_000  # +25 ms shift at knot 1
         tracks[0]["clockAnchors"] = anchors

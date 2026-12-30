@@ -212,6 +212,9 @@ class JobLines:
 
     Lines the recording already showed stay as they are. A word inside one of them,
     on the same track, is the same speech, so the job adds only the words between them.
+    After a short loss of audio the capture can correct its clock when a file ends, which
+    moves words later than the line that shows them. So the last words of a line also count
+    as shown just after it, but only those that the job has not found inside it.
 
     Lines are shown at most once a second. Those at the end move none. A job
     recognises one track after another, so a second track's lines go between those on
@@ -222,6 +225,8 @@ class JobLines:
     """
 
     MOVED_PER_SECOND = 50
+    # The most a corrected clock moves a word: 1 % of capture_clock.END_LINE_S.
+    CLOCK_MS = 2000
 
     def __init__(self, live, directory, aliases, changed, *, clock=time.monotonic):
         self._live, self._aliases, self._changed, self._clock = live, aliases, changed, clock
@@ -232,19 +237,41 @@ class JobLines:
         self._count = 0
         shown = sorted(live.since(directory)[0])
         self._starts = [line.session_ms for line in shown]
-        # Per track: the starts of the recording's lines, and the latest end up to each.
-        self._recorded: dict[str, tuple[list[int], list[int]]] = {}
+        # Per track: the starts of the recording's lines, the latest end up to each, their texts
+        # without spaces, and how many characters of each the job has not found yet.
+        self._recorded: dict[str, tuple[list[int], list[int], list[str], list[int]]] = {}
         for line in shown:
-            starts, ends = self._recorded.setdefault(line.track, ([], []))
+            starts, ends, texts, left = self._recorded.setdefault(line.track, ([], [], [], []))
             starts.append(line.session_ms)
             ends.append(max(line.session_ms + max(0, line.duration_ms), ends[-1] if ends else 0))
+            texts.append("".join(line.text.split()))
+            left.append(len(texts[-1]))
 
     def _gap(self, track, word) -> int | None:
         """Which gap between the recording's lines on this track the word is in; None inside a line."""
-        starts, ends = self._recorded.get(track, ((), ()))
+        starts, ends, _, left = self._recorded.get(track, ((), (), (), ()))
         middle = (word["startMs"] + word["endMs"]) / 2
         index = bisect_right(starts, middle)
-        return None if index and middle <= ends[index - 1] else index
+        if not index or middle > ends[index - 1]:
+            return index
+        left[index - 1] -= len("".join(word["text"].split()))
+        return None
+
+    def _not_shown(self, track, gap, words) -> list[dict]:
+        """The words of a gap without those that end the line before it and were not found inside it."""
+        if not gap:
+            return words
+        _, ends, texts, left = self._recorded[track]
+        end, text = ends[gap - 1], texts[gap - 1]
+        moved, count, found = "", 0, 0
+        for number, word in enumerate(words, 1):
+            moved += "".join(word["text"].split())
+            if len(moved) > left[gap - 1] or (word["startMs"] + word["endMs"]) / 2 > end + self.CLOCK_MS:
+                break
+            if text.endswith(moved):
+                count, found = number, len(moved)
+        left[gap - 1] -= found
+        return words[count:]
 
     def add(self, words, track: str, kind: str, name: str = "") -> None:
         # One result can span lines already shown. Its words on each side are separate lines.
@@ -253,7 +280,10 @@ class JobLines:
             gap = self._gap(track, word)
             if gap is not None:
                 gaps.setdefault(gap, []).append(word)
-        for missing in gaps.values():
+        for gap, found in gaps.items():
+            missing = self._not_shown(track, gap, found)
+            if not missing:
+                continue
             start = min(word["startMs"] for word in missing)
             duration = max(word["endMs"] for word in missing) - start
             self._count += 1
