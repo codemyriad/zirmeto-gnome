@@ -25,7 +25,7 @@ OWNED = [
     dict(type="selection", atMs=0, me=True, others=True, reason="start"),
     dict(type="othersSource", atMs=0, source="system", reason="start"),
 ]
-CASES = dict(clean=66, nominal=5, short=5, jitter=8, rotation=8, mask=6, stop=2, quiet=4, busy=5)
+CASES = dict(clean=66, nominal=5, short=5, jitter=8, rotation=8, mask=6, stop=2, quiet=4, busy=5, noise=45, step=45)
 
 
 @dataclass
@@ -262,6 +262,10 @@ def replay(root, case, demand=None):
             wave = np.sin(2 * np.pi * (440 + tick // 40) * np.arange(4800) / RATE)
             pcm = (wave * 9000 * tone).astype("<i2").tobytes()
             jitter = (tick % 7 - 3) * 10000 if case == "jitter" and tick else 0
+            if case == "noise" and tick:
+                jitter = (tick % 7 - 3) * 500_000  # Up to 1.5 ms either way.
+            if case == "step" and tick >= 150:
+                jitter = 210_000_000  # One whole clock correction, between two points.
             host = session._native_clock_origin_ns + tick * 100010000 + jitter
             session.append_native(
                 "system", pcm, tick * 100, host_ns=None if case in ("nominal", "quiet", "busy") else host

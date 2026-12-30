@@ -72,9 +72,11 @@ def fixed_clock_interval(path, rate, channels):
         track = next(t for t in manifest["tracks"] if t["file"] == path.name)
         anchors = track.get("clockAnchors", [])
         # The last point can still move. The preceding ones are fixed.
-        if len(anchors) < 3 or anchors[0][0] != 0:
+        end = next((n for n, point in enumerate(anchors[:-1]) if point[0] >= rate * 60), None)
+        if end is None or anchors[0][0] != 0:
             continue
-        first, second = anchors[:2]
+        knots = anchors[: end + 1]
+        first, second = knots[0], knots[-1]
         length = second[0] + rate // 4
         if frames < length:
             continue
@@ -99,7 +101,7 @@ def fixed_clock_interval(path, rate, channels):
                 sampleRate=rate,
                 channels=channels,
                 offsetMs=0,
-                clockAnchors=[first, second],
+                clockAnchors=knots,
             )
             # Leave the FIR right halo and one linear-interpolation neighbour.
             halo = (len(speech.TAPS) // 2 + 2) // 3 + 1

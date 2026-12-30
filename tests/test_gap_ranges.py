@@ -222,7 +222,7 @@ def test_native_gap_position_follows_the_host_clock_under_drift(tmp_path):
     nominal = track["startOffsetMs"] + before * 1000 / 48000
     assert stored["kind"] == "input" and stored["frames"] == gap
     assert abs(stored["atMs"] - truth) <= 0.1, (stored["atMs"], truth)
-    # The stored anchors are pruned to one per minute, so Mapping interpolates
+    # The stored anchors are pruned to one per ten seconds, so Mapping interpolates
     # across the gap: it agrees within drift times the anchor spacing.
     assert abs(stored["atMs"] - mapped) <= 3, (stored["atMs"], mapped)
     assert stored["atMs"] - nominal > 150, "a nominal position would lag the drifted host clock"

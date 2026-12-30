@@ -1,10 +1,18 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Sparse native sample/host-clock observations for the S-12 elapsed-time map.
 
-Keep the first sample stamp, one point per source minute and the latest buffer's
+Keep the first sample stamp, one point per ten source seconds and the latest buffer's
 first-sample stamp. Arrival time and inferred buffer ends are never observations.
 Invalid/backwards observations are ignored; saved PCM is never changed here.
+
+Audio can be read while recording only up to the last kept point, so their
+distance is how long live words wait. Readers accept any distance. After eight
+hours a point per minute keeps session.json and the 512 KiB worker request small.
 """
+
+SPACING_S = 10
+LONG_SPACING_S = 60
+LONG_AFTER_NS = 8 * 3600 * 1_000_000_000
 
 
 class ClockAnchors:
@@ -25,7 +33,9 @@ class ClockAnchors:
         point = sample_index, relative
         if self.latest is not None and (point[0] <= self.latest[0] or point[1] <= self.latest[1]):
             return
-        if not self.fixed or sample_index - self.fixed[-1][0] >= self.rate * 60:
+        # Session time, not a point count: a rotated file starts a new list.
+        spacing = SPACING_S if relative < LONG_AFTER_NS else LONG_SPACING_S
+        if not self.fixed or sample_index - self.fixed[-1][0] >= self.rate * spacing:
             self.fixed.append(point)
         self.latest = point
 

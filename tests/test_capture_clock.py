@@ -11,16 +11,49 @@ from zirmeto.capture_clock import ClockAnchors
 from zirmeto.recording_session import RecordingSession
 
 
-def test_first_minute_boundaries_and_latest_stamp_keep_an_hour_bounded():
+def test_ten_second_boundaries_and_latest_stamp_keep_an_hour_bounded():
     clock = ClockAnchors(48000, 1_000_000_000)
     for second in range(3601):
         clock.add(second * 48000, 1_000_000_000 + second * 1_000_050_000)
     points = clock.values()
-    assert len(points) == 61
+    assert len(points) == 361
     assert points[0] == [0, 0] and points[-1] == [3600 * 48000, 3600 * 1_000_050_000]
     clock.add(3600 * 48000 + 960, 1_000_000_000 + 3600 * 1_000_050_000 + 20_001_000)
     points = clock.values()
-    assert len(points) == 62  # One recent point in addition to minute observations.
+    assert len(points) == 362  # One recent point in addition to the ten-second observations.
+
+
+def test_a_day_of_two_tracks_fits_half_a_worker_request_across_rotation():
+    from zirmeto.session_follower import MAX_REQUEST_BYTES
+
+    rate, origin = 48000, 1_000_000_000
+    spans, clock, first = [], ClockAnchors(rate, origin), 0
+    for second in range(24 * 3600 + 1):
+        if second in (6 * 3600, 12 * 3600, 18 * 3600):  # A full WAV starts a new file and a new list.
+            spans.append(clock.values())
+            clock, first = ClockAnchors(rate, origin), second
+        clock.add((second - first) * rate, origin + second * 1_000_050_000)
+    spans.append(clock.values())
+    # Ten seconds apart for the first eight hours, then a minute.
+    assert spans[0][1][0] == 10 * rate and spans[-1][1][0] == 60 * rate
+    assert len(json.dumps([dict(spans=spans)] * 2)) < MAX_REQUEST_BYTES / 2
+
+
+def test_noisy_stamps_move_no_sample_further_than_their_own_noise():
+    pytest.importorskip("numpy")
+
+    from zirmeto.library_v2.mixdown import Mapping
+
+    noise = 2_000_000
+    clock = ClockAnchors(48000, 0)
+    clock.add(0, 0)
+    for buffer in range(1, 60_000):  # Ten minutes of 10 ms buffers, +100 ppm.
+        clock.add(buffer * 480, buffer * 10_001_000 + (buffer * 7919 % 4001 - 2000) * noise // 2000)
+    anchors = tuple(map(tuple, clock.values()))
+    mapping = Mapping(SimpleNamespace(info=SimpleNamespace(sample_rate=48000), start_ms=0, anchors=anchors))
+    for second in range(600):
+        truth = second * 48000 * 1.0001
+        assert abs(mapping.end(second * 48000) - truth) <= noise * 48000 / 1e9 + 1
 
 
 def test_invalid_duplicate_and_backwards_stamps_never_replace_an_observation():

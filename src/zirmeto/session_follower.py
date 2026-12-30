@@ -1002,7 +1002,7 @@ class TrackFollower:
                     self.detach_diarization_stager()
                     return None, 0, False
                 if mapping.knots is None:
-                    # Wait until at least one 60 s interval is permanently anchored.
+                    # Wait until at least one interval is permanently anchored.
                     safe_end = min(safe_end, max(0, shift_48k - 1)) if idx > 0 else 0
                     blocked_by_unanchored = True
                     continue

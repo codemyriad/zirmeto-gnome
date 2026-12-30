@@ -7,6 +7,13 @@ pytest.importorskip("numpy")
 
 import native_clock_replay as clock
 
+from zirmeto import capture_clock
+
+
+def unread_seconds(trace):
+    """The most committed audio the live reader could not use yet, over all polls before Stop."""
+    return max((e["committed48"] - e["safe48"]) / 48000 for e in trace if e["stage"] == "poll" and not e["stopped"])
+
 
 def test_first_minute(tmp_path):
     result, trace = clock.replay(tmp_path, "clean")
@@ -15,17 +22,19 @@ def test_first_minute(tmp_path):
     assert first["committed"] == first["fixed_clock"] == 1000
     assert first["early_gate"] == first["early_decode_start"] == 3000
     assert first["early_decode_end"] == first["early_result"] == 3040
-    assert first["readable"] == first["gate_close"] == first["decode_start"] == 61000
-    assert first["decode_end"] == first["callback"] == 61040
+    assert first["readable"] == first["gate_close"] == first["decode_start"] == 11000
+    assert first["decode_end"] == first["callback"] == 11040
     polls = {e["ms"]: e for e in trace if e["stage"] == "poll"}
-    assert polls[60000]["committed48"] == 60 * 48000
-    assert polls[60000]["safe48"] == 0
+    assert polls[10000]["committed48"] == 10 * 48000
+    assert polls[10000]["safe48"] == 0
+    assert polls[11000]["safe48"] == 480047
     assert polls[61000]["safe48"] == 2880287
+    assert unread_seconds(trace) < 11
     for stage in ("early_gate", "gate_close"):
         phrase = next(e for e in trace if e["stage"] == stage)
         assert (phrase["start16"], phrase["end16"]) == (1024, 44544)
     assert result["pre_stop"] == 15
-    assert result["extra"] == result["hash_mismatches"] == 16
+    assert result["extra"] == result["hash_mismatches"] == 13
     assert len([e for e in trace if e["stage"] == "callback"]) == result["final"] == 17
 
 
@@ -48,6 +57,31 @@ def test_sealed_parity(tmp_path, case, pre, extra, count):
         assert result["first_ms"]["gate_close"] == result["first_ms"]["stop"]
     if case == "stop":
         assert next(e["reason"] for e in trace if e["stage"] == "gate_close") == "flush"
+
+
+@pytest.mark.parametrize(
+    ("case", "unread", "pre"),
+    [
+        ("noise", 11, 10),
+        # The 1 % speed limit spreads the 210 ms over 30 s, so the reader waits for that line once.
+        ("step", 31, 10),
+    ],
+)
+def test_imperfect_stamps_stay_exact_and_soon_readable(tmp_path, case, unread, pre):
+    # replay() itself requires the live samples, phrases and words to equal the final map's.
+    result, trace = clock.replay(tmp_path, case)
+    assert result["first_ms"]["readable"] == 11000
+    assert unread_seconds(trace) < unread
+    assert result["pre_stop"] == pre and result["final"] == 12
+
+
+def test_a_recording_with_a_point_per_minute_reads_as_before(tmp_path, monkeypatch):
+    # What an earlier version wrote: the same reader takes any distance.
+    monkeypatch.setattr(capture_clock, "SPACING_S", 60)
+    result, trace = clock.replay(tmp_path, "clean")
+    polls = {e["ms"]: e for e in trace if e["stage"] == "poll"}
+    assert result["first_ms"]["readable"] == 61000 and polls[61000]["safe48"] == 2880287
+    assert result["pre_stop"] == 15 and result["final"] == 17
 
 
 def test_delay_controls(tmp_path):
