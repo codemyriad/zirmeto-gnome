@@ -99,6 +99,78 @@ def test_live_words_go_on_when_a_file_is_full_soon_after_a_loss(tmp_path):
     assert unread_seconds(trace) < 11
 
 
+class ToneWords(clock.DeterministicRecognizer):
+    """Names each tone of the input by its pitch, so a word keeps its name when the clock map moves it."""
+
+    def transcribe(self, samples, language=None, word_timestamps=True):
+        np = pytest.importorskip("numpy")
+        self.calls += 1
+        blocks = samples[: len(samples) // 160 * 160].reshape(-1, 160)
+        on = np.concatenate([[False], np.sqrt((blocks**2).mean(axis=1)) > 0.03, [False]])
+        words = []
+        for start, end in np.flatnonzero(on[1:] != on[:-1]).reshape(-1, 2).tolist():
+            pitch = np.abs(np.fft.rfft(samples[start * 160 : end * 160], 65536)).argmax() * 16000 / 65536
+            name = f"w{round(np.log(pitch / 300) / np.log(1.03))}"
+            words.append(dict(word=name, start=start / 100, end=end / 100))
+        return dict(text=" ".join(word["word"] for word in words), language="en", words=words)
+
+
+@pytest.mark.parametrize("rotate", [False, True])
+def test_the_page_shows_each_word_once_after_a_large_loss_near_the_end_of_a_file(tmp_path, rotate):
+    # 900 ms at 113 s move words by more than the silence at the end of their line. The file ends at 120 s.
+    np = pytest.importorskip("numpy")
+    rate = clock.RATE
+    session = clock.RecordingSession(clock.capture_parent(tmp_path), "Words", source="gnome")
+    session.writer_factory = lambda *args: clock.WAVWriter(*args, max_bytes=120 * rate * 2)
+    session.add_track("system", None, "system", rate, 1, filename=clock.SOURCE)
+    texts, shown = {}, []
+    follower = clock.session_follower.SessionFollower(
+        session.directory,
+        ToneWords("whistle"),
+        clock.MODEL,
+        clock.DeterministicDetector(),
+        on_cache_entry=lambda entry: texts.update({entry["key"]: entry["text"]}),
+        on_segment=shown.append,
+    )
+    for second in range(135 if rotate else 120):
+        # Four words of 300 ms, 100 ms apart, every 3.7 s.
+        at = second + np.arange(rate) / rate
+        phrase, inside = np.divmod(at, 3.7)
+        word, inside = np.divmod(inside - 0.5, 0.4)
+        spoken = (word >= 0) & (word < 4) & (inside < 0.3)
+        pitch = 300 * 1.03 ** ((phrase * 4 + word) * 7 % 80)
+        pcm = (np.sin(2 * np.pi * pitch * at) * spoken * 9000).astype("<i2")
+        host = session._native_clock_origin_ns + second * 1_000_100_000 + 900_000_000 * (second >= 113)
+        session.append_native("system", pcm.tobytes(), second * 1000, host_ns=host)
+        session.checkpoint()
+        assert follower.refresh()
+        while follower.step():
+            pass
+    before = list(shown)
+    session.finish()
+    (row,) = session.manifest["tracks"]
+    assert len(row.get("spans", [row])) == 1 + rotate
+    results = []
+    clock.speech.process_tracks(
+        ToneWords("whistle"),
+        [dict(row, path=str(session.directory / clock.SOURCE), offsetMs=0)],
+        None,
+        lambda kind, **event: results.append(event["words"]) if kind == "progress" else None,
+        detector=clock.DeterministicDetector(),
+    )
+    live, folder = clock.LiveTranscripts(), [tmp_path]
+    for line in before:
+        text = texts[line["key"]]
+        segment = clock.LiveSegment(line["sessionMs"], "system", line["key"], "system", text, line["durationMs"])
+        live.add(folder, segment)
+    job = clock.JobLines(live, tmp_path, lambda: folder, lambda: None, clock=lambda: 0)
+    for words in results:
+        job.add(words, "system", "system")
+    job.finish()
+    page = [word for line in sorted(live.since(tmp_path)[0]) for word in line.text.split()]
+    assert len(before) > 20 and page == [word["text"] for words in results for word in words]
+
+
 def test_a_changed_map_repeats_no_audio_and_keeps_live_speakers(tmp_path, monkeypatch):
     np = pytest.importorskip("numpy")
     rate = clock.RATE

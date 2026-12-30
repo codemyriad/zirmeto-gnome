@@ -18,7 +18,8 @@ SPACING_S = 10
 LONG_SPACING_S = 60
 LONG_AFTER_NS = 8 * 3600 * 1_000_000_000
 # A loss of 1 s or more is written as silence; a shorter one needs at most 100 s of line.
-END_LINE_S = 120
+# This leaves room for a second one.
+END_LINE_S = 200
 # Not worth a changed map: the 1 % rule leaves such an error only on the last 5 s.
 END_ERROR_S = 0.05
 
@@ -53,17 +54,19 @@ class ClockAnchors:
 
         last, at = self.latest
         used = valid_anchors([*self.fixed, self.latest], self.rate)
-        index, seconds = used.pop()
+        index, seconds = used[-1]
         if abs(at / 1e9 - seconds - (last - index) / self.rate) <= END_ERROR_S:
             return self.fixed
-        removed = set()
-        while used and last - used[-1][0] <= self.rate * END_LINE_S:
-            removed.add(index)
-            index = used.pop()[0]
-            line = [point for point in self.fixed if point[0] >= index and point[0] not in removed]
-            if valid_anchors([*line, self.latest], self.rate)[-1][0] == last:
-                return [point for point in self.fixed if point[0] not in removed]
-        return self.fixed
+        # Removing a point changes nothing before it, so only the end of the list is checked again.
+        first = next((i for i, _ in reversed(used) if last - i > self.rate * END_LINE_S), used[0][0])
+        line = [point for point in self.fixed if point[0] >= first]
+        while index != last:
+            if index == first:
+                return self.fixed
+            # A point rejected before can be used now, and must then go as well.
+            line = [point for point in line if point[0] != index]
+            index = valid_anchors([*line, self.latest], self.rate)[-1][0]
+        return [point for point in self.fixed if point[0] < first] + line
 
     def values(self, *, ended=False):
         """The points to save. `ended`: no audio follows in this file, so the latest stamp is its end."""

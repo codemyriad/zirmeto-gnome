@@ -60,7 +60,7 @@ waits for that line once, to the next kept point: 30 s of unread audio in the
 almost its whole length.
 
 When a file ends before such a line fits, the capture removes the last few kept
-points (at most 120 s back, never the first), so the end is at its host time.
+points (at most 200 s back, never the first), so the end is at its host time.
 If the live reader had used one of them it drops its prefix and staged speaker
 audio, and the read after Stop starts again. Only finished words whose audio is
 unchanged are reused.
@@ -71,6 +71,14 @@ that it has already used, so no words come twice: at most the length of the loss
 is silent there. Lines already shown keep their place, and live speakers go on.
 This happens at most once per file. Any other change to used points still stops
 live reading of the track until Stop.
+
+If a word is being spoken at that point, the live reader hears its first part,
+then silence, then the rest. The live text can then show that word twice, or as
+two fragments, until the final transcript replaces it.
+
+Lines shown while recording keep their old times, but the read after Stop places
+their words up to about the length of the loss later. A word that ends up just
+after its line is not added to the page again.
 
 The experimental read runs only on an idle poll with simulated demand,
 capacity and explicit continuous ownership. It rebuilds at most four seconds

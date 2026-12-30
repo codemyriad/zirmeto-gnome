@@ -204,6 +204,32 @@ def test_words_on_both_sides_of_a_shown_line_stay_in_order(repeated):
     ]
 
 
+def test_words_that_a_corrected_clock_moved_past_their_line_are_not_shown_twice():
+    queue = source()
+    add(queue, 1000, "Is it done?", track="me", duration=1200)
+    add(queue, 5000, "No.", track="me", duration=900)
+    add(queue, 9000, "No.", track="me", duration=900)
+    add(queue, 13000, "\u4eca\u65e5\u306f", track="me", duration=600)
+    job = job_lines(queue, [0])
+    job.add(timed(1750, "Is", "it", "done?", "Almost."), "me", "microphone")
+    job.add(timed(5900, "No.", "No."), "me", "microphone")  # The line shows one of them.
+    # Found where it was shown, so the same word soon after it is a new one.
+    job.add(timed(9000, "No."), "me", "microphone")
+    job.add(timed(10000, "No."), "me", "microphone")
+    job.add(timed(13300, "\u4eca\u65e5", "\u306f"), "me", "microphone")
+    job.finish()
+    lines = [(line.session_ms, line.text) for line in sorted(queue.store.since(DIRECTORY)[0])]
+    assert lines == [
+        (1000, "Is it done?"),
+        (2350, "Almost."),
+        (5000, "No."),
+        (6100, "No."),
+        (9000, "No."),
+        (10000, "No."),
+        (13000, "\u4eca\u65e5\u306f"),
+    ]
+
+
 def test_job_lines_coalesce_until_due_and_name_the_voice_of_a_file():
     queue = source()
     now, changes = [0.0], []

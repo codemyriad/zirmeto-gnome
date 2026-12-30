@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from zirmeto.capture_clock import ClockAnchors
+from zirmeto.capture_clock import ClockAnchors, mapped_end_sample
 from zirmeto.recording_session import RecordingSession
 
 
@@ -83,6 +83,33 @@ def test_a_file_that_ends_soon_after_a_loss_ends_at_its_host_time(loss_ms, after
         assert error_ms(live) > loss_ms * 0.9
 
 
+@pytest.mark.parametrize(
+    ("losses", "end"),
+    [
+        (((45, 300), (75, 300)), 80),
+        (((60, 587), (109, 446)), 110),
+        # Together they need more than 120 s of line.
+        (((153, 295), (163, 396), (177, 531)), 273),
+    ],
+)
+def test_a_file_that_ends_soon_after_several_losses_ends_at_its_host_time(losses, end):
+    clock = ClockAnchors(48000, 0)
+    for buffer in range(end * 100 + 1):
+        lost = sum(ms for second, ms in losses if buffer >= second * 100)
+        clock.add(buffer * 480, buffer * 10_001_000 + lost * 1_000_000)
+    live, points = clock.values(), clock.values(ended=True)
+    assert abs(mapped_end_sample(clock.latest[0], 48000, 0, points) / 48 - clock.latest[1] / 1e6) < 0.1
+    assert abs(mapped_end_sample(clock.latest[0], 48000, 0, live) / 48 - clock.latest[1] / 1e6) > 500
+    assert points[0] == [0, 0] and all(point in live for point in points) and clock.values() == live
+
+
+def test_a_file_that_ends_too_soon_after_a_loss_keeps_its_points():
+    clock = ClockAnchors(48000, 0)
+    for second in range(41):  # 900 ms need 90 s, and the first point is never removed.
+        clock.add(second * 48000, second * 1_000_100_000 + (900_000_000 if second >= 35 else 0))
+    assert clock.values(ended=True) == clock.values()
+
+
 def test_a_noisy_last_stamp_removes_no_point():
     clock = ClockAnchors(48000, 0)
     for second in range(31):
@@ -95,7 +122,6 @@ def test_a_noisy_last_stamp_removes_no_point():
 def test_stop_and_rotation_after_a_loss_save_the_true_end(tmp_path, monkeypatch, rotate):
     pytest.importorskip("numpy")
 
-    from zirmeto.capture_clock import mapped_end_sample
     from zirmeto.recording_session import WAVWriter
 
     capture = session(tmp_path, monkeypatch)
@@ -115,6 +141,22 @@ def test_stop_and_rotation_after_a_loss_save_the_true_end(tmp_path, monkeypatch,
     assert abs(end - 40_210) < 10
     if rotate:
         assert track["spans"][1]["startOffsetMs"] == end
+
+
+def test_the_next_file_starts_at_its_host_time_after_two_losses(tmp_path, monkeypatch):
+    from zirmeto.recording_session import WAVWriter
+
+    capture = session(tmp_path, monkeypatch)
+    capture.writer_factory = lambda *args: WAVWriter(*args, max_bytes=110 * 16000)
+    capture.add_track("rotated", "Me", "microphone", 8000, 1)
+    for second in range(115):
+        lost = 587_000_000 * (second >= 60) + 446_000_000 * (second >= 109)
+        host = 1_000_000_000 + second * 10**9 + lost
+        capture.append_native("rotated", b"\x10\x00" * 8000, second * 1000, host_ns=host)
+    capture.finish()
+    first, second = next(t for t in capture.manifest["tracks"] if t["id"] == "rotated")["spans"]
+    assert mapped_end_sample(first["frames"], 8000, 0, first["clockAnchors"]) / 48 == second["startOffsetMs"]
+    assert abs(second["startOffsetMs"] - 111_033) < 10.5  # At most 1 % of the last second.
 
 
 def test_invalid_duplicate_and_backwards_stamps_never_replace_an_observation():
@@ -183,7 +225,6 @@ def test_anchored_end_starts_at_the_d55_placement_of_a_fractional_offset():
     # where the publication's Mapping puts it; 10.000015 s elapsed is 480000.72 frames.
     pytest.importorskip("numpy")
 
-    from zirmeto.capture_clock import mapped_end_sample
     from zirmeto.library_v2.mixdown import Mapping
 
     offset, frames, anchors = 31999.96875, 480000, ((0, 5_000_000_000), (480000, 15_000_015_000))
@@ -198,7 +239,6 @@ def test_unanchored_end_starts_at_the_d55_placement_of_a_half_frame_offset():
     # from zero, D55), never at 1535998 (round half to even), where Mapping places it too.
     pytest.importorskip("numpy")
 
-    from zirmeto.capture_clock import mapped_end_sample
     from zirmeto.library_v2.mixdown import Mapping
 
     span = SimpleNamespace(info=SimpleNamespace(sample_rate=48000), start_ms=31999.96875, anchors=())
