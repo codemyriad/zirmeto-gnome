@@ -60,19 +60,28 @@ def test_sealed_parity(tmp_path, case, pre, extra, count):
 
 
 @pytest.mark.parametrize(
-    ("case", "unread", "pre"),
+    ("case", "unread", "pre", "count"),
     [
-        ("noise", 11, 10),
+        ("noise", 11, 10, 12),
         # The 1 % speed limit spreads the 210 ms over 30 s, so the reader waits for that line once.
-        ("step", 31, 10),
+        ("step", 31, 10, 12),
+        # 500 ms need 50 s after the last used point, and the next point is at 70 s.
+        ("loss", 61, 20, 23),
     ],
 )
-def test_imperfect_stamps_stay_exact_and_soon_readable(tmp_path, case, unread, pre):
+def test_imperfect_stamps_stay_exact_and_soon_readable(tmp_path, case, unread, pre, count):
     # replay() itself requires the live samples, phrases and words to equal the final map's.
     result, trace = clock.replay(tmp_path, case)
     assert result["first_ms"]["readable"] == 11000
     assert unread_seconds(trace) < unread
-    assert result["pre_stop"] == pre and result["final"] == 12
+    assert result["pre_stop"] == pre and result["final"] == count
+    assert not result["fallback"]
+
+
+def test_stop_soon_after_a_loss_reads_again_with_the_corrected_map(tmp_path):
+    # replay() itself requires the reused words to equal a cold read of the final map.
+    result, _ = clock.replay(tmp_path, "late")
+    assert result["fallback"] and result["pre_stop"] and result["final"] == 12
 
 
 def test_a_recording_with_a_point_per_minute_reads_as_before(tmp_path, monkeypatch):

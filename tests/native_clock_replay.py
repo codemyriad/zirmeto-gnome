@@ -25,7 +25,22 @@ OWNED = [
     dict(type="selection", atMs=0, me=True, others=True, reason="start"),
     dict(type="othersSource", atMs=0, source="system", reason="start"),
 ]
-CASES = dict(clean=66, nominal=5, short=5, jitter=8, rotation=8, mask=6, stop=2, quiet=4, busy=5, noise=45, step=45)
+CASES = dict(
+    clean=66,
+    nominal=5,
+    short=5,
+    jitter=8,
+    rotation=8,
+    mask=6,
+    stop=2,
+    quiet=4,
+    busy=5,
+    noise=45,
+    step=45,
+    loss=90,
+    late=45,
+)
+STEPS = dict(step=(150, 210), loss=(150, 500), late=(350, 210))  # First tick after it, ms of host time without audio.
 
 
 @dataclass
@@ -219,8 +234,16 @@ def check_stop(run, directory):
     cold = hashlib.sha256()
     for block in speech.audio_chunks(track):
         cold.update(block)
-    assert run.pcm.digest() == cold.digest()
     reference, calls = final(track)
+    if run.follower.tracks["system"].prefix_invalidated:
+        # Stop changed a point that was already used: only finished words with the same audio may be reused.
+        assert not run.follower.export_prefixes() and not run.follower.export_diarization_staged()
+        for entry in run.entries:
+            assert recognition_cache.append_journal_entry(directory, MODEL, entry["key"], entry)
+        warm, misses = final(track, None, dict(path=str(directory / recognition_cache.FILE), model=MODEL))
+        assert warm == reference and misses < calls
+        return reference
+    assert run.pcm.digest() == cold.digest()
     assert run.verified == [(s["startSample"], s["endSample"], digest) for digest, s, _, _ in reference]
     assert not run.follower.export_diarization_staged()
     assert len(run.entries) == len(run.verified)
@@ -264,8 +287,8 @@ def replay(root, case, demand=None):
             jitter = (tick % 7 - 3) * 10000 if case == "jitter" and tick else 0
             if case == "noise" and tick:
                 jitter = (tick % 7 - 3) * 500_000  # Up to 1.5 ms either way.
-            if case == "step" and tick >= 150:
-                jitter = 210_000_000  # One whole clock correction, between two points.
+            if case in STEPS and tick >= STEPS[case][0]:
+                jitter = STEPS[case][1] * 1_000_000
             host = session._native_clock_origin_ns + tick * 100010000 + jitter
             session.append_native(
                 "system", pcm, tick * 100, host_ns=None if case in ("nominal", "quiet", "busy") else host
@@ -296,6 +319,7 @@ def replay(root, case, demand=None):
         extra=len(run.extra),
         hash_mismatches=mismatches,
         final=len(output),
+        fallback=track.prefix_invalidated,
     ), run.trace
 
 

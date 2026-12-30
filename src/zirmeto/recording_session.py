@@ -397,7 +397,8 @@ class RecordingSession:
         for track in self.manifest["tracks"]:
             if track.get("spans"):
                 continue
-            if (clock := self._native_clocks.get(track["id"])) and (anchors := clock.values()):
+            clock = self._native_clocks.get(track["id"])
+            if clock and (anchors := clock.values(ended=bool(track.get("ended")))):
                 track["clockAnchors"] = anchors
         path = self.directory / "session.json"
         temporary = path.with_suffix(".tmp")

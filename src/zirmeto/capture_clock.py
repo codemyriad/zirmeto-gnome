@@ -8,11 +8,19 @@ Invalid/backwards observations are ignored; saved PCM is never changed here.
 Audio can be read while recording only up to the last kept point, so their
 distance is how long live words wait. Readers accept any distance. After eight
 hours a point per minute keeps session.json and the 512 KiB worker request small.
+
+The map drops a point more than 1 % off the line from the last one it used, so a
+lost 210 ms needs 21 s of line. When a file ends sooner, points before the loss
+are removed: otherwise everything after it would stay early by the whole loss.
 """
 
 SPACING_S = 10
 LONG_SPACING_S = 60
 LONG_AFTER_NS = 8 * 3600 * 1_000_000_000
+# A loss of 1 s or more is written as silence; a shorter one needs at most 100 s of line.
+END_LINE_S = 120
+# Not worth a changed map: the 1 % rule leaves such an error only on the last 5 s.
+END_ERROR_S = 0.05
 
 
 class ClockAnchors:
@@ -39,8 +47,27 @@ class ClockAnchors:
             self.fixed.append(point)
         self.latest = point
 
-    def values(self):
-        values = list(self.fixed)
+    def _fixed_at_end(self):
+        """The fixed points without the last few, if only that lets the map reach the latest stamp."""
+        from .library_v2.mixdown import valid_anchors
+
+        last, at = self.latest
+        used = valid_anchors([*self.fixed, self.latest], self.rate)
+        index, seconds = used.pop()
+        if abs(at / 1e9 - seconds - (last - index) / self.rate) <= END_ERROR_S:
+            return self.fixed
+        removed = set()
+        while used and last - used[-1][0] <= self.rate * END_LINE_S:
+            removed.add(index)
+            index = used.pop()[0]
+            line = [point for point in self.fixed if point[0] >= index and point[0] not in removed]
+            if valid_anchors([*line, self.latest], self.rate)[-1][0] == last:
+                return [point for point in self.fixed if point[0] not in removed]
+        return self.fixed
+
+    def values(self, *, ended=False):
+        """The points to save. `ended`: no audio follows in this file, so the latest stamp is its end."""
+        values = list(self._fixed_at_end() if ended and self.latest is not None else self.fixed)
         if self.latest is not None and self.latest != self.fixed[-1]:
             values.append(self.latest)
         return [list(point) for point in values]

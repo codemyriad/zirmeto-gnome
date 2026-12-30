@@ -47,10 +47,20 @@ and the callback to 3290 ms. Quiet input advances without a gate close.
 | Stop during speech | 0 | 0 | 0 | 1 |
 | 45 s with 1.5 ms stamp noise | 10 | 9 | 9 | 12 |
 | 45 s with one 210 ms clock correction | 10 | 10 | 10 | 12 |
+| 90 s with one 500 ms loss | 20 | 20 | 20 | 23 |
+| 45 s with a 210 ms loss 10 s before Stop | 7 | 9 | 9 | 12 |
 
 With noisy stamps at most ten seconds of committed audio are unread at any poll.
-A correction of 210 ms needs a 30 s line to stay within the map's 1 % speed
-limit, so the reader waits up to 30 s once.
+A loss under 1 s stays in the stamps, and the map's 1 % speed limit spreads it
+over at least 100 times its length: 21 s for 210 ms, 90 s for 900 ms. The reader
+waits for that line once, to the next kept point: 30 s of unread audio in the
+210 ms case, 60 s in the 500 ms case. Audio next to a loss can be misplaced by
+almost its whole length.
+
+When a file ends before such a line fits, the capture removes the last few kept
+points (at most 120 s back, never the first), so the end is at its host time.
+If the live reader had used one of them it drops its prefix, and the read after
+Stop starts again. Only finished words whose audio is unchanged are reused.
 
 The experimental read runs only on an idle poll with simulated demand,
 capacity and explicit continuous ownership. It rebuilds at most four seconds
