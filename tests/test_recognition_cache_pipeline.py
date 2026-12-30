@@ -153,6 +153,13 @@ def test_cache_hits_publish_byte_identical_output_under_every_placement(tmp_path
     baseline_model = RunModel()
     baseline, _ = run(monkeypatch, baseline_model, job, probability)
     assert baseline_model.calls
+    # With a known duration the first transcription can use the gate's PCM. Compare every
+    # segment hash, word, timestamp, language and fallback decision with the full plan.
+    measured = [dict({"frames": seconds * RATE, "sampleRate": RATE}, **job[0])]
+    first_model = RunModel()
+    streamed, _ = run(monkeypatch, first_model, measured, probability)
+    assert streamed == baseline
+    assert first_model.calls == baseline_model.calls
     cache_file, _entries = warm(monkeypatch, tmp_path, path, probability)
     reused, missed = run(monkeypatch, Forbidden(), job, probability, dict(path=str(cache_file), model=WHISTLE))
     assert reused == baseline
@@ -367,3 +374,34 @@ def test_cohere_default_keeps_original_decodes_and_spans(tmp_path):
     current, updated, summary = replay(True)
     assert current == original and updated == calls > 0
     assert summary["cohereFinal"] == dict(profile=FINAL_PROFILE)
+
+
+def test_gate_pcm_matches_reopening_stereo_audio_at_48_khz(tmp_path, monkeypatch):
+    # Short bursts, a duration cut, a partial last frame, two different tracks and an ownership gap.
+    path = tmp_path / "source.wav"
+    rate = 48000
+    with wave.open(str(path), "wb") as stream:
+        stream.setparams((2, 2, rate, 0, "NONE", ""))
+        rng = np.random.default_rng(763)
+        for second in range(22):
+            pcm = rng.integers(-10000, 10001, size=(rate, 2), dtype="<i2")
+            if second in (1, 3):
+                pcm[:] = 0
+            stream.writeframesraw(pcm.tobytes())
+        stream.writeframesraw(bytes(113 * 4))
+
+    tracks = [
+        dict(id="mic", speaker="me", path=str(path), offsetMs=None),
+        dict(
+            id="call", speaker="other", path=str(path), offsetMs=450.25, ownershipWindows=[[700, 5298], [7512, 22123]]
+        ),
+    ]
+    timed = [dict(track, frames=22 * rate + 113, sampleRate=rate) for track in tracks]
+    options = dict(path=str(tmp_path / cache.FILE), model=WHISTLE)
+    expected, entries = run(monkeypatch, RunModel(), tracks, cache_options=options)
+    assert entries
+    result, now = run(monkeypatch, RunModel(), timed, cache_options=options)
+    assert now == entries
+    assert result == expected
+    segments = [e["segment"] for e in json.loads(result)["events"]]
+    assert {s["reason"] for s in segments} >= {"silence", "durationLimit", "flush"}

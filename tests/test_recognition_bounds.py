@@ -220,7 +220,11 @@ def test_nominal_opus_is_bounded_by_decoded_pcm_not_source_metadata(tmp_path, mo
     # One extra decoded Opus frame (20 ms) past the 1 s of source metadata;
     # publication also uses the decoded length.
     decoded = np.full(16320, 0.1, dtype="<f4")
-    monkeypatch.setattr(pipeline, "audio_chunks", lambda track: iter([decoded]))
+
+    def chunks(_track):
+        yield decoded
+
+    monkeypatch.setattr(pipeline, "audio_chunks", chunks)
     monkeypatch.setattr(
         pipeline,
         "audio_segments",

@@ -28,11 +28,23 @@ This also applies with no active capture: otherwise idle CPUs remain available
 to recognition, while a new recording can start without a scheduling-policy race.
 If the sandbox denies the priority adjustment, recognition still runs.
 
-The child plans and recognises each track separately. It uses the shared
+The child recognises one track at a time. It uses the shared
 `zirmeto-fir-48k-16k-v1` coefficients, float64 ascending-tap accumulation and final
-float32 rounding. Stereo averages to mono first. 16 kHz passes through; other
-rates are rejected for now. Seekable one-second blocks retain FIR context, and
-recognition holds at most one bounded segment in memory.
+float32 rounding. Stereo averages to mono first. 16 kHz passes through unchanged.
+Seekable one-second blocks retain FIR context.
+
+For a new job with a known duration and one audible track per speaker, the child
+recognises each stretch of speech as soon as the gate closes it. It keeps the
+original samples for one stretch at a time, after resampling and ownership
+masking. Once ten words survive the presence check, the child can send them to
+the open meeting. Below ten, it waits for the track's activity measurement in
+case the fallback replaces them. Only that fallback needs a further read for
+recognition. The initial time estimate uses the track lengths and skips silence
+as the reader reaches each stretch. The final result gives the exact segment count.
+
+Jobs with a live checkpoint, saved recognition results, unknown lengths or
+several tracks for one speaker still plan all the ranges first. That lets the
+child check previous work and pool activity before it sends any words.
 
 SpeechGate follows zirmeto-live's 512-sample Silero frames, 64-sample recurrent
 context, 2-of-3 start vote, 0.5/0.35 hysteresis, 320 ms preroll, quiet termination
@@ -195,10 +207,11 @@ not wait for an already-delivered finished signal.
 Received Opus is decoded in the inference child through a back-pressured appsink
 (two buffers). PCM blocks hold at most one second; stereo averages in float32
 before the same centred FIR used for captures. Dithering/noise shaping are off so
-repeated passes feed identical samples to Whistle. The first sequential pass plans
-speech; the second sequential pass skips quiet spans and retains at most one
-bounded speech segment. No whole-file WAV or other expanded temporary file is
-created, so neither a RAM-backed /tmp nor a RIFF 32-bit size limit bounds meetings.
+the gate and a later read give Whistle identical samples. When the child needs
+a complete plan, the second sequential read skips quiet spans and retains at
+most one bounded speech segment. No whole-file WAV or other expanded temporary
+file is created, so neither a RAM-backed /tmp nor a RIFF 32-bit size limit bounds
+meetings.
 The decoder has a no-progress timeout, not an overall meeting-duration timeout.
 
 The offline CI proof streams a real two-hour stereo Opus in a read-only container
