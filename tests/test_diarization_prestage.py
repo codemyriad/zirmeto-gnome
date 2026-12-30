@@ -217,7 +217,7 @@ def test_paired_multi_minute_anchored_prefix_and_tail_byte_identical_turns_and_w
             )
 
     batch = _run_paired_lane(tmp_path, bundle, engine, False, record_meeting)
-    live = _run_paired_lane(tmp_path, bundle, engine, True, record_meeting)
+    live = _run_paired_lane(tmp_path, bundle, engine, True, record_meeting, wait_for_follow_idle=True)
     _assert_lanes_byte_identical(batch, live)
 
     # Verify conclusive 2-voice diarization + G12 voiceSource stamps match identically.
@@ -248,6 +248,7 @@ def test_paired_multi_minute_anchored_prefix_and_tail_byte_identical_turns_and_w
     assert live_complete["diarization"]["stagedGroupsReused"] == 1
     assert batch_complete["diarization"]["stagedGroupsReused"] == 0
     assert batch_complete["diarization"]["warmModelReused"] is False
+    assert live_complete["totalNemotronConstructs"] - live_complete["postStopNemotronConstructs"] == 1
     if live_complete["diarization"]["warmModelReused"]:
         assert live_complete["postStopNemotronConstructs"] == 0
         assert live_complete["totalNemotronConstructs"] == 1
@@ -979,7 +980,7 @@ def test_paired_multi_group_remote_and_system_byte_identical_across_modes(tmp_pa
         session.checkpoint()
 
     batch = _run_paired_lane(tmp_path, bundle, "whistle", False, record_two_groups)
-    live = _run_paired_lane(tmp_path, bundle, "whistle", True, record_two_groups)
+    live = _run_paired_lane(tmp_path, bundle, "whistle", True, record_two_groups, wait_for_follow_idle=True)
     _assert_lanes_byte_identical(batch, live)
 
     turns_doc = json.loads(live["turns_bytes"])

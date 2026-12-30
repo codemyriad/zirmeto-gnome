@@ -193,6 +193,7 @@ def _run_paired_lane(
     diarize: bool = True,
     inject_signal: int | None = None,
     follow_stop_timeout: float = 3.0,
+    wait_for_follow_idle: bool = False,
 ):
     """Run one complete RecordingSession -> publish_stopped -> TranscriptionQueue lane."""
     lib = root / ("live" if live else "batch")
@@ -224,6 +225,10 @@ def _run_paired_lane(
             assert queue.follow_recording(session.directory)
         record_fn(session, queue, tracker, live, inject_signal)
         session.finish()
+        if live and wait_for_follow_idle:
+            # Speech cache entries can arrive before the first speaker model load. A job that
+            # takes the worker then must be allowed to load a cold model after the words.
+            assert queue._follow_drained.wait(timeout=25.0), "No follow-idle after the last audio"
         audio_file = publish_stopped(session)
         assert audio_file is not None
         assert queue.enqueue(session.directory)
