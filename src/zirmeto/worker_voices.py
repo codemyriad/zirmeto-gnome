@@ -145,12 +145,11 @@ def read_window(stream, start, end):
 def run(tracks, options, notify, *, statvfs=None):
     """Only bounded per-speaker prints cross the private worker pipe.
 
-    G14: at most one group's rejoin file exists at a time. The first pass
-    rejoins each group, picks its windows and closes the file. A speaker's
-    45 s budget needs every group's windows, so the second pass rejoins again
-    only the groups that hold chosen windows, and reads just those. Without
-    disk space for a group, the whole step fails (voices-error) and the app
-    keeps its previous voices.
+    G14: at most one group's rejoin file exists at a time. A speaker's
+    45 s budget needs every group's windows. When all the chosen windows
+    are in the open file, read them there. Otherwise rebuild and verify
+    each needed group in order. Without disk space for a group, the whole
+    step fails (voices-error) and the app keeps its previous voices.
     """
     from .campplus import SpeakerExtractor
     from .diarization_audio import rejoin
@@ -200,11 +199,14 @@ def run(tracks, options, notify, *, statvfs=None):
             )
 
         group_file = stack.enter_context(contextlib.ExitStack())
+        open_index = open_audio = None
         for index, group in enumerate(groups):
-            group_file.close()  # G14: the previous group's audio is gone first.
             if group["id"] == "me" and "me" not in merges and not any(w["speaker"].startswith("me~") for w in words):
                 continue
-            stream, frames, sha = group_file.enter_context(group_audio(index))
+            group_file.close()  # G14: the previous group's audio is gone first.
+            open_index = index
+            open_audio = group_file.enter_context(group_audio(index))
+            stream, frames, sha = open_audio
             digests[index] = sha
             previous = cached.get(group["id"], {})
             turns, turns_input = previous.get("turns", []), previous.get("inputSHA256")
@@ -267,8 +269,13 @@ def run(tracks, options, notify, *, statvfs=None):
                 max_pause_ms=MIN_SEGMENT_MS,
             ).items():
                 plans.setdefault(speaker, []).extend((index, start, end) for start, end in windows)
-        group_file.close()
         chosen = {speaker: chosen_windows(windows, total_frames) for speaker, windows in plans.items()}
+        needed = sorted({index for windows in chosen.values() for index, _start, _end in windows})
+        # Usually only system sound or a single received file needs prints. The exact PCM that
+        # supplied its duration and fingerprint is still open, even if we skipped Me after it.
+        if needed != [open_index]:
+            group_file.close()
+            open_audio = None
         speakers, audio, results = deque(chosen), {}, {}
 
         def embed(speaker):
@@ -299,8 +306,9 @@ def run(tracks, options, notify, *, statvfs=None):
             if not chosen[speaker]:
                 embed(speaker)
         notify_ready()
-        for index in sorted({index for windows in chosen.values() for index, _start, _end in windows}):
-            with group_audio(index) as (stream, _frames, sha):
+        for index in needed:
+            source = contextlib.nullcontext(open_audio) if open_audio is not None else group_audio(index)
+            with source as (stream, _frames, sha):
                 if sha != digests[index]:
                     raise ValueError("Voice audio changed during extraction")
                 for speaker in speakers:

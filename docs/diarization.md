@@ -35,8 +35,11 @@ construct or call the model.
 
 G14: the voice step also keeps at most one group's scratch file, 64 KB per second
 of meeting, whatever the number of sources or spans. It rejoins each group to pick
-windows, then rejoins again only the groups whose windows a print reads, and
-refuses audio that changed between the two passes. A print's audio, at most 45 s
+windows. When the open file holds all the chosen windows, the worker reads them
+there. This is common with a single imported recording or a call where only
+system sound needs voice matching. Otherwise it closes that file and rebuilds
+each needed group in order, rejecting any change in its fingerprint between
+reads. A print's audio, at most 45 s
 of float32 (2.9 MB), is embedded and freed as soon as all its windows are read.
 Only a speaker merged across groups keeps its own audio until its last group;
 prints are still sent in their original order, each finished one waiting as a
