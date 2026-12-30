@@ -15,6 +15,7 @@ from fake_follow_worker import DeterministicDetector, DeterministicRecognizer
 from zirmeto import recognition_cache, session_follower
 from zirmeto import speech_pipeline as speech
 from zirmeto.library_publication import capture_parent
+from zirmeto.live_transcript import JobLines, LiveSegment, LiveTranscripts
 from zirmeto.recording_session import RecordingSession, WAVWriter
 from zirmeto.source_ownership import windows
 
@@ -39,8 +40,12 @@ CASES = dict(
     step=45,
     loss=90,
     late=45,
+    rotated=79,
+    rotated_loss=79,
 )
-STEPS = dict(step=(150, 210), loss=(150, 500), late=(350, 210))  # First tick after it, ms of host time without audio.
+# First tick after it, ms of host time without audio.
+STEPS = dict(step=(150, 210), loss=(150, 500), late=(350, 210), rotated_loss=(350, 210))
+FILE_SECONDS = dict(rotation=1.5, rotated=40, rotated_loss=40)
 
 
 @dataclass
@@ -110,6 +115,7 @@ class Replay(DeterministicRecognizer):
         self.entries = []
         self.extra = []
         self.verified = []
+        self.lines = []
         self.pcm = hashlib.sha256()
         self.follower = session_follower.SessionFollower(
             directory,
@@ -117,8 +123,12 @@ class Replay(DeterministicRecognizer):
             MODEL,
             DeterministicDetector(),
             on_cache_entry=self.entries.append,
-            on_segment=lambda segment: self.log("callback", session_ms=segment["sessionMs"]),
+            on_segment=self.show,
         )
+
+    def show(self, segment):
+        self.lines.append(segment)
+        self.log("callback", session_ms=segment["sessionMs"])
 
     def log(self, stage, **detail):
         self.trace.append(dict(track="system", ms=self.now, stage=stage, **detail))
@@ -241,7 +251,10 @@ def check_stop(run, directory):
         for entry in run.entries:
             assert recognition_cache.append_journal_entry(directory, MODEL, entry["key"], entry)
         warm, misses = final(track, None, dict(path=str(directory / recognition_cache.FILE), model=MODEL))
-        assert warm == reference and misses < calls
+        assert warm == reference
+        assert calls - misses == len({s for _, _, s in run.verified} & {s for s, _, _, _ in reference})
+        # No audio is in two live phrases.
+        assert all(a[1] <= b[0] for a, b in zip(run.verified, run.verified[1:], strict=False))
         return reference
     assert run.pcm.digest() == cold.digest()
     assert run.verified == [(s["startSample"], s["endSample"], digest) for digest, s, _, _ in reference]
@@ -260,10 +273,23 @@ def check_stop(run, directory):
     return reference
 
 
+def page_lines(lines, reference):
+    """How many lines the page has when the job after Stop has added its words to those shown before."""
+    live, folder = LiveTranscripts(), [Path("/replay")]
+    for line in lines:
+        live.add(folder, LiveSegment(line["sessionMs"], "system", line["key"], "system", "text", line["durationMs"]))
+    job = JobLines(live, folder[0], lambda: folder, lambda: None, clock=lambda: 0)
+    for _, _, words, _ in reference:
+        job.add(words, "system", "system")
+    job.finish()
+    return len(live.since(folder[0])[0])
+
+
 def replay(root, case, demand=None):
     session = RecordingSession(capture_parent(root), "Replay", source="gnome")
-    if case == "rotation":
-        session.writer_factory = lambda path, rate, channels: WAVWriter(path, rate, channels, max_bytes=3 * RATE)
+    if case in FILE_SECONDS:
+        size = int(FILE_SECONDS[case] * RATE) * 2
+        session.writer_factory = lambda path, rate, channels: WAVWriter(path, rate, channels, max_bytes=size)
     session.add_track("system", None, "system", RATE, 1, filename=SOURCE)
     session.manifest["events"] = list(OWNED)
     session.checkpoint()
@@ -298,7 +324,7 @@ def replay(root, case, demand=None):
         session.checkpoint()
         run.now = (second + 1) * 1000
         run.poll(250 if case == "busy" else 0)
-    pre_stop = len(run.entries)
+    pre_stop, shown = len(run.entries), list(run.lines)
     session.finish()
     run.now += 100
     run.log("stop")
@@ -319,6 +345,8 @@ def replay(root, case, demand=None):
         extra=len(run.extra),
         hash_mismatches=mismatches,
         final=len(output),
+        page=page_lines(shown, output),
+        reused=len({digest for _, _, digest in run.verified} & {digest for digest, _, _, _ in output}),
         fallback=track.prefix_invalidated,
     ), run.trace
 

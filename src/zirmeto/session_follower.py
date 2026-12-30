@@ -265,6 +265,8 @@ class _SpanBuffer:
         self.channels = channels
         self.read_cursor = 0
         self.base = 0
+        self.last = -1.0  # Last source position that was used.
+        self.heard: float | None = None  # The same when the file's clock map changed: used once, never again.
         self.buffer = np.empty(0, dtype=np.float64)
         self.raw_hasher = hashlib.sha256()
         self._cached_hash_cursor = 0
@@ -553,6 +555,8 @@ class TrackFollower:
         self.done = False
         self.flushed = False
         self.prefix_invalidated = False
+        # The prefix was dropped only because a file ended with fewer clock points: live reading goes on.
+        self.remapped = False
         self.ever_clock_anchored = False
 
         # Snapshot of latest session.json metadata for this track.
@@ -687,10 +691,18 @@ class TrackFollower:
                 if (
                     effective_count < mapping._raw_count or not mapping._prefix_raw_matches(anchors, mapping._raw_count)
                 ) and mapping.sync(anchors, effective_count):
+                    if span_ended and buf.heard is None:
+                        # The capture removed points so that the file ends at its host time. Go on from
+                        # this session time with the new map, but use no source sample twice. What was
+                        # read before no longer equals the final map: only its recognised words are kept.
+                        buf.heard = buf.last
+                        self.remapped = self.remapped or not self.prefix_invalidated
+                    else:
+                        self.unsupported = True
                     self.prefix_invalidated = True
-                    self.unsupported = True
                     self._reset_sealed_span_caches()
-                    break
+                    if self.unsupported:
+                        break
         new_ownership = ownership_windows(self.kind, events) if self.offset_ms is not None else None
         if new_ownership != self._ownership or offset_changed:
             new_mask = FrameMask(new_ownership, RATE_16K, self.origin_16k / 16)
@@ -698,10 +710,16 @@ class TrackFollower:
                 self._mask.sections(0, self._emitted_16k) != new_mask.sections(0, self._emitted_16k)
             ):
                 self.prefix_invalidated = True
+                self.remapped = False
             self._ownership = new_ownership
             self._mask = new_mask
         if self.prefix_invalidated or self.unsupported:
             self.detach_diarization_stager()
+
+    @property
+    def live_speakers_valid(self) -> bool:
+        """Whether live speakers may follow this track. A changed clock map leaves its live audio continuous."""
+        return not self.unsupported and (self.remapped or not self.prefix_invalidated)
 
     def attach_diarization_stager(self, stager) -> bool:
         if self.prefix_invalidated or self.unsupported or self._emitted_16k > 0:
@@ -1053,12 +1071,17 @@ class TrackFollower:
         if mapping.knots is None:
             first = start - mapping.shift
             lo, hi = max(first, 0), min(first + count, committed)
+            if buf.heard is not None:
+                lo = max(lo, math.floor(buf.heard) + 1)
             if lo < hi:
                 out[lo - first : hi - first] += buf.get(dir_fd, lo, hi, committed)
                 buf.release(hi)
+                buf.last = float(hi - 1)
             return True
         j = mapping.source(np.arange(start, block_end, dtype=np.float64))
         inside = (j >= 0) & (j <= committed - 1)
+        if buf.heard is not None:
+            inside &= j > buf.heard
         if not inside.any():
             return True
         j_in = j[inside]
@@ -1069,6 +1092,7 @@ class TrackFollower:
         index = low - first
         out[inside] += segment[index] * (1.0 - weight) + segment[index + 1] * weight
         buf.release(int(low.max()))
+        buf.last = float(j_in[-1])
         return True
 
     def _emit_48k_block(self, dir_fd: int, specs: list, start: int, count: int):
@@ -1417,13 +1441,7 @@ class SessionFollower:
 
         def is_single_source_eligible(tid: str, speaker: str) -> bool:
             tr = self.tracks.get(tid)
-            return (
-                speaker in eligible
-                and counts[track_lanes[tid]] == 1
-                and tr is not None
-                and not tr.prefix_invalidated
-                and not tr.unsupported
-            )
+            return speaker in eligible and counts[track_lanes[tid]] == 1 and tr is not None and tr.live_speakers_valid
 
         return valid_rows, bool(eligible), is_single_source_eligible
 
@@ -1469,7 +1487,7 @@ class SessionFollower:
         retiring = self.tracks.get(self._retiring_live_id)
         if retiring is not None and retiring.live_window is not None:
             window = retiring.live_window
-            invalid = retiring.prefix_invalidated or retiring.unsupported
+            invalid = not retiring.live_speakers_valid
             if not invalid and (self._live_track_id is None or (window.ended and window.due())):
                 return window
             if window.ended or invalid:
@@ -1507,7 +1525,7 @@ class SessionFollower:
             if not is_single_source_eligible(tid, speaker):
                 continue
             tr = self.tracks[tid]
-            if tr._emitted_16k > 0:
+            if tr._emitted_16k > 0 or tr.prefix_invalidated:
                 continue
             best_tid = tid
             break

@@ -49,6 +49,8 @@ and the callback to 3290 ms. Quiet input advances without a gate close.
 | 45 s with one 210 ms clock correction | 10 | 10 | 10 | 12 |
 | 90 s with one 500 ms loss | 20 | 20 | 20 | 23 |
 | 45 s with a 210 ms loss 10 s before Stop | 7 | 9 | 9 | 12 |
+| 79 s, new file at 40 s | 17 | 8 | 8 | 20 |
+| The same with a 210 ms loss at 35 s | 17 | 8 | 8 | 20 |
 
 With noisy stamps at most ten seconds of committed audio are unread at any poll.
 A loss under 1 s stays in the stamps, and the map's 1 % speed limit spreads it
@@ -59,8 +61,16 @@ almost its whole length.
 
 When a file ends before such a line fits, the capture removes the last few kept
 points (at most 120 s back, never the first), so the end is at its host time.
-If the live reader had used one of them it drops its prefix, and the read after
-Stop starts again. Only finished words whose audio is unchanged are reused.
+If the live reader had used one of them it drops its prefix and staged speaker
+audio, and the read after Stop starts again. Only finished words whose audio is
+unchanged are reused.
+
+A full WAV file ends the same way while the recording goes on. The live reader
+then continues from the same session time with the new map. It leaves out samples
+that it has already used, so no words come twice: at most the length of the loss
+is silent there. Lines already shown keep their place, and live speakers go on.
+This happens at most once per file. Any other change to used points still stops
+live reading of the track until Stop.
 
 The experimental read runs only on an idle poll with simulated demand,
 capacity and explicit continuous ownership. It rebuilds at most four seconds
