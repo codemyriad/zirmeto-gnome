@@ -1136,7 +1136,10 @@ def test_follow_loop_runs_live_speakers_after_recognition_and_obeys_follow_live(
         (True, True, ["pause", None, None, "resume", None, "abort"], ["pause", "resume", "step", "warm", "abort"]),
         (True, False, [None, "stop"], ["step", "stop"]),
         (True, True, ["speech", None, "abort"], ["step", "follow-cache", "step", "warm", "abort"]),
-        (False, True, ["speech", None, "stop"], ["step", "follow-cache", "step", "stop", "warm"]),
+        # Once the saved job asks for the worker it can load a cold model after the words.
+        (False, True, ["speech", None, "stop"], ["step", "follow-cache", "step", "stop"]),
+        (True, True, ["stop"], ["stop"]),
+        (False, True, ["retained", "stop"], ["checked", "stop"]),
         (True, True, ["abort"], ["abort"]),
         (False, True, ["due", "restore", None, "stop"], ["step", "restore", "step", "warm", "stop"]),
         (
@@ -1161,6 +1164,8 @@ def test_follow_loop_runs_live_speakers_after_recognition_and_obeys_follow_live(
         "ineligible",
         "speech-first",
         "stop-drain",
+        "stop-before-warm",
+        "stop-after-failed-revalidation",
         "stop-first",
         "due-failure",
         "due-success",
