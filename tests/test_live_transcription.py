@@ -77,6 +77,90 @@ def test_gate_pauses_at_once_when_memory_runs_short():
     assert gate.observe(None, None) is False
 
 
+def _running_gate(memory=1400, *, ticks=6):
+    """Start with room for a new worker, then account for the model it loaded."""
+    total = idle = worker = 0
+    samples = []
+    gate = LiveTranscriptionGate(cpus=4, probe=lambda _pid: samples.pop(), interval=0)
+
+    def sample(free, mib, pid=71, used=ticks):
+        nonlocal total, idle, worker
+        total += 400
+        idle += round(100 * free) - used
+        worker += used
+        available = None if mib is None else mib * 1024**2
+        samples.append(Sample(total, idle, worker, pid, available))
+        return gate.check(pid)
+
+    assert not sample(3.5, 1650, None, 0)
+    assert sample(3.5, 1650, None, 0)
+    assert sample(3.5, memory)
+    assert sample(3.5, memory)
+    return gate, sample
+
+
+@pytest.mark.parametrize("mib", [1280, 1400, 1535])
+def test_cpu_pause_can_resume_the_same_worker_with_room_for_words_only(mib):
+    gate, sample = _running_gate(mib)
+    assert sample(1.5, mib)
+    assert not sample(1.5, mib)
+    assert not sample(3.0, mib)
+    assert not sample(2.9, mib)
+    assert not sample(3.0, mib)
+    assert sample(3.0, mib)
+    assert sample(3.5, mib) and sample(3.5, mib)
+    assert gate.level == live_resources.LEVEL_NO_SPEAKERS
+    # Memory pressure still pauses immediately, even after a successful warm resume.
+    assert not sample(3.5, 767)
+    assert not sample(3.5, mib) and not sample(3.5, mib)
+    assert not sample(3.5, 1536)
+    assert sample(3.5, 1536)
+
+
+@pytest.mark.parametrize(("first", "second"), [(1400, 1350), (1350, 1400), (1900, 1400)])
+def test_cpu_pause_waits_for_the_previous_memory_headroom(first, second):
+    _, sample = _running_gate()
+    assert sample(1.5, first) and not sample(1.5, second)
+    assert not sample(3.5, 1399) and not sample(3.5, 1399)
+    target = min(max(first, second), 1536)
+    assert not sample(3.5, target)
+    assert sample(3.5, target)
+
+
+@pytest.mark.parametrize(("first", "second"), [(1279, 1330), (1330, 1279), (None, 1320), (1320, None)])
+def test_both_busy_samples_must_show_memory_to_spare(first, second):
+    _, sample = _running_gate()
+    assert sample(1.5, first) and not sample(1.5, second)
+    assert not sample(3.5, 1500) and not sample(3.5, 1500)
+    assert not sample(3.5, 1536)
+    assert sample(3.5, 1536)
+
+
+@pytest.mark.parametrize("reason", ["tight", "other", "no_ticks", "no_worker", "reset", "probe", "unknown"])
+def test_warm_resume_still_requires_the_same_worker_and_enough_memory(reason):
+    gate, sample = _running_gate(ticks=0 if reason == "no_ticks" else 6)
+    assert sample(1.5, 1400) and not sample(1.5, 1400)
+    assert not sample(3.5, 1400)
+    pid = 71
+    if reason == "tight":
+        assert not sample(3.5, 1279)
+    elif reason == "unknown":
+        assert not sample(3.5, None)
+    elif reason == "other":
+        pid = 72
+    elif reason == "no_worker":
+        pid = None
+    elif reason == "reset":
+        gate.reset()
+    elif reason == "probe":
+        # No sample available. A later reading must not reuse a good sample from before the gap.
+        assert not gate.check(pid)
+    assert not sample(3.5, 1400, pid) and not sample(3.5, 1400, pid)
+    if reason != "reset":
+        assert not sample(3.5, 1536, pid)
+    assert sample(3.5, 1536, pid)
+
+
 def test_free_cpus_does_not_count_the_recognition_child():
     previous = Sample(total=1000, idle=200, worker=100, worker_pid=7)
     # 800 busy ticks of 1000, 700 of them the recognition child: others use 10 %.
