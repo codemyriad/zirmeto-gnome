@@ -2,8 +2,9 @@
 """D11/D11.2: deterministic FIR, Silero and SpeechGate, never platform resampling.
 
 The gate follows zirmeto-live speech.py/vad.py (769dfe8) state transitions.
-Audio and inference live only in the recognition child. Planning retains ranges;
-recognition rereads at most one bounded segment, including FIR edge context.
+Audio and inference live only in the recognition child. A new job can recognise
+speech directly from the gate. Planning for reuse or shared speakers retains
+ranges and rereads one bounded segment at a time, including FIR edge context.
 """
 
 import ctypes
@@ -494,30 +495,42 @@ def segment_ranges(path, detector, heartbeat=None, *, chunks=None):
     return _gate_ranges(SpeechGate(detector), resampled_chunks(path) if chunks is None else chunks, heartbeat)
 
 
-def _gate_ranges(gate, source, heartbeat, *, closed_ranges=(), start=None):
-    """Continue a fresh or restored gate, preserving an open segment across the prefix boundary."""
+def _closed_segments(gate, source, heartbeat, *, start=None, keep_audio=False):
+    """The same closed ranges for a fresh read and a verified tail. Only a fresh read can keep its PCM."""
     import time
 
-    ranges = [dict(item) for item in closed_ranges]
+    pieces = []
 
     def collect(chunks):
         nonlocal start
         for chunk in chunks:
             if start is None:
                 start = chunk.start_sample
+            if keep_audio:
+                pieces.append(chunk.samples)
             if chunk.end:
-                ranges.append(
-                    dict(startSample=start, endSample=chunk.start_sample + len(chunk.samples), reason=chunk.reason)
+                segment = dict(
+                    startSample=start, endSample=chunk.start_sample + len(chunk.samples), reason=chunk.reason
                 )
+                samples = np.concatenate(pieces) if keep_audio else None
+                pieces.clear()
+                yield segment, samples
+                del samples
                 start = None
 
     last_notice = time.monotonic()
     for samples in source:
-        collect(gate.feed(samples))
+        yield from collect(gate.feed(samples))
         if heartbeat is not None and time.monotonic() - last_notice >= 1:
             heartbeat()
             last_notice = time.monotonic()
-    collect(gate.flush())
+    yield from collect(gate.flush())
+
+
+def _gate_ranges(gate, source, heartbeat, *, closed_ranges=(), start=None):
+    """Continue a fresh or restored gate, preserving an open segment across the prefix boundary."""
+    ranges = [dict(item) for item in closed_ranges]
+    ranges.extend(segment for segment, _pcm in _closed_segments(gate, source, heartbeat, start=start))
     return ranges
 
 
@@ -744,6 +757,24 @@ def placed_offset(track, diagnostics):
     return offset
 
 
+def _single_pass_durations(audible, speakers):
+    """Seconds to scan, or None when the complete plan is needed before the first track.
+
+    A speaker with several tracks needs their pooled activity for the few-words rule. A single
+    track can hold its first results until it reaches ten words or the scan ends. Before we know
+    the exact speech ranges, progress uses the length of the source, as the queue does.
+    """
+    if not audible or len(set(speakers.values())) != len(audible):
+        return None
+    durations = {}
+    for order, track in audible:
+        frames, rate = track.get("frames"), track.get("sampleRate")
+        if type(frames) is not int or frames <= 0 or type(rate) is not int or rate <= 0:
+            return None
+        durations[order] = frames / rate
+    return durations
+
+
 def process_tracks(
     model,
     tracks,
@@ -789,10 +820,16 @@ def process_tracks(
     tail_plans: dict[int, diarization_audio.TailPlan] = {}
     # D56: the parent measured these; they are never decoded, planned or recognised.
     audible = [(order, track) for order, track in enumerate(tracks) if track.get("silent") is not True]
+    # A job without a stored speaker id is a speaker of its own.
+    speakers = {order: track.get("speaker", track["id"]) for order, track in audible}
+    durations = None if prefix_store or cached_segments else _single_pass_durations(audible, speakers)
+    offsets = {}
     for order, track in audible:
-        offset = placed_offset(track, diagnostics)
+        offset = offsets[order] = placed_offset(track, diagnostics)
         meter = fallback.ActivityMeter(fallback.track_ranges(track.get("sessionPresence"), offset))
         meters[order] = meter
+        if durations is not None:
+            continue
         prefix = _lookup_prefix(prefix_store, track)
         segments, reused, tail_plan = _segment_ranges_with_prefix_detail(
             track,
@@ -840,7 +877,9 @@ def process_tracks(
         for o, _, s, _ in plan
         if (o, s["startSample"], s["endSample"]) in verified_hits
     )
-    remaining = max(0.0, total_plan_seconds - verified_hit_seconds)
+    remaining = (
+        sum(durations.values()) if durations is not None else max(0.0, total_plan_seconds - verified_hit_seconds)
+    )
 
     if (
         type(initial_realtime_factor) in (int, float)
@@ -861,7 +900,7 @@ def process_tracks(
     notify(
         "planned",
         etaMinutes=eta(),
-        segments=len(plan),
+        segments=None if durations is not None else len(plan),
         diagnostics=diagnostics,
         prefixesReused=prefixes_reused,
     )
@@ -953,14 +992,12 @@ def process_tracks(
     by_order = {order: list(entries) for order, entries in groupby(plan, key=lambda entry: entry[0])}
     # D63 #1: the 15 s and 10-word tests pool every audible track of one speaker
     # id. Activity is still measured, and windows laid, per track in its presence.
-    actives = {order: meters[order].active() for order, _track in audible}
-    # A job without a stored speaker id is a speaker of its own.
-    speakers = {order: track.get("speaker", track["id"]) for order, track in audible}
+    actives = {} if durations is not None else {order: meters[order].active() for order, _track in audible}
     facts = {
         order: dict(
             trackId=track.get("captureTrackId", track["id"]),
             speaker=speakers[order],
-            activeFrames=sum(actives[order]),
+            activeFrames=sum(actives.get(order, ())),
             vadWords=0,
             fallbackWords=0,
         )
@@ -968,10 +1005,12 @@ def process_tracks(
     }
     frames = {speaker: value[0] for speaker, value in fallback.pooled(facts.values()).items()}
     spoken = dict.fromkeys(frames, 0)
-    last = {speaker: order for order, speaker in speakers.items()}
-    # A speaker with plenty of active audio holds its VAD events, across all its
-    # tracks, until together they reach FEW_WORDS; others stream exactly as before.
-    held = {speaker: [] for speaker, count in frames.items() if fallback.holds(count)}
+    groups = {}
+    for order, track in audible:
+        groups.setdefault(speakers[order], []).append((order, track))
+    # A speaker with enough activity for a fallback, or one still being measured,
+    # holds its VAD events until FEW_WORDS rules out replacing them.
+    held = {speaker: [] for speaker, count in frames.items() if durations is not None or fallback.holds(count)}
     context = {}
 
     def heartbeat(track):
@@ -1013,12 +1052,8 @@ def process_tracks(
             event["segment"] = dict(event["segment"], text=" ".join(word["text"] for word in kept))
             emit(event)
 
-    for order, track in audible:
-        speaker = speakers[order]
-        entries = by_order.get(order, [])
-        meter = meters[order]
-        offset = entries[0][3] if entries else track.get("offsetMs") or 0
-        context[order] = offset, _source_end(track)
+    def planned_events(order, track):
+        entries = by_order.get(order, ())
         miss_segments = [
             entry[2]
             for entry in entries
@@ -1043,7 +1078,7 @@ def process_tracks(
         else:
             miss_iter = audio_segments(track, miss_segments, partial(heartbeat, track))
         with closing(miss_iter) as source:
-            for order, track, segment, offset in entries:
+            for _, _, segment, offset in entries:
                 hit = verified_hits.get((order, segment["startSample"], segment["endSample"]))
                 if hit is not None:
                     raw, input_hash = hit
@@ -1051,7 +1086,37 @@ def process_tracks(
                 else:
                     samples = next(source)
                     event = recognise(order, track, segment, offset, samples, context[order][1])
+                yield event
+
+    def single_pass_events(order, track):
+        nonlocal remaining
+        offset, audio_end = context[order]
+        later = max(0.0, remaining - durations[order])
+        detector.reset()
+        with closing(audio_chunks(track)) as source:
+            chunks = meters[order].wrap(source)
+            beat = partial(heartbeat, track)
+            for segment, samples in _closed_segments(SpeechGate(detector), chunks, beat, keep_audio=True):
+                # Skip silence already read. The estimate never includes the same speech twice.
+                remaining = later + max(0.0, durations[order] - segment["startSample"] / RATE)
+                yield recognise(order, track, segment, offset, samples, audio_end)
+                del samples  # Do not keep one stretch of speech while the gate assembles the next.
+        remaining = later
+
+    vad_counts = dict.fromkeys(meters, 0)
+    read = single_pass_events if durations is not None else planned_events
+    for order, track in audible:
+        speaker = speakers[order]
+        meter = meters[order]
+        context[order] = offsets[order], _source_end(track)
+        empty_seconds = []
+        with closing(read(order, track)) as events:
+            for event in events:
+                vad_counts[order] += 1
                 facts[order]["vadWords"] += len(event["words"])
+                if not facts[order]["vadWords"]:
+                    segment = event["segment"]
+                    empty_seconds.append((segment["endSample"] - segment["startSample"]) / RATE)
                 spoken[speaker] += len(event["words"])
                 if speaker not in held:
                     emit(event)
@@ -1059,9 +1124,16 @@ def process_tracks(
                 held[speaker].append(event)
                 # Held events send nothing; keep the parent's reply deadline alive.
                 heartbeat(track)
-                if not fallback.fires(frames[speaker], spoken[speaker]):
+                if spoken[speaker] >= fallback.FEW_WORDS:
                     for event in held.pop(speaker):
                         emit(event)
+        # Only a speaker with fewer than ten words can still need the activity test.
+        if durations is not None and speaker in held:
+            actives[order] = meter.active()
+            facts[order]["activeFrames"] = sum(actives[order])
+            if not fallback.holds(facts[order]["activeFrames"]):
+                for event in held.pop(speaker):
+                    emit(event)
         if facts[order]["vadWords"] == 0 and meter.samples >= 5 * RATE:
             floor, threshold = meter.threshold_db()
             diagnostics.append(
@@ -1071,15 +1143,15 @@ def process_tracks(
                     audioSeconds=meter.samples / RATE,
                     activeSeconds=fallback.seconds(facts[order]["activeFrames"]),
                     floorDb=floor,
-                    vadSegments=len(entries),
-                    vadSpeechSeconds=sum((e[2]["endSample"] - e[2]["startSample"]) / RATE for e in entries),
+                    vadSegments=vad_counts[order],
+                    vadSpeechSeconds=sum(empty_seconds),
                 )
             )
-        if speaker not in held or order != last[speaker]:
+        group = groups[speaker]
+        if speaker not in held or order != group[-1][0]:
             continue
         # The speaker's last track is recognised and it still has too few words:
         # each of its tracks runs its own windows and keeps its own margin.
-        group = [(member, value) for member, value in audible if speakers[member] == speaker]
         passes = {}
         for member, member_track in group:
             passes[member] = windowed(member, member_track)
@@ -1098,7 +1170,7 @@ def process_tracks(
                     personActiveSeconds=row["personActiveSeconds"],
                     floorDb=floor,
                     thresholdDb=threshold,
-                    vadSegments=len(by_order.get(member, [])),
+                    vadSegments=vad_counts[member],
                     vadWords=row["vadWords"],
                     windows=len(windows),
                     windowSeconds=sum(end - start for start, end in windows) / RATE,
@@ -1114,7 +1186,7 @@ def process_tracks(
                 for event in events:
                     if event["trackOrder"] == member:
                         emit(event)
-    result = dict(language=language, diagnostics=diagnostics, segments=len(plan), vad=detector.runtime)
+    result = dict(language=language, diagnostics=diagnostics, segments=sum(vad_counts.values()), vad=detector.runtime)
     if cohere_final:
         from .cohere_model import CJK_PROFILE, FINAL_PROFILE
 

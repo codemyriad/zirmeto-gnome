@@ -708,3 +708,69 @@ def test_fallback_windows_place_their_words_and_energy_at_the_d55_word_base(tmp_
         [],
         [],
     ]
+
+
+@pytest.mark.parametrize("seconds", [60, 120])
+def test_first_words_before_the_rest_of_the_track_is_read(monkeypatch, seconds):
+    # A busy computer could do no work during the call. Count seconds read, not time on the test machine.
+    tracks = [
+        dict(id=name, path=name, speaker=name, offsetMs=0, frames=seconds * RATE, sampleRate=RATE, format="opus")
+        for name in ("microphone", "system")
+    ]
+    blocks = dict.fromkeys(("microphone", "system"), 0)
+    progress, estimates = [], []
+
+    def chunks(track):
+        for second in range(seconds):
+            blocks[track["id"]] += 1
+            yield np.full(RATE, (second + 1) / 100, dtype="<f4")
+
+    def notify(kind, **event):
+        if kind == "planned":
+            estimates.append((event["etaMinutes"], event["segments"], dict(blocks)))
+        if kind == "progress":
+            progress.append((dict(blocks), event))
+
+    monkeypatch.setattr(pipeline, "audio_chunks", chunks)
+    per_track = seconds // 15
+    result = pipeline.process_tracks(
+        ScriptModel([10] * (2 * per_track)),
+        tracks,
+        None,
+        notify,
+        detector=detector(1.0)(),
+        initial_realtime_factor=0.5,
+    )
+    # The first estimate uses both track lengths. The exact segment count comes at the end.
+    assert estimates == [(seconds // 60, None, {"microphone": 0, "system": 0})]
+    assert len(progress) == result["segments"] == 2 * per_track
+    assert len(progress[0][1]["words"]) == 10
+    assert progress[0][0] == {"microphone": 16, "system": 0}
+    assert [event["trackOrder"] for _, event in progress] == [0] * per_track + [1] * per_track
+    assert blocks == {"microphone": seconds, "system": seconds}
+
+
+def test_stopping_at_the_first_words_closes_the_audio_reader(monkeypatch):
+    from concurrent.futures import CancelledError
+
+    consumed = []
+    closed = []
+
+    def chunks(track):
+        try:
+            for second in range(60):
+                consumed.append(second)
+                yield np.zeros(RATE, dtype="<f4")
+        finally:
+            closed.append(track["id"])
+
+    def notify(kind, **event):
+        if kind == "progress":
+            raise CancelledError()
+
+    monkeypatch.setattr(pipeline, "audio_chunks", chunks)
+    track = dict(id="one", path="test.opus", format="opus", frames=60 * RATE, sampleRate=RATE)
+    with pytest.raises(CancelledError):
+        pipeline.process_tracks(ScriptModel([10]), [track], None, notify, detector=detector(1.0)())
+    assert closed == ["one"]
+    assert consumed == list(range(16))
