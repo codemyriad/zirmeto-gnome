@@ -57,6 +57,7 @@ MAX_PRINT_MS = 45000
 EDGE_TRIM_MS = 200
 # Live turns kept per recording; older ones are dropped first (11-hour meetings).
 MAX_TURNS = 20000
+MAX_EVENT_TURNS = 4096  # In one follow-speakers event: the app ignores a longer one.
 # Distinct live speakers per window the app accepts (Sortformer emits at most 4).
 MAX_SPEAKERS = 8
 # Live voice prints one recording keeps for joint matching (one per live speaker).

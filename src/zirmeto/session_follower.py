@@ -19,6 +19,7 @@ import math
 import os
 import selectors
 import struct
+import time
 from bisect import bisect_right
 from collections import deque
 from dataclasses import dataclass
@@ -40,6 +41,9 @@ RIGHT_HALO_48K = 49
 QUANTUM_16K = 8192  # 16 exact 512-sample Silero frames (512 ms)
 QUANTUM_48K = QUANTUM_16K * 3  # 24576 samples (512 ms at 48 kHz)
 MAX_REQUEST_BYTES = 512 * 1024
+# With whole speaker steps only, new work at Stop must start this soon after the app may have asked. The app waits 7 s
+# then (transcription.SMALL_SPEAKER_STEP_SECONDS); the rest is for a recognition call or model load that has begun.
+STEP_STOP_SECONDS = 5.0
 
 
 class StdinLineReader:
@@ -1729,6 +1733,7 @@ def run_follow_loop(
 
     # D118 Tier 2: live speakers need the D24 model the app already enabled for this meeting.
     live_options = message.get("liveSpeakers") if isinstance(message.get("liveSpeakers"), dict) else None
+    whole_steps = live_options is not None and live_options.get("wholeSteps") is True
     engine = None
     if live_options is not None and diarization_options is not None and warm_diarizer is not None:
         from .live_diarizer import LiveSpeakerEngine
@@ -1741,6 +1746,7 @@ def run_follow_loop(
             voices=live_options.get("voices"),
             diarize=live_options.get("diarize", True) is not False,
             voiceprints=live_options.get("voiceprints", True) is not False,
+            whole_steps=whole_steps,
         )
         engine.diarizer_checked = retained
 
@@ -1755,7 +1761,9 @@ def run_follow_loop(
         live_speakers=engine is not None,
     )
     idle_notified = False
-    warm_attempted = retained
+    # A live engine keeps its own note of a loaded model, and can close it while the recording goes on.
+    warm_attempted = retained and engine is None
+    quiet_at = time.monotonic()  # When no command was waiting: a later one was sent after this.
     # D-1283: the app pauses recognition while the computer is busy. Paused, the loop reads no
     # audio and runs no model; the capture files keep growing and resume (or Stop) catches up.
     paused = False
@@ -1785,9 +1793,9 @@ def run_follow_loop(
             or not follower.ready_for_diarizer_warm()
         ):
             return False
-        warm_attempted = True
         if engine is not None and engine.diarizer_checked:
             return False
+        warm_attempted = True
         from .speech_threads import final_diarization_threads
         from .worker_diarization import WarmDiarizer
 
@@ -1804,9 +1812,10 @@ def run_follow_loop(
     def finish_follow_stop(cmd):
         drain = cmd.get("drain", True) is not False
         if drain:
-            import time
-
             deadline = time.monotonic() + 2.0
+            if whole_steps:
+                # The command may have waited for a whole speaker step. The pipeline does what does not fit here.
+                deadline = min(deadline, quiet_at + STEP_STOP_SECONDS)
             try:
                 follower.refresh()
                 while time.monotonic() < deadline:
@@ -1882,6 +1891,10 @@ def run_follow_loop(
             line = reader.try_readline(0.0)
             if line is not None and (result := handle_line(line)) is not None:
                 return result
+            if line is None:
+                quiet_at = time.monotonic()
+            if engine is not None:
+                engine.free_memory(follower.all_drained())  # Also with recognition behind or paused.
             if paused:
                 line = reader.try_readline(poll_s)
                 if line is not None and (result := handle_line(line)) is not None:
@@ -1905,8 +1918,10 @@ def run_follow_loop(
 
             # Share one attempt with due windows. After capture and ASR drain,
             # prepare final D24 during publication even if speakers stayed off.
+            # With whole steps only, the engine loads the model when the first step is due.
             drained = follower.all_drained()
-            if (engine is None or engine.diarize or drained) and maybe_prewarm_diarizer(for_final=drained):
+            early = engine is None or (engine.diarize and not whole_steps)
+            if (early or drained) and maybe_prewarm_diarizer(for_final=drained):
                 continue
             if engine is not None:
                 try:

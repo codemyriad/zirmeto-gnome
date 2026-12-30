@@ -18,6 +18,7 @@ from pathlib import Path
 from . import cohere_model, recognition_cache, voices_logic
 from .library import LibraryScanner, library_root, meeting_id, track_identity, track_rows
 from .library_edits import mutation, transaction
+from .live_speakers import MAX_EVENT_TURNS
 from .live_transcript import JobLines, LiveSegment, LiveTranscripts, segment_text
 from .meeting_store import atomic_json, read_metadata, saved_transcript, transcript_snapshot, update_metadata
 from .processing_speed import ProcessingSpeedStore
@@ -30,6 +31,10 @@ from .whistle_worker import onnxruntime_dir
 LOG = logging.getLogger(__name__)
 REFERENCE = dict(kind="sidecar", file="transcript.json", format="cassini.words.v1")
 RECOGNITION_CACHE_FILE = recognition_cache.FILE
+# On computers with 4 or 5 CPUs, Stop waits this much longer for a child that finds speakers. It answers as soon as
+# its step or model load ends, and that work counts after Stop. A killed child would lose it with the loaded models.
+# The first steps can be slow, because only they show how fast the computer is (live_diarizer.MAX_SLOW_STEPS).
+SMALL_SPEAKER_STEP_SECONDS = 4.0
 
 
 def _current_meeting(directory):
@@ -1146,7 +1151,7 @@ class TranscriptionQueue:
         def show_speakers(event):
             # D118 Tier 2: live Sortformer turns of the mixed track.
             track, turns = event.get("track"), event.get("turns")
-            if not isinstance(track, str) or not isinstance(turns, list) or len(turns) > 4096:
+            if not isinstance(track, str) or not isinstance(turns, list) or len(turns) > MAX_EVENT_TURNS:
                 return
             sequence, start = event.get("generation", 0), event.get("fromMs", 0)
             if type(sequence) is not int or type(start) is not int or sequence < 0:
@@ -1198,6 +1203,7 @@ class TranscriptionQueue:
             return dict(
                 diarize=allowed_speakers,
                 voiceprints=allowed_prints and allowed_speakers and voices is not None,
+                **({"wholeSteps": True} if whole_steps else {}),
                 **({"voices": voices} if voices is not None else {}),
             )
 
@@ -1232,6 +1238,8 @@ class TranscriptionQueue:
                     if tx.get("jobStyle") != style:
                         update_metadata(canonical, transcript=dict(tx, jobStyle=style), transient=True)
             gate = self.resource_gate
+            whole_steps = getattr(gate, "whole_steps", False) is True
+            stop_timeout = self._follow_stop_timeout
             if gate is not None:
                 # D-1283: start the model only when the computer has room; capture never waits.
                 gate.reset()
@@ -1361,6 +1369,8 @@ class TranscriptionQueue:
                             if (speakers, prints) != live_level:
                                 set_live(speakers, prints)
                                 live_level = (speakers, prints)
+                    if whole_steps and live_level is not None and live_level[0]:
+                        stop_timeout = self._follow_stop_timeout + SMALL_SPEAKER_STEP_SECONDS
                     event = client.poll_follow_event(timeout=0.05)
                     if event is None:
                         continue
@@ -1376,7 +1386,7 @@ class TranscriptionQueue:
                 )
             if drain and client is not None and getattr(client, "is_alive", lambda: False)():
                 stopped = (
-                    client.stop_follow(drain=True, timeout=self._follow_stop_timeout, on_event=handle_follow_event)
+                    client.stop_follow(drain=True, timeout=stop_timeout, on_event=handle_follow_event)
                     if follow_started
                     else dict(type="follow-stopped")
                 )

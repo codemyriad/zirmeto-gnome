@@ -8,6 +8,7 @@ model, no clock, no sleeps (D88).
 
 from __future__ import annotations
 
+import itertools
 import json
 import threading
 from pathlib import Path
@@ -259,19 +260,67 @@ def test_ladder_sheds_everything_at_once_when_memory_runs_short_and_respects_run
     assert ladder(gate) == (False, False, False, live_resources.LEVEL_NO_RECOGNITION)
 
 
-def test_ladder_never_runs_live_speakers_on_machines_without_room_for_them():
-    gate = LiveTranscriptionGate(probe=lambda _pid: None, cpus=live_resources.DIARIZE_MIN_CPUS - 1)
-    for _ in range(5):
-        gate.observe(4.9, 8 * GIB)
-    assert ladder(gate) == (True, False, False, live_resources.LEVEL_NO_SPEAKERS)
-    gate.reset()
-    assert gate.level == live_resources.LEVEL_NO_RECOGNITION
+@pytest.mark.parametrize("cpus", [4, 5])
+def test_ladder_finds_speakers_on_four_and_five_cpus_only_while_there_is_room(cpus):
+    gate = LiveTranscriptionGate(probe=lambda _pid: None, cpus=cpus)
+
+    def after(free, samples, memory=8 * GIB):
+        for _ in range(samples):
+            gate.observe(free, memory)
+        return ladder(gate)
+
+    recognition = (True, False, False, live_resources.LEVEL_NO_SPEAKERS)
+    speakers = (True, True, False, live_resources.LEVEL_NO_VOICEPRINTS)
+    assert after(3.2, 5) == recognition
+    assert after(3.25, 1) == recognition
+    assert after(3.25, 1) == speakers
+    assert after(float(cpus), 5) == speakers  # Voice prints need six CPUs.
+    # Between the limits nothing changes, and one busy sample is not enough.
+    assert after(2.5, 5) == speakers
+    assert after(2.4, 1) == speakers
+    assert after(2.6, 1) == speakers
+    # Speakers go before recognition, and come back only with clearly more room.
+    assert after(2.4, 2) == recognition
+    assert after(3.2, 5) == recognition
+    assert after(3.25, 2) == speakers
+    assert after(1.9, 2) == (False, False, False, live_resources.LEVEL_NO_RECOGNITION)
+    # Recognition also resumes first.
+    assert after(4.0, 2) == recognition
+    assert after(4.0, 1) == speakers
+    assert after(4.0, 1, live_resources.PAUSE_DIARIZE_MEMORY - 1) == recognition
+
+
+def test_a_speaker_step_on_four_cpus_does_not_shed_itself():
+    ticks = itertools.count()
+
+    def probe(pid):
+        # In each sample a call uses 0.6 of four CPUs and the child, with a speaker step, two.
+        n = next(ticks)
+        return live_resources.Sample(n * 4000, n * 1400, n * 2000, pid, 8 * GIB, 4)
+
+    clock = itertools.count(step=live_resources.INTERVAL)
+    gate = LiveTranscriptionGate(probe=probe, cpus=4, clock=clock.__next__)
+    for _ in range(8):
+        gate.check(7)
+    assert ladder(gate) == (True, True, False, live_resources.LEVEL_NO_VOICEPRINTS)
+
+
+def test_ladder_keeps_its_limits_with_six_cpus_or_more():
+    for cpus in (6, 12):
+        gate = LiveTranscriptionGate(probe=lambda _pid: None, cpus=cpus)
+        assert not gate.whole_steps
+        for free, expected in [(3.9, False), (4.0, True), (3.0, True), (2.9, False)]:
+            for _ in range(3):
+                gate.observe(free, 8 * GIB)
+            assert gate.speakers is expected
 
 
 def test_ladder_thresholds_rise_with_each_rung():
     r = live_resources
     assert r.PAUSE_FREE_CPUS < r.PAUSE_DIARIZE_FREE_CPUS < r.PAUSE_VOICEPRINT_FREE_CPUS
     assert r.RESUME_FREE_CPUS < r.RESUME_DIARIZE_FREE_CPUS < r.RESUME_VOICEPRINT_FREE_CPUS
+    assert r.PAUSE_FREE_CPUS < r.PAUSE_DIARIZE_FREE_CPUS_SMALL < r.PAUSE_DIARIZE_FREE_CPUS
+    assert r.RESUME_FREE_CPUS < r.RESUME_DIARIZE_FREE_CPUS_SMALL < r.RESUME_DIARIZE_FREE_CPUS
     assert r.PAUSE_MEMORY < r.PAUSE_DIARIZE_MEMORY < r.PAUSE_VOICEPRINT_MEMORY
     assert r.RESUME_MEMORY < r.RESUME_DIARIZE_MEMORY < r.RESUME_VOICEPRINT_MEMORY
 
@@ -1015,6 +1064,9 @@ def test_follow_loop_runs_live_speakers_after_recognition_and_obeys_follow_live(
             self.allowed = []
             self.closed = False
             box["engine"] = self
+
+        def free_memory(self, _drained):
+            pass
 
         def step(self, window, _stager, _drained):
             self.steps.append(box["follower"].pending)

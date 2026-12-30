@@ -19,9 +19,10 @@ Nemotron model path, CPU provider, thread count and minimum on/off durations of
 threads, capped by the available physical cores and the recognition worker's
 CPU budget. A session opened during recording has two threads. It is kept when
 at most 2 minutes are left to read after Stop (see "Speakers found while
-recording"); otherwise the model is loaded again. There is no extra VAD or clustering
-stage. The existing compiled ABI test checks the C layouts against the pinned
-header.
+recording"); otherwise the model is loaded again. With 4 or 5 usable CPUs it has
+the final threads from the start and need not be loaded again. There is no extra
+VAD or clustering stage. The existing compiled ABI test checks the C layouts
+against the pinned header.
 
 D11 groups are preserved. System sound, browser mixed-audio sources, locally
 transcribed received audio and a sole microphone group are eligible. A browser remote group is eligible only when it is the sole remote group and
@@ -148,8 +149,11 @@ On using the existing screenshot fixture mechanism; it never downloads weights.
 `live_resources.LiveTranscriptionGate` sheds live work strictly top-down as the
 computer gets busy: voice prints (below 4 free CPUs or 1.75 GiB available),
 then speakers (3 CPUs, 1.25 GiB), then recognition (2 CPUs, 768 MiB); capture
-is never touched. Live speakers need at least 6 logical CPUs. Each rung resumes
-only after the one below it, with its own hysteresis.
+is never touched. Each rung resumes only after the one below it, with its own
+hysteresis. Live voice prints need at least 6 usable CPUs and live speakers at
+least 4. With 4 or 5, speakers start at 3.25 free CPUs instead of 4, and are shed
+below 2.5 instead of 3: on 4 CPUs they start when everything but the speech child
+uses at most 0.75 CPU. See "With 4 or 5 usable CPUs" below.
 
 At Stop, the live ASR cache (`zirmeto.recognition-cache.v2`) is reused as
 before. The windowed live speakers are not batch-equivalent to D24's
@@ -197,3 +201,31 @@ The whole pass still runs over the complete audio when:
 `speaker-turns.json` marks a group found this way with `"method": "followed"`.
 Groups without that key come from one whole pass. A retry with the same audio
 reuses either.
+
+### With 4 or 5 usable CPUs
+
+Only the whole steps run, without the calls for the live labels in between, so a
+line can show its live speaker up to about half a minute later. On four Arm cores
+two threads read 501 s in 18.2 s (see "Four usable CPUs" in
+`recognition-threads.md`): about 1 s for a whole step, or 0.08 CPU on average. By
+the same measure, the calls in between would add about 0.04 CPU.
+
+- Every step is the next one of the staged file, so all of them count after Stop.
+  When speakers start late or were shed for longer than the live buffer holds, the
+  missed steps come first, with rests of three step times. The live labels go on
+  after them. Without a staged file no step runs.
+- The model is loaded when the first whole step is due, so a recording shorter
+  than that never loads it early. A runtime without speaker memory is not used.
+- Recognition waits while a step runs, and goes first after it. When two steps in
+  a row take more than 2 s, missed ones included, live speakers end for this
+  recording, and what the steps found still counts. The model stays loaded, because Stop needs it.
+- While speakers are shed or have ended and less than 1.25 GiB is available, the
+  model is closed. It is loaded again for the next step, or once the recording has
+  ended. How much memory it uses has not been measured on a small computer.
+- A step or a model load cannot be interrupted. When speakers were on during the
+  recording, Stop therefore waits up to 7 s for the child instead of 3 s. It
+  answers as soon as the call ends, and the call's result is used after Stop. From
+  5 s after the earliest time at which Stop can have asked, the child starts
+  nothing new and leaves the remaining words to the normal transcription. A child
+  that does not answer in time is killed: the recognised words are on disk, but
+  the loaded models, the staged audio and the speakers found so far are lost.
