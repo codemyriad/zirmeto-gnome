@@ -2419,6 +2419,87 @@ def test_warm_worker_restarts_when_bundle_identity_changes_on_disk(tmp_path):
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.parametrize("next_work", ["transcription", "voices"])
+@pytest.mark.parametrize("stage", ["queued", "draining"])
+def test_a_second_meeting_cannot_cancel_the_worker_handing_over_the_first(tmp_path, next_work, stage, monkeypatch):
+    from types import SimpleNamespace
+
+    lib = tmp_path / "lib"
+    lib.mkdir()
+    monkeypatch.setenv("ZIRMETO_LIBRARY_DIR", str(lib))
+    bundle = FakeBundle.create(tmp_path)
+    tracker = dict(pids=[], clients=[], planned=[], completes=[])
+    handing_over, release = threading.Event(), threading.Event()
+
+    class HeldClient(SubprocessTestClient):
+        def stop_follow(self, **kwargs):
+            handing_over.set()
+            durable(release, "the second request was not queued")
+            return super().stop_follow(**kwargs)
+
+    def recording(title):
+        session = RecordingSession(lib, title, source="gnome")
+        session.add_track("microphone", None, "microphone", 16000, 1, filename="track-microphone.wav")
+        session.append("microphone", make_speech_pcm16(16000, 1, [(1.0, 440.0, 0.3), (0.8, 0.0, 0.0)]), 0.0)
+        session.checkpoint()
+        return session
+
+    first, other = recording("First"), recording("Other")
+    other.finish()
+    finished = Finished()
+    queue = TranscriptionQueue(
+        lambda _: None,
+        finished,
+        bundle=bundle,
+        root=lib,
+        client_factory=lambda b, *, timeout=120: HeldClient(b, timeout=timeout, tracker=tracker),
+        mode=TranscriptionMode.TRANSCRIBE_WHILE_RECORDING,
+        follow_poll_interval_ms=20,
+        follow_stop_timeout=30,
+    )
+    try:
+        assert queue.follow_recording(first.directory)
+        wait_on_queue(queue, lambda: cached_segment_count(first.directory, "whistle", bundle) >= 1)
+        first.finish()
+        # Queue preparation and transcription have separate executors. Hold the first
+        # job just before it runs, or while it is collecting the last live words.
+        token = first.directory
+        if stage == "queued":
+            alias = tmp_path / "alias"
+            alias.symlink_to(lib)
+            token = alias / first.directory.name
+            queue.executor.submit(durable, release, "the second request was not queued")
+        assert queue.enqueue(token)
+        if stage == "queued":
+            queue.preparer.submit(lambda: None).result(timeout=30)
+            assert token in queue._job_futures
+        else:
+            durable(handing_over, "the job did not ask for its live worker")
+        if next_work == "transcription":
+            assert queue.enqueue(other.directory)
+            # Its queue metadata is saved independently of the first transcription.
+            queue.preparer.submit(lambda: None).result(timeout=30)
+        else:
+            ready = SimpleNamespace(snapshot=lambda: {"ready": True}, request=lambda *_a, **_kw: None)
+            queue.voice_models = queue.diarization_models = ready
+            queue.voice_store = SimpleNamespace(refresh=lambda: {"readOnly": True})
+            assert queue.recompute_voices(other.directory, {"s1"}, None)
+        release.set()
+        finished.wait(2, bound=60)
+        assert finished == [token, other.directory]
+        assert read_metadata(first.directory)["transcript"]["status"] == "done"
+        if next_work == "transcription":
+            assert read_metadata(other.directory)["transcript"]["status"] == "done"
+        assert len(tracker["pids"]) == 1
+        assert tracker["planned"][0]["prefixesReused"] >= 1
+    finally:
+        release.set()
+        queue.close()
+        queue.executor.shutdown(wait=True)
+        if queue._close_thread is not None:
+            queue._close_thread.join(timeout=5.0)
+
+
 def test_enqueue_plus_empty_sync_recordings_preserves_warm_worker_handoff(tmp_path):
     lib = tmp_path / "lib"
     lib.mkdir()

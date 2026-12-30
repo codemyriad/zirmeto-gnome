@@ -948,6 +948,13 @@ class TranscriptionQueue:
         self._warm_aliases = frozenset()
         return warm
 
+    def _yield_follower_to_new_job_locked(self) -> None:
+        # A transcription already on the serial executor has first claim on the
+        # live worker, even when queued by another path. Before starting any
+        # worker, each job drains its own follower or stops an unrelated one.
+        if self._follow_directory is not None and not self._job_futures:
+            self._signal_follower_stop_locked(drain=False, cancel_client=True)
+
     def _signal_follower_stop_locked(self, *, drain: bool, cancel_client: bool = False):
         if self._follow_stop_event is not None:
             if drain:
@@ -1643,8 +1650,8 @@ class TranscriptionQueue:
         with self.lock:
             if (initial := self._progress.get(raw_directory)) is not None:
                 self._progress.setdefault(canonical, initial)
-            if self._follow_directory is not None and not self._any_alias_in(dir_aliases, self._follow_aliases):
-                self._signal_follower_stop_locked(drain=False, cancel_client=True)
+            if not self._any_alias_in(dir_aliases, self._follow_aliases):
+                self._yield_follower_to_new_job_locked()
         directory = canonical
         meeting = _current_meeting(canonical)
         metadata = read_metadata(directory)
@@ -2692,8 +2699,7 @@ class TranscriptionQueue:
                 self._voice_reruns[token] = previous | set(affected), failed
                 return False
             self.voice_pending.add(token)
-            if self._follow_directory is not None:
-                self._signal_follower_stop_locked(drain=False, cancel_client=True)
+            self._yield_follower_to_new_job_locked()
             self._submit_voice(token, set(affected), failed)
         return True
 

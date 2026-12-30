@@ -6,6 +6,12 @@ when the Library is reopened. Historical recordings with no transcript wait for
 **Write it down**. Received audio also requires that action; it appears in the
 Library preview and Meeting header when the meeting can be written down.
 
+Queue preparation can accept another request while the stopped recording
+is still collecting its last words. A later transcription or voice update
+leaves the live worker to the transcription already on the processing
+queue. That job checks the recording and model before taking over the
+worker. A job for a different recording still stops an unrelated follower.
+
 Cohere uses the [versioned final transcription policy](cohere-final.md). Its saved words and language label do not depend on whether live transcription ran.
 
 D92 gives Parakeet and Whistle the same recognition default:
