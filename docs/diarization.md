@@ -164,6 +164,14 @@ least 4. With 4 or 5, speakers start at 3.25 free CPUs instead of 4, and are she
 below 2.5 instead of 3: on 4 CPUs they start when everything but the speech child
 uses at most 0.75 CPU. See "With 4 or 5 usable CPUs" below.
 
+Starting live recognition needs 3 free CPUs and 1,536 MiB available when
+memory can be measured. A pause needs two good samples to resume. After a
+CPU-only pause the speech model is still loaded. If the same worker stays
+present and at least 1,280 MiB remained available during the two busy samples
+and the pause, it can resume with as much memory as the higher of those two
+samples, up to the normal 1,536 MiB. A memory pause always uses the normal
+reserve. The CPU and speaker thresholds stay the same.
+
 At Stop, the live ASR cache (`zirmeto.recognition-cache.v2`) is reused as
 before. The windowed live speakers are not batch-equivalent to D24's
 whole-group pass (`live_speakers.batch_equivalent`), so their labels are never

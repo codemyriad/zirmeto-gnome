@@ -45,9 +45,12 @@ MIN_CPUS = 4
 # and at or above which it may run again.
 PAUSE_FREE_CPUS = 2.0
 RESUME_FREE_CPUS = 3.0
-# MemAvailable below which recognition pauses, and at or above which it may run.
+# MemAvailable below which recognition pauses, and the reserve to start a worker.
 PAUSE_MEMORY = 768 * 1024 * 1024
 RESUME_MEMORY = 1536 * 1024 * 1024
+# A CPU-only pause leaves the model loaded. Only reuse the headroom at
+# that point if it stays at least 512 MiB above the recognition pause limit.
+WARM_RESUME_MEMORY = 1280 * 1024 * 1024
 # Consecutive busy samples before a pause, and good samples before a resume.
 PAUSE_AFTER = 2
 RESUME_AFTER = 2
@@ -341,6 +344,23 @@ class _Rung:
         return self.allowed
 
 
+def _worker_reserve(previous: Sample | None, current: Sample | None) -> int | None:
+    """Headroom to resume the same loaded worker after a CPU-only pause."""
+    if (
+        previous is None
+        or current is None
+        or current.worker_pid is None
+        or current.worker_pid != previous.worker_pid
+        or not 0 < previous.worker <= current.worker
+        or previous.memory_available is None
+        or current.memory_available is None
+        or min(previous.memory_available, current.memory_available) < WARM_RESUME_MEMORY
+    ):
+        return None
+    # Require the better of the two readings, up to the normal start reserve.
+    return min(RESUME_MEMORY, max(previous.memory_available, current.memory_available))
+
+
 class LiveTranscriptionGate:
     """Allow, defer or pause recognition while recording; thread-confined to the follower thread."""
 
@@ -401,6 +421,7 @@ class LiveTranscriptionGate:
         self._busy = 0
         self._good = 0
         self._ever_allowed = False
+        self._resume_memory = RESUME_MEMORY
         self._speakers.reset()
         self._voiceprints.reset()
 
@@ -428,11 +449,12 @@ class LiveTranscriptionGate:
                 self._busy = self._good = 0
                 LOG.info("Transcribing while recording paused: the computer is busy (free CPUs %s)", free)
             return self.allowed
-        roomy = free is not None and free >= RESUME_FREE_CPUS and (memory is None or memory >= RESUME_MEMORY)
+        roomy = free is not None and free >= RESUME_FREE_CPUS and (memory is None or memory >= self._resume_memory)
         self._good = self._good + 1 if roomy else 0
         # The first start needs one good sample; a resume after a pause needs RESUME_AFTER.
         if self._good >= (RESUME_AFTER if self._ever_allowed else 1):
             self.allowed = self._ever_allowed = True
+            self._resume_memory = RESUME_MEMORY
             self._busy = self._good = 0
             LOG.info("Transcribing while recording: running (free CPUs %.1f)", free)
         return self.allowed
@@ -448,12 +470,22 @@ class LiveTranscriptionGate:
         except Exception:
             LOG.debug("Resource probe failed", exc_info=True)
             sample = None
+        reserve = _worker_reserve(self._previous, sample)
+        if reserve is None and self._resume_memory < RESUME_MEMORY:
+            self._resume_memory = RESUME_MEMORY
+            self._good = 0
         if sample is None:
             # No way to tell: keep a running follower, never start one blind.
             return self.allowed
         previous, self._previous = self._previous, sample
         free = free_cpus(previous, sample, self.cpus) if previous is not None else None
-        return self.observe(free, sample.memory_available)
+        was_running = self.allowed
+        allowed = self.observe(free, sample.memory_available)
+        if was_running and not allowed and reserve is not None:
+            # Both busy samples had ample memory. Resuming the same child after
+            # CPU contention does not load its model a second time.
+            self._resume_memory = reserve
+        return allowed
 
     def wait(self, event) -> bool:
         """Wait one interval for *event* (the follower's stop event); True when it was set."""
