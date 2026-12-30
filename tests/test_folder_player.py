@@ -145,6 +145,50 @@ def test_sources_open_off_main_thread_and_resample(tmp_path, monkeypatch):
     assert max(map(abs, samples[:4000])) == 0
 
 
+@pytest.mark.parametrize("channels", [1, 2])
+def test_export_reads_larger_wav_blocks_without_moving_ownership_edges(tmp_path, monkeypatch, channels):
+    import os
+
+    from zirmeto.export_audio import track_pcm
+
+    path = tmp_path / "source.wav"
+    frames = tone(path, 437, seconds=1 + 13 / 48000, channels=channels)
+    # The gap crosses the read boundary. The last owned samples cross the one-second output boundary.
+    track = CaptureTrack(path, frames, 48000, 0, True, channels, ownership_windows=((0, 499.875), (500.125, None)))
+    reads = []
+    pread = os.pread
+
+    def observe(fd, size, offset):
+        reads.append((size // (2 * channels), offset))
+        return pread(fd, size, offset)
+
+    monkeypatch.setattr(os, "pread", observe)
+    first, last = track_pcm(track)
+    assert reads == [(24000, 44), (24000, 44 + 48000 * channels), (13, 44 + 96000 * channels)]
+    assert len(first) == 48000 and len(last) == 13
+    with wave.open(str(path), "rb") as source:
+        expected = array.array("h", source.readframes(frames))[::channels]
+    expected[23994:24006] = array.array("h", [0] * 12)
+    assert first + last == array.array("f", (sample / 32768 for sample in expected))
+
+
+def test_short_read_during_wav_export_is_an_error(tmp_path, monkeypatch):
+    import os
+
+    from zirmeto.export_audio import track_pcm
+
+    path = tmp_path / "short.wav"
+    frames = tone(path, 440, seconds=1)
+    pread = os.pread
+
+    def incomplete(fd, size, offset):
+        return pread(fd, size if offset == 44 else size - 2, offset)
+
+    monkeypatch.setattr(os, "pread", incomplete)
+    with pytest.raises(ValueError, match="Incomplete recording source"):
+        list(track_pcm(CaptureTrack(path, frames, 48000, 0, True)))
+
+
 def test_missing_source_reports_bus_error_and_cleans_up(tmp_path):
     sink = Gst.ElementFactory.make("fakesink", None)
     player = FolderPlayer(audio_sink=sink)
