@@ -173,6 +173,7 @@ class Meeting:
 
     def follow(self):
         self.follower.refresh()
+        self.engine.free_memory(self.follower.all_drained())
         while self.follower.step():
             pass
         while self.engine.step(self.follower.live_window(), self.follower.diarization_stager()):
@@ -801,6 +802,25 @@ def test_few_cpus_give_the_memory_of_an_unused_model_back(small, monkeypatch, pr
     # Once the recording has ended, the final model is ready again, and the steps still count.
     assert len(small.loaded) == 2 and warm.model is small.loaded[1] and warm.model.threads == 3
     assert next(iter(store.values())).speakers.position == 2 * MEMORY_STEP_SAMPLES
+
+
+def test_few_cpus_give_the_memory_back_before_waiting_speech_is_written_down(small, monkeypatch):
+    waiting = []
+
+    def shed():
+        # The computer is behind: recognition finds work in every round of the loop from here on.
+        small.append(60)
+        small.memory = live_resources.PAUSE_DIARIZE_MEMORY - 1
+        waiting.clear()
+        return b'{"type": "follow-live", "diarize": false, "voiceprints": false}\n'
+
+    def emit(kind, **_values):
+        if kind == "follow-segment":
+            waiting.append([model.closed for model in small.loaded])
+
+    small.append(30)
+    follow_on_few_cpus(small, monkeypatch, shed, emit=emit)
+    assert len(waiting) > 2 and all(closed == [True] for closed in waiting)
 
 
 def test_few_cpus_keep_a_model_in_use_and_larger_computers_keep_any(small, monkeypatch):

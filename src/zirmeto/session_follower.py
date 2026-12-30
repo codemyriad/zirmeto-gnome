@@ -1893,9 +1893,9 @@ def run_follow_loop(
                 return result
             if line is None:
                 quiet_at = time.monotonic()
+            if engine is not None:
+                engine.free_memory(follower.all_drained())  # Also with recognition behind or paused.
             if paused:
-                if engine is not None:
-                    engine.free_memory(follower.all_drained())
                 line = reader.try_readline(poll_s)
                 if line is not None and (result := handle_line(line)) is not None:
                     return result

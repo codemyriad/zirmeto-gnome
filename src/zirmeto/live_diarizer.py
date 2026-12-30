@@ -38,6 +38,7 @@ from collections import deque
 from .diarization_audio import PREFIX_BLOCK_SAMPLES
 from .live_speakers import (
     HOP_SAMPLES,
+    MAX_EVENT_TURNS,
     MAX_TURNS,
     MEMORY_BUFFER_SAMPLES,
     MEMORY_HOP_SAMPLES,
@@ -221,7 +222,6 @@ class LiveSpeakerEngine:
                 self._sequence += 1
                 self._announced = False
         if not self.diarize or self.unavailable or self.left_for_stop:
-            self.free_memory(drained)
             return False
         if window is None:
             return self._catch_up(None, stager, drained)
@@ -300,14 +300,16 @@ class LiveSpeakerEngine:
             for start, end, live in fresh:
                 self._turns_digest.update(struct.pack("<qqq", start, end, live))
             self.turn_count += len(fresh)
-            self.emit(
-                "follow-speakers",
-                directory=self.directory,
-                track=window.track_id,
-                turns=[list(turn) for turn in fresh],
-                generation=self._sequence,
-                fromMs=window.to_session_ms(window.generation_start),
-            )
+            # After a long time without live speakers, _rejoin brings the turns of all of it at once.
+            for first_turn in range(0, len(fresh) or 1, MAX_EVENT_TURNS):
+                self.emit(
+                    "follow-speakers",
+                    directory=self.directory,
+                    track=window.track_id,
+                    turns=[list(turn) for turn in fresh[first_turn : first_turn + MAX_EVENT_TURNS]],
+                    generation=self._sequence,
+                    fromMs=window.to_session_ms(window.generation_start),
+                )
         if self.voiceprints and self.voices is not None and not self._extractor_failed:
             if remembers:
                 # A piece can start later than the buffer. Earlier turns still in the buffer count towards a print too.

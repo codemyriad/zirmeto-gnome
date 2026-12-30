@@ -18,6 +18,7 @@ from pathlib import Path
 from . import cohere_model, recognition_cache, voices_logic
 from .library import LibraryScanner, library_root, meeting_id, track_identity, track_rows
 from .library_edits import mutation, transaction
+from .live_speakers import MAX_EVENT_TURNS
 from .live_transcript import JobLines, LiveSegment, LiveTranscripts, segment_text
 from .meeting_store import atomic_json, read_metadata, saved_transcript, transcript_snapshot, update_metadata
 from .processing_speed import ProcessingSpeedStore
@@ -1150,7 +1151,7 @@ class TranscriptionQueue:
         def show_speakers(event):
             # D118 Tier 2: live Sortformer turns of the mixed track.
             track, turns = event.get("track"), event.get("turns")
-            if not isinstance(track, str) or not isinstance(turns, list) or len(turns) > 4096:
+            if not isinstance(track, str) or not isinstance(turns, list) or len(turns) > MAX_EVENT_TURNS:
                 return
             sequence, start = event.get("generation", 0), event.get("fromMs", 0)
             if type(sequence) is not int or type(start) is not int or sequence < 0:

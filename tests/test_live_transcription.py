@@ -937,6 +937,51 @@ def test_live_speakers_reach_the_store_and_a_saved_voice_names_them_in_place(fol
         queue.preempt_follower(drain=True, wait=True)
 
 
+def test_labels_recovered_after_a_long_time_without_live_speakers_all_reach_the_app(follow_env, tmp_path, monkeypatch):
+    import test_followed_speakers as child
+
+    from zirmeto import live_diarizer, transcription
+
+    assert live_diarizer.MAX_EVENT_TURNS == transcription.MAX_EVENT_TURNS
+    for module in (live_diarizer, transcription):
+        monkeypatch.setattr(module, "MAX_EVENT_TURNS", 1000)
+
+    def crowd(first, last):
+        """Eight people who each speak in the first 400 ms of every second."""
+        first, last = first // 16, last // 16
+        spans = [
+            (max(at, first) - first, min(at + 400, last) - first) for at in range(0, last, 1000) if at + 400 > first
+        ]
+        return [dict(speaker=k, startMs=a, endMs=b) for a, b in spans if b - a > 300 for k in range(8)]
+
+    monkeypatch.setattr(child, "native_turns", crowd)
+    (tmp_path / "child").mkdir()
+    meeting = child.Meeting(tmp_path / "child", monkeypatch, whole_steps=True)
+    meeting.engine.set_allowed(False, False)
+    meeting.append(280)
+    meeting.follow()
+    meeting.engine.set_allowed(True, False)
+    meeting.record(30)
+    events = [event for kind, event in meeting.events if kind == "follow-speakers"]
+    sent = [turn for event in events for turn in event["turns"]]
+    assert len(events[0]["turns"]) == 1000 and len(sent) > 2000 and sent == sorted(sent)
+
+    session, _bundle, make = follow_env
+    LiveFollowClient.events = [dict(event, type="follow-speakers") for event in events]
+    queue = make(LadderGate([(True, False)]), diarization_models=FakeDiarizationModels())
+    queue.client_factory = LiveFollowClient
+    try:
+        assert queue.follow_recording(session.directory)
+        with queue._idle:
+            assert queue._idle.wait_for(lambda: FollowClient.instances, timeout=10)
+        assert FollowClient.instances[0].replayed.wait(timeout=10)
+        _serial, snapshot = queue.live_speakers(session.directory)
+        ((_starts, turns),) = snapshot.turns.values()
+        assert [list(turn) for turn in turns] == sent
+    finally:
+        queue.preempt_follower(drain=True, wait=True)
+
+
 @pytest.mark.parametrize("strong_first", [True, False])
 def test_a_weaker_later_print_never_takes_a_saved_name_from_a_better_match(follow_env, strong_first):
     # Review of #515: prints are matched together (voices_logic.match weighs rival speakers),
