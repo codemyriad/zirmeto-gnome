@@ -640,6 +640,51 @@ def test_a_low_disk_voice_step_keeps_matches_and_rejections(tmp_path, monkeypatc
         queue.close()
 
 
+def test_voice_windows_use_the_open_group_even_if_the_microphone_comes_last(tmp_path, monkeypatch, extractor):
+    # Me needs no print. Only system sound should be read, once, in either track order.
+    tracks = meeting(tmp_path, 0, 0)
+    meter = Meter(monkeypatch)
+
+    def prints(order):
+        return [e for e in voices(tmp_path, order) if e["type"] == "voice-print"]
+
+    (first,) = prints(tracks)
+    assert first["speaker"] == "others" and first["seconds"] == 45
+    assert first["inputSHA256"] == sha256(struct.pack("<f", 50 / 32768) * (45 * RATE)).hexdigest()
+    assert meter.created == 1 and not meter.open
+    assert prints(tracks[::-1]) == [first]
+    assert meter.created == 2 and not meter.open
+
+    # Another group with no words displaces the needed file. Reopening it must give exactly the same print.
+    guest = tmp_path / "guest.wav"
+    guest_frames = write_wav(guest, 2, [])
+    tracks.append(dict(id="guest", kind="remote", path=str(guest), sampleRate=RATE, frames=guest_frames, offsetMs=0))
+    assert prints(tracks) == [first]
+    assert meter.created == 5 and not meter.open
+
+
+def test_voice_group_with_no_windows_closes_without_reopening(tmp_path, monkeypatch, extractor):
+    tracks = meeting(tmp_path, 0, 0)
+    (tmp_path / "transcript.json").write_text(json.dumps({"format": "cassini.words.v1", "items": []}))
+    meter = Meter(monkeypatch)
+    events = voices(tmp_path, tracks)
+    assert not [e for e in events if e["type"] == "voice-print"]
+    assert not extractor and meter.created == 1 and not meter.open
+
+
+def test_open_group_closes_when_a_window_cannot_be_read(tmp_path, monkeypatch, extractor):
+    tracks = meeting(tmp_path, 0, 0)
+    meter = Meter(monkeypatch)
+
+    def truncated(stream, start, end):
+        raise ValueError("Voice window audio was truncated")
+
+    monkeypatch.setattr(worker_voices, "read_window", truncated)
+    events = voices(tmp_path, tracks, complete=False)
+    assert events[-1]["type"] == "voices-error" and "truncated" in events[-1]["message"]
+    assert not extractor and meter.created == 1 and not meter.open
+
+
 def test_each_print_frees_its_window_audio_before_the_next_speaker_is_read(tmp_path, monkeypatch, extractor):
     """Two diarized voices in one group: at most one speaker's windows are held at a time."""
     from zirmeto.nemotron_model import MODEL_TAG
@@ -678,7 +723,9 @@ def test_each_print_frees_its_window_audio_before_the_next_speaker_is_read(tmp_p
         return embed(self, chunks)
 
     monkeypatch.setattr(model, "embed", released)
+    meter = Meter(monkeypatch)
     events = voices(tmp_path, tracks)
+    assert meter.created == 1 and not meter.open
     prints = [e for e in events if e["type"] == "voice-print"]
     assert [p["speaker"] for p in prints] == ["others~1", "others~2"]
     assert extractor == [[[50]] * len(prints[0]["windows"]), [[70]] * len(prints[1]["windows"])]
