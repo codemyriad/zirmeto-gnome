@@ -302,7 +302,8 @@ def test_a_really_full_tmpfs_leaves_nothing_in_the_root():
     root = Path(os.environ["ZIRMETO_TINY_TMPFS"]) / "library"
     shutil.rmtree(root, ignore_errors=True)
     root.mkdir()
-    sid, directory = simple_session(root, 1.0)
+    # A one-second tone and its tagged copy can both fit in the 24 KiB left below.
+    sid, directory = simple_session(root, 4.0)
     before = sources_intact(directory)
     filler = root.parent / "filler"
     fd = os.open(filler, os.O_WRONLY | os.O_CREAT, 0o600)
