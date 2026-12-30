@@ -58,7 +58,7 @@ def run_commands(
         close_diarization_store(diarization_store)
         warm_diarizer.close()
 
-    def pipeline(message):
+    def pipeline(message, release_recognizer):
         nonlocal detector
         tracks = _pipeline_tracks(message)
         from .speech_pipeline import SpeechDetector, process_tracks
@@ -83,7 +83,13 @@ def run_commands(
         finally:
             prefix_store.clear()
         return worker_diarization.complete(
-            summary, tracks, options, emit, diarization_store=diarization_store, warm_diarizer=warm_diarizer
+            summary,
+            tracks,
+            options,
+            emit,
+            diarization_store=diarization_store,
+            warm_diarizer=warm_diarizer,
+            release_recognizer=release_recognizer,
         )
 
     with ExitStack() as cleanup:
@@ -137,14 +143,16 @@ def run_commands(
                     diarizerWarmed=warm_diarizer.model is not None,
                 )
             elif command == "pipeline":
+                voices_only = lifetime is not WorkerLifetime.PERSISTENT and bool(message.get("keepForVoices"))
+                last = voices_only or lifetime is WorkerLifetime.SINGLE_JOB
                 try:
-                    summary = pipeline(message)
+                    summary = pipeline(message, recognizer.close if last else None)
                 finally:
                     clear_job()
                 emit("complete", **complete_fields, **summary)
-                if lifetime is not WorkerLifetime.PERSISTENT and message.get("keepForVoices"):
+                if voices_only:
+                    # No speaker stage, or already empty. ExitStack runs each callback once.
                     recognizer.close()
-                    voices_only = True
                 elif lifetime is WorkerLifetime.SINGLE_JOB:
                     break
             elif transcribe is not None:
