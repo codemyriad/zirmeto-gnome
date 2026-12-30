@@ -1831,6 +1831,10 @@ def run_follow_loop(
         drain = cmd.get("drain", True) is not False
         if drain:
             deadline = time.monotonic() + 2.0
+            # Count time the command already spent waiting. The saved pipeline can finish any remaining phrase.
+            until = cmd.get("drainUntil")
+            if type(until) in (int, float):
+                deadline = min(deadline, until)
             if whole_steps:
                 # The command may have waited for a whole speaker step. The pipeline does what does not fit here.
                 deadline = min(deadline, quiet_at + STEP_STOP_SECONDS)

@@ -3018,6 +3018,103 @@ def test_transcription_queue_init_does_not_call_library_root_on_gtk(tmp_path, mo
         queue.executor.shutdown(wait=True)
 
 
+@pytest.mark.parametrize(
+    "first_call,timeout,expected_live",
+    [(0.3, 3.0, 2), (2.0, 3.0, 1), (2.65, 3.0, 1), (2.65, 7.0, 2)],
+)
+def test_stop_counts_time_already_spent_in_recognition(tmp_path, monkeypatch, first_call, timeout, expected_live):
+    from io import BytesIO
+    from types import SimpleNamespace
+
+    from zirmeto import session_follower, whistle_client
+
+    # Both phrases become ready in the last block. Stop is sent while the first call is running.
+    session = RecordingSession(tmp_path, "Stop in a call", source="gnome")
+    session.add_track("microphone", None, "microphone", 16000, 1, filename="track-microphone.wav")
+    pcm = make_speech_pcm16(16000, 1, [(1.0, 440.0, 0.3), (0.65, 0.0, 0.0), (0.12, 520.0, 0.3)])
+    session.append("microphone", pcm, 0.0)
+    session.finish()
+
+    now = [100.0]
+    clock = SimpleNamespace(monotonic=lambda: now[0])
+    monkeypatch.setattr(whistle_client, "time", clock)
+    monkeypatch.setattr(session_follower, "time", clock)
+    command = BytesIO()
+    client = whistle_client.SpeechModelClient(tmp_path, tmp_path, tmp_path)
+    client.process = SimpleNamespace(stdin=command, poll=lambda: None)
+    client._receive_line = lambda *_a, **_kw: dict(type="follow-stopped")
+
+    class Recognizer(DeterministicRecognizer):
+        def transcribe(self, *args, **kwargs):
+            if self.calls == 0:
+                client.stop_follow(drain=True, timeout=timeout)
+                now[0] += first_call
+            else:
+                now[0] += 0.55
+            return super().transcribe(*args, **kwargs)
+
+    class Reader:
+        def try_readline(self, timeout=0.0):
+            assert timeout == 0.0
+            return command.getvalue() or None
+
+    model = Recognizer("whistle")
+    prefixes = {}
+    events = []
+    session_follower.run_follow_loop(
+        model,
+        tmp_path,
+        dict(directory=str(session.directory), model=KEY_MODEL),
+        lambda kind, **kw: events.append(dict(type=kind, **kw)),
+        reader=Reader(),
+        detector=DeterministicDetector(),
+        prefix_store=prefixes,
+    )
+    assert events[-1]["type"] == "follow-stopped"
+    assert now[0] < 100.0 + timeout
+    assert model.calls == expected_live
+    assert sum(e["type"] == "follow-segment" for e in events) == expected_live
+
+    # The saved pipeline uses the prepared audio and cached words and finishes any remaining phrase.
+    entries = {}
+    for event in events:
+        if event["type"] == "follow-cache":
+            entry = dict(event["cacheEntry"])
+            key = entry.pop("key")
+            entries[key] = entry
+    cache = session.directory / RECOGNITION_CACHE_FILE
+    cache.write_text(json.dumps(recognition_cache.document(KEY_MODEL, entries)))
+    track = dict(
+        id="track-microphone.wav",
+        captureTrackId="microphone",
+        path=str(session.directory / "track-microphone.wav"),
+        sessionDirectory=str(session.directory),
+        offsetMs=0,
+        frames=len(pcm) // 2,
+        sampleRate=16000,
+    )
+
+    def saved(warm):
+        recognizer = DeterministicRecognizer("whistle")
+        seen = []
+        pipeline.process_tracks(
+            recognizer,
+            [track],
+            None,
+            lambda kind, **kw: seen.append(dict(type=kind, **kw)),
+            detector=DeterministicDetector(),
+            prefix_store=prefixes if warm else None,
+            recognition_cache=dict(path=str(cache), model=KEY_MODEL) if warm else None,
+        )
+        if warm:
+            assert next(e for e in seen if e["type"] == "planned")["prefixesReused"] == 1
+        assert recognizer.calls == (2 - expected_live if warm else 2)
+        return [e["words"] for e in seen if e["type"] == "progress"]
+
+    words = saved(True)
+    assert words and words == saved(False)
+
+
 def test_follow_stop_drain_true_emits_ready_segment_before_acknowledging(tmp_path):
     from zirmeto.session_follower import run_follow_loop
 

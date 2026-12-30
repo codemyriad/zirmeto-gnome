@@ -175,7 +175,12 @@ class _WorkerClient:
             self.close()
             return None
         try:
-            packet = (json.dumps(dict(type="follow-stop", drain=bool(drain))) + "\n").encode()
+            command = dict(type="follow-stop", drain=bool(drain))
+            if drain:
+                # The worker may still be recognizing a phrase. Both processes read the same monotonic clock.
+                # Reserve the last second of our wait for a call already in progress and the reply.
+                command["drainUntil"] = time.monotonic() + max(0.0, timeout - 1.0)
+            packet = (json.dumps(command) + "\n").encode()
             self.process.stdin.write(packet)
             self.process.stdin.flush()
         except OSError:
