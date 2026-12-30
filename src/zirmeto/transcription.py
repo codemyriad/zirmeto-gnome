@@ -31,6 +31,8 @@ from .whistle_worker import onnxruntime_dir
 LOG = logging.getLogger(__name__)
 REFERENCE = dict(kind="sidecar", file="transcript.json", format="cassini.words.v1")
 RECOGNITION_CACHE_FILE = recognition_cache.FILE
+# Queue intent is saved, but only publication or recovery can start the job.
+_WAITING_FOR_PUBLICATION = object()
 # On computers with 4 or 5 CPUs, Stop waits this much longer for a child that finds speakers. It answers as soon as
 # its step or model load ends, and that work counts after Stop. A killed child would lose it with the loaded models.
 # The first steps can be slow, because only they show how fast the computer is (live_diarizer.MAX_SLOW_STEPS).
@@ -1693,7 +1695,8 @@ class TranscriptionQueue:
                     before_commit=self._check_open,
                     transient=True,
                 )
-            return None  # Publication/recovery makes this durable intent runnable.
+                return _WAITING_FOR_PUBLICATION
+            return None
         if (
             meeting.transcript not in ("none", "failed")
             and not meeting.no_speech
@@ -1768,21 +1771,23 @@ class TranscriptionQueue:
                 self._failed(directory, error)
             self._completed(directory)
         else:
-            if prepared is None:
+            if prepared is None or prepared is _WAITING_FOR_PUBLICATION:
                 retry = None
                 retired = False
                 with self.lock:
-                    if (
-                        directory in self._resume_pending
-                        and not self.closed
+                    can_resume = (
+                        not self.closed
                         and directory not in self._cancelled_meetings
                         and directory not in self._stopping_meetings
-                    ):
+                    )
+                    if can_resume and directory in self._resume_pending:
                         self._resume_pending.discard(directory)
                         retry = self.preparer.submit(self._mark_queued, directory, True)
                         self._prepare_futures[directory] = retry
                     else:
-                        retired = self._retire_locked(directory)
+                        retired = self._retire_locked(
+                            directory, keep_live=can_resume and prepared is _WAITING_FOR_PUBLICATION
+                        )
                 if retry is not None:
                     retry.add_done_callback(lambda f: self._prepared(directory, f))
                     return
@@ -1809,7 +1814,7 @@ class TranscriptionQueue:
                 if retired:
                     self.finished(directory)
 
-    def _retire_locked(self, directory, *, job_future=None, progress_key=None):
+    def _retire_locked(self, directory, *, job_future=None, progress_key=None, keep_live=False):
         if directory not in self.pending:
             return False
         if job_future is not None and self._job_futures.get(directory) is not job_future:
@@ -1821,8 +1826,10 @@ class TranscriptionQueue:
         self._job_futures.pop(directory, None)
         aliases = self._job_aliases.pop(directory, ())
         self._clear_progress_locked(directory, key=progress_key, aliases=aliases)
-        # D-1283: the job wrote (or failed to write) the real transcript; the preview is done.
-        self.live.clear(directory, *aliases, *((progress_key,) if progress_key is not None else ()))
+        # Browser Stop can arrive before the Opus file is ready. Release that request's
+        # hold now, but keep the same reading until the actual transcription ends.
+        if not keep_live:
+            self.live.clear(directory, *aliases, *((progress_key,) if progress_key is not None else ()))
         self._idle.notify_all()
         return True
 
@@ -2956,6 +2963,8 @@ class TranscriptionQueue:
                         and not self._any_alias_in(dir_aliases, self._follow_aliases)
                     )
                 )
+            # A request waiting for publication has no pending job to clear its preview.
+            self.live.clear(*dir_aliases)
             yield
         finally:
             with self.lock:
@@ -3077,6 +3086,7 @@ class TranscriptionQueue:
                 return
             target = self._owned(directory)
             dir_aliases.add(target)
+            self.live.clear(*dir_aliases)
             with mutation(target):
                 self._abort_if_trashed(dir_aliases)
                 current = read_metadata(target)

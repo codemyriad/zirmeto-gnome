@@ -252,6 +252,8 @@ def test_browser_stop_queued_during_opus_publication_starts_transcription_when_p
     from durable import Finished
 
     from zirmeto.browser_service import BrowserService, request
+    from zirmeto.live_reading import LiveReading
+    from zirmeto.live_transcript import LiveSegment
     from zirmeto.meeting_store import read_metadata
     from zirmeto.transcription import TranscriptionQueue
 
@@ -303,6 +305,9 @@ def test_browser_stop_queued_during_opus_publication_starts_transcription_when_p
     try:
         path = client.started["path"]
         remote(client, "remote")
+        assert queue.live.add([path], LiveSegment(0, "remote", "start", "system", "Opening words", 100))
+        reading, _ = LiveReading().read(queue, path, "en")
+        assert len(reading.turns) == 1
         stopped = request("stop-all", path=socket)
         assert entered.wait(3)
         assert stopped["stoppedPaths"] == [path]
@@ -313,6 +318,14 @@ def test_browser_stop_queued_during_opus_publication_starts_transcription_when_p
         assert queue.enqueue(path, resume=True)
         finished.wait(1, exactly=True)
         assert read_metadata(path)["transcript"]["status"] == "queued"
+
+        # Refreshing the open meeting keeps the same words and selection while it saves.
+        same, unchanged = reading.read(queue, path, "en")
+        assert same is reading and unchanged == 1
+        assert queue.live.add([path], LiveSegment(100, "remote", "end", "system", "Last words", 100))
+        tail, unchanged = reading.read(queue, path, "en")
+        assert unchanged == 1
+        assert [row.segment.text for row in tail.turns] == ["Opening words", "Last words"]
 
         # Now .opus muxing finishes and the broker reports the saved recording.
         release.set()
@@ -328,6 +341,7 @@ def test_browser_stop_queued_during_opus_publication_starts_transcription_when_p
         # Resuming write_down on the published recording runs inference immediately.
         assert queue.enqueue(path, resume=True)
         finished.wait(2, exactly=True)
+        assert not queue.has_live_transcript(path)
 
         (meeting,) = LibraryScanner(root).scan().meetings
         assert meeting.published_file is not None and meeting.published_file.exists()
@@ -416,7 +430,7 @@ def test_real_publication_finishing_after_prepared_checks_resume_does_not_strand
     queue._prepared = gated_prepared
     try:
         # 1. Stop delivers while .opus muxing is still running: durable queued intent is recorded,
-        # and _mark_queued returns None because published_file is still None.
+        # and the queue waits for publication before starting transcription.
         accepted = int(queue.enqueue(session.directory, resume=True))
         assert accepted == 1
         durable(lock_released, "_prepared did not reach its lock release")
