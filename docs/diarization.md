@@ -76,6 +76,12 @@ If fewer than two voices receive words, the D11 speaker is retained. A model
 error keeps the recognised words. A child crash after the recognition-complete
 marker also finishes with D11 speakers instead of failing that transcript.
 
+After sending that marker and before separating speakers, a single-job
+Parakeet worker releases its recognizer. A Cohere worker does the same when
+only voice matching can follow. Both keep prepared audio and any speaker
+model warmed during recording. A Cohere worker that can take another speech
+job keeps its recognizer, as does the persistent Whistle worker.
+
 `speaker-turns.json` is atomic app-owned cache data and is not exported. Its
 optional per-group `inputSHA256` is the hash of rejoined float32 PCM. A retry can
 reuse turns only when the model, parameters, duration and actual input hash

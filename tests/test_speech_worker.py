@@ -70,6 +70,114 @@ def test_voice_handoff_allows_eof_or_quit_but_never_reenters_asr(monkeypatch, tm
     pipeline.process_tracks.assert_called_once()
 
 
+@pytest.mark.parametrize(
+    ("lifetime", "voices", "release"),
+    [
+        (WorkerLifetime.SINGLE_JOB, False, True),
+        (WorkerLifetime.SINGLE_JOB, True, True),
+        (WorkerLifetime.UNTIL_VOICES, True, True),
+        (WorkerLifetime.UNTIL_VOICES, False, False),
+        (WorkerLifetime.PERSISTENT, True, False),
+        (WorkerLifetime.PERSISTENT, False, False),
+    ],
+)
+def test_release_only_the_last_recognizer_before_loading_speakers(
+    monkeypatch, tmp_path, pipeline, lifetime, voices, release
+):
+    events = []
+    model = SimpleNamespace(close=lambda: events.append("close"))
+    pipeline_with_speakers = dict(PIPELINE, keepForVoices=voices, diarization={"modelPath": "speakers"})
+    commands(monkeypatch, pipeline_with_speakers, *([VOICES] if voices else []), dict(type="quit"))
+    monkeypatch.setattr(speech_worker.worker_diarization, "estimate", lambda *_: 1.0)
+
+    def separate(*args, **kwargs):
+        events.append("speakers")
+        return {"turns": 2}
+
+    monkeypatch.setattr(speech_worker.worker_diarization, "run", separate)
+    monkeypatch.setattr(worker_voices, "request", lambda message, emit: emit("voices-complete"))
+
+    def emit(kind, **fields):
+        events.append(kind)
+        if kind == "recognised":
+            assert fields["summary"] == {"segments": 2}
+        if kind == "complete":
+            assert fields["diarization"] == {"turns": 2}
+
+    assert run_commands(model, tmp_path, emit, ready={}, lifetime=lifetime) == 0
+    expected = ["ready", "recognised"]
+    if release:
+        expected.append("close")
+    expected += ["speakers", "complete"]
+    if voices:
+        expected.append("voices-complete")
+    if not release and lifetime is not WorkerLifetime.PERSISTENT:
+        expected.append("close")
+    assert events == expected
+
+
+def test_reused_cohere_releases_only_at_its_last_speaker_pass(monkeypatch, tmp_path, pipeline):
+    events = []
+    model = SimpleNamespace(close=lambda: events.append("close"))
+    saved = dict(PIPELINE, diarization={"modelPath": "speakers"})
+    commands(monkeypatch, saved, dict(saved, keepForVoices=True), VOICES)
+    monkeypatch.setattr(speech_worker.worker_diarization, "estimate", lambda *_: 1.0)
+    monkeypatch.setattr(worker_voices, "request", lambda message, emit: emit("voices-complete"))
+
+    def separate(*args, **kwargs):
+        events.append("speakers")
+        if "close" in events:
+            raise OSError("no space")
+        return {"turns": 2}
+
+    monkeypatch.setattr(speech_worker.worker_diarization, "run", separate)
+
+    def emit(kind, **fields):
+        events.append(kind)
+        if kind == "complete" and "close" in events:
+            assert fields["segments"] == 2
+            assert fields["diagnostics"][0]["code"] == "diarization-kept-d11"
+
+    assert run_commands(model, tmp_path, emit, ready={}, lifetime=WorkerLifetime.UNTIL_VOICES) == 0
+    assert pipeline.process_tracks.call_count == 2
+    assert events == [
+        "ready",
+        "recognised",
+        "speakers",
+        "complete",
+        "recognised",
+        "close",
+        "speakers",
+        "complete",
+        "voices-complete",
+    ]
+
+
+def test_native_close_failure_leaves_the_recovery_marker_and_releases_the_warm_diarizer(
+    monkeypatch, tmp_path, pipeline
+):
+    model = SimpleNamespace(close=Mock(side_effect=RuntimeError("close failed")))
+    warm = SimpleNamespace(close=Mock())
+    events = []
+    monkeypatch.setattr(speech_worker.worker_diarization, "estimate", lambda *_: 1.0)
+    commands(monkeypatch, dict(PIPELINE, diarization={"modelPath": "speakers"}))
+
+    def prepare():
+        owner = original()
+        owner.model = warm
+        return owner
+
+    original = speech_worker.worker_diarization.WarmDiarizer
+    monkeypatch.setattr(speech_worker.worker_diarization, "WarmDiarizer", prepare)
+    with pytest.raises(RuntimeError, match="close failed"):
+        run_commands(
+            model, tmp_path, lambda kind, **kw: events.append(kind), ready={}, lifetime=WorkerLifetime.SINGLE_JOB
+        )
+    assert events == ["ready", "recognised"]
+    model.close.assert_called_once_with()
+    warm.close.assert_called_once_with()
+
+
 @pytest.mark.parametrize("cohere", [False, True])
 def test_native_worker_job_lifetime_and_metadata(monkeypatch, tmp_path, pipeline, cohere):
     detector = object()

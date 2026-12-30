@@ -508,7 +508,15 @@ def estimate(tracks, options, diarization_store=None):
 
 
 def complete(
-    summary, tracks, options, notify, *, statvfs=None, diarization_store=None, warm_diarizer: WarmDiarizer | None = None
+    summary,
+    tracks,
+    options,
+    notify,
+    *,
+    statvfs=None,
+    diarization_store=None,
+    warm_diarizer: WarmDiarizer | None = None,
+    release_recognizer=None,
 ):
     from .diarization_audio import close_diarization_store
 
@@ -520,6 +528,10 @@ def complete(
     # If a native diarizer crashes after recognition, the parent still has
     # every word and this marker. It can finish the transcript with D11 names.
     notify("recognised", summary=summary, etaMinutes=eta_minutes(estimate(tracks, options, diarization_store)))
+    # A worker that cannot take another speech job can make room for the speaker
+    # model now. Send the words and recovery marker before touching native handles.
+    if release_recognizer is not None:
+        release_recognizer()
     try:
         summary["diarization"] = run(
             tracks,
