@@ -212,3 +212,30 @@ def test_a_long_block_ends_at_a_pause_without_a_sentence_end(pause, closes):
     words = [w("a", i * 400 + pause * (i >= 96), i * 400 + 400 + pause * (i >= 96), "word") for i in range(126)]
     first = readable_blocks(words, [], lambda *_: False)[0]
     assert len(first) == (96 if closes else 126)
+
+
+def test_overlap_after_disjoint_words_and_a_zero_length_turn():
+    turns = transcript.build_turns(
+        [
+            w("a", 0, 100, "One"),
+            w("b", 100, 220, "Two"),
+            w("c", 300, 760, "Three"),
+            w("d", 400, 400, "Silent"),
+            w("e", 500, 1000, "Five"),
+        ]
+    )
+    assert {t.speaker: t.over for t in turns} == {"a": [], "b": [], "c": ["e"], "d": [], "e": ["c"]}
+
+
+def test_terminal_word_repair_with_attached_and_separate_punctuation():
+    from zirmeto.readable import repair_word_ends
+
+    words = [
+        w("a", 0, 2300, "Hello！  "),
+        w("a", 3000, 3500, "There"),
+        w("a", 3500, 5300, "？"),
+        w("a", 5600, 8200, "Unfinished  "),
+    ]
+    repaired = repair_word_ends(words, [[0, 1, 2, 3]])
+    assert [word.end_ms for word in repaired] == [1000, 3500, 4000, 8200]
+    assert [word.end_ms for word in words] == [2300, 3500, 5300, 8200]

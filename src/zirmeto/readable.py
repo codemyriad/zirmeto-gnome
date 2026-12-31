@@ -104,11 +104,13 @@ def _candidates(words, indices, said):
         end = position + 1
         while end < len(indices) and not said[indices[end]]:
             end += 1
-        run = indices[position:end]
-        text = "".join(words[i].text for i in run).rstrip()
+        if end == position + 1:
+            text = words[index].text.rstrip()
+        else:
+            text = "".join(words[i].text for i in indices[position:end]).rstrip()
         # _FINAL never matches after a letter or digit.
         if not text[-1:].isalnum() and _FINAL.search(text):
-            candidates.append(run)
+            candidates.append(indices[position:end])
         position = end
     return candidates
 

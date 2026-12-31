@@ -362,7 +362,22 @@ def _attach_asides(turns: list[Turn], block_spans, turn_spans) -> None:
         host.asides.sort(key=lambda pair: pair[1].start_ms)
 
 
+def _separate_spans(turn_spans):
+    """Whether all audible spans are already in order and disjoint."""
+    previous = float("-inf")
+    for spans in turn_spans:
+        for start, end in spans:
+            if end > start:
+                if start < previous:
+                    return False
+                previous = end
+    return True
+
+
 def _mark_overlap(turns, turn_spans):
+    if _separate_spans(turn_spans):
+        return
+
     # Sweep actual audible intervals, not long turn envelopes containing
     # thousands of holes. Work tracks spans and real intersections; dense
     # simultaneous speech necessarily has one result per intersecting pair.

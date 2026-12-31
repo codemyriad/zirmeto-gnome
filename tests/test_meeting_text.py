@@ -517,3 +517,33 @@ def test_hidden_background_reply_leaves_sounding_host_highlighted():
     markup = reading_markup(row, 400, str, active_index=active, hide_aside=hide_aside)
     assert 'background="#E0DDD9" foreground="#231C15">We should</span>' in markup
     assert "mm" not in markup
+
+
+def test_disjoint_playback_indexes_each_sounding_word_once():
+    from zirmeto.meeting_text import reading_turns
+
+    rows = reading_turns(
+        [
+            Word("a", 0, 100, "One"),
+            Word("a", 100, 100, ","),
+            Word("b", 100, 300, "two"),
+            Word("c", 400, 500, "three."),
+        ]
+    )
+    playback = rows.playback
+    assert [playback.at(t) for t in (-1, 0, 99, 100, 299, 300, 399, 400, 500)] == [-1, 0, 0, 2, 2, -1, -1, 3, -1]
+    assert playback.at(250, lambda row, _aside: rows[row].speaker != "b") == -1
+    assert len(playback.starts) == 3
+
+
+def test_playback_after_silence_still_uses_original_indices_and_onset_ties():
+    from zirmeto.meeting_text import reading_turns
+
+    rows = reading_turns(
+        [
+            Word("a", 500, 700, "First"),
+            Word("b", 500, 900, "Second"),
+            Word("c", 0, 150, "Earlier"),
+        ]
+    )
+    assert [rows.playback.at(t) for t in (0, 150, 500, 700, 900)] == [2, -1, 0, 1, -1]
