@@ -256,6 +256,39 @@ def check_live_handoff(window, meeting, sync_snapshot):
     until(lambda: transcript.ready and 0 in page.bound)
 
 
+def check_switch_during_layout(page, meeting):
+    """No frame of a different note may reuse the old text while measuring its replacement."""
+    words = (Word("guest", 200, 500, "Different."),)
+    other = replace(
+        meeting,
+        collection_key="other-meeting",
+        transcript="running",
+        words=words,
+        turns=reading_turns(words),
+        listening_turns=speaker_turns(words),
+    )
+    old_rows = tuple(page.list.rows.values())
+    assert old_rows
+    page.select_meeting(meeting, reset_scroll=True)
+    assert tuple(page.list.rows.values()) == old_rows
+    assert page.list.navigation.request(0)
+    page.select_meeting(other)
+    # Synchronous check before the next layout tick, when the old text could still be painted.
+    assert not page.bound and not page.list.visible_rows and not page.list.word_actions.buttons
+    assert all(row.get_parent() is None for row in old_rows)
+    assert page.list.navigation.pending is None
+    until(lambda: page.list.ready and 0 in page.bound)
+    assert page.bound[0][1].get_text() == "Different."
+    # Even identical turns belong to the newly selected note. Rebuild their actions too.
+    page.select_meeting(replace(other, collection_key="same-words"))
+    assert not page.bound
+    until(lambda: page.list.ready and 0 in page.bound)
+    assert page.bound[0][1].get_text() == "Different."
+    page.select_meeting(meeting)
+    assert not page.bound
+    until(lambda: page.list.ready and len(page.bound) == len(meeting.turns))
+
+
 def check_overlapping_clicks(window, page, meeting):
     words = [
         Word("guest", 200, 500, "Earlier."),
@@ -371,6 +404,7 @@ with tempfile.TemporaryDirectory() as temporary:
     assert page._exact
     until(lambda: page.list.ready and len(page.bound) == 5 and window.player._prerolled)
     with patch.object(window.monitor, "callback"):
+        check_switch_during_layout(page, meeting)
         check_overlapping_clicks(window, page, meeting)
     # D-1162: opening a meeting doesn't put the cursor in Find; the wide window keeps the name column.
     assert not page.find_entry.has_focus() and not page.narrow

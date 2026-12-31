@@ -154,6 +154,17 @@ class ExactTranscript(Gtk.Widget, Gtk.Scrollable):
         self.rows.clear()
         self._retained_rows.clear()
 
+    def clear_meeting(self):
+        """Keep old rows during a rebuild only while reading the same meeting."""
+        self.clear_rows()
+        self.navigation.pending = self._pending_scroll = self._pending_anchor = None
+        self.visible_rows = range(0)
+        self.viewport_ready = False
+        self._active = None
+        self._display_items = ()
+        self.prefix = [0]
+        self.invalidate()
+
     def close(self):
         self._closed = True
         self._cancel_build()

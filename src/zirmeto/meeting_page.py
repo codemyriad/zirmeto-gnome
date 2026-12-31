@@ -748,6 +748,8 @@ class MeetingPage(Adw.NavigationPage):
             self.set_recording_notice(None, 0)
             if self.speakers_dialog and not self.speakers_dialog.closed:
                 self.speakers_dialog.close()
+            if self._exact:
+                self.list.clear_meeting()
         self.update(meeting)
         if changed_key or reset_scroll:
             self._on_extent_changed(self._vadj)
