@@ -223,3 +223,49 @@ def test_open_delivers_many_files_as_one_batch_to_library_window(application_cla
     files = [object(), object()]
     application_class.do_open(app, files, len(files), "")
     assert batches == [tuple(files)]
+
+
+def test_first_scan_is_posted_once_after_paint(application_class, monkeypatch):  # noqa: F811
+    from zirmeto.main import GLib
+
+    posted, signals, detached, actions = [], [], [], []
+    app = SimpleNamespace(
+        _startup_finished=False,
+        _exit_begun=False,
+        _startup_paint_connection=None,
+        _schedule_startup_fallback=lambda _delay: None,
+        _finish_startup=lambda: actions.append("startup"),
+    )
+    bound(app, application_class, "_clear_startup_paint", "_complete_startup_after_paint")
+    monitor = SimpleNamespace(start_first_scan=lambda: actions.append("scan"))
+    clock = SimpleNamespace(
+        connect=lambda name, callback: signals.append((name, callback)) or 7,
+        disconnect=detached.append,
+    )
+    window = SimpleNamespace(monitor=monitor, get_frame_clock=lambda: clock)
+    monkeypatch.setattr(GLib, "idle_add", lambda call, **kw: posted.append(call))
+    app._complete_startup_after_paint(window)
+    app._complete_startup_after_paint(window)
+    assert not posted and not actions
+    [(name, painted)] = signals
+    assert name == "after-paint"
+    painted(clock)
+    assert detached == [7] and not actions
+    for call in posted:
+        call()
+    assert sorted(actions) == ["scan", "startup"]
+
+
+def test_without_a_frame_clock_the_initial_timer_still_owns_the_scan(application_class, monkeypatch):  # noqa: F811
+    from zirmeto.main import GLib
+
+    fallback, posted = [], []
+    app = SimpleNamespace(
+        _startup_finished=False,
+        _exit_begun=False,
+        _startup_paint_connection=None,
+        _schedule_startup_fallback=fallback.append,
+    )
+    monkeypatch.setattr(GLib, "idle_add", lambda call, **kw: posted.append(call))
+    application_class._complete_startup_after_paint(app, SimpleNamespace(get_frame_clock=lambda: None))
+    assert fallback and not posted and app._startup_paint_connection is None

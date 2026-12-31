@@ -1,3 +1,3 @@
 kind: better
 ---
-With many meetings in the Library, their list appears sooner after you start Zirmeto.
+The Library appears sooner after you open Zirmeto, even with many meetings. A waiting transcription can start sooner too.

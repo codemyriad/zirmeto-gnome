@@ -451,3 +451,62 @@ def test_monitor_reuses_a_given_scanner_and_its_caches(tmp_path):
         spin_until(lambda: bool(snapshots))
     finally:
         monitor.close()
+
+
+def test_first_paint_dispatches_only_the_initial_full_scan(tmp_path, monkeypatch):
+    from concurrent.futures import Future
+
+    monitor = LibraryMonitor(lambda _snapshot: None, tmp_path)
+    timers, removed, scans = [], [], []
+
+    def schedule(_delay, callback):
+        timers.append(callback)
+        return len(timers)
+
+    def submit(_run, _activity, changed, *_watches):
+        scans.append(changed)
+        return Future()
+
+    monkeypatch.setattr(GLib, "timeout_add", schedule)
+    monkeypatch.setattr(GLib, "source_remove", removed.append)
+    monkeypatch.setattr(monitor._executor, "submit", submit)
+    try:
+        monitor.refresh({tmp_path / "meeting"})
+        assert monitor.start_first_scan() == GLib.SOURCE_REMOVE
+        assert not scans and not removed
+
+        monitor.refresh()
+        assert removed == [1]
+        assert monitor.start_first_scan() == GLib.SOURCE_REMOVE
+        assert removed == [1, 2] and scans == [None]
+
+        # A later file change must keep its timer, even if the paint callback
+        # was already queued when the first scan started.
+        monitor.refresh()
+        monitor.start_first_scan()
+        assert removed == [1, 2] and not monitor._ready
+        assert timers[-1]() == GLib.SOURCE_REMOVE
+        assert monitor._ready and scans == [None]
+    finally:
+        monitor.close()
+
+
+def test_first_paint_loses_to_an_immediate_refresh_or_close(tmp_path, monkeypatch):
+    from concurrent.futures import Future
+
+    monitor = LibraryMonitor(lambda _snapshot: None, tmp_path)
+    submitted = []
+    monkeypatch.setattr(monitor._executor, "submit", lambda *args: submitted.append(args) or Future())
+    try:
+        monitor.refresh()
+        monitor.refresh_now()
+        monitor.start_first_scan()
+        assert len(submitted) == 1 and not monitor._ready
+    finally:
+        monitor.close()
+
+    closed = LibraryMonitor(lambda _snapshot: None, tmp_path)
+    closed.refresh()
+    closed.close()
+    assert closed.start_first_scan() == GLib.SOURCE_REMOVE
+    assert closed._future is None

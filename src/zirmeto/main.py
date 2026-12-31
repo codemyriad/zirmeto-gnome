@@ -488,6 +488,8 @@ class ZirmetoApplication(Adw.Application):
         def painted(_clock):
             self._clear_startup_paint()
             GLib.idle_add(self._finish_startup, priority=GLib.PRIORITY_LOW)
+            # Let already posted changes to the Library location run first.
+            GLib.idle_add(window.monitor.start_first_scan)
 
         self._startup_paint_connection = (clock, clock.connect("after-paint", painted))
 
