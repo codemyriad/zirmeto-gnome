@@ -1,11 +1,15 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Nonblocking, no-follow regular-file reads and disposable stat-keyed caches."""
 
+import io
 import os
 import stat
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
+
+# The native Opus reader checks up to 64 KiB of short pages per call to peek().
+_OPUS_BUFFER = 64 * 1024
 
 
 def basename(name):
@@ -20,7 +24,7 @@ def key(info):
 
 
 @contextmanager
-def regular(directory_fd, name):
+def regular(directory_fd, name, *, opus=False):
     descriptor = os.open(
         basename(name), os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory_fd
     )
@@ -28,7 +32,10 @@ def regular(directory_fd, name):
         info = os.fstat(descriptor)
         if not stat.S_ISREG(info.st_mode):
             raise ValueError("not-a-regular-file")
-        with os.fdopen(descriptor, "rb", closefd=False) as stream:
+        buffering = -1
+        if opus and info.st_size >= _OPUS_BUFFER and max(io.DEFAULT_BUFFER_SIZE, info.st_blksize) < _OPUS_BUFFER:
+            buffering = _OPUS_BUFFER
+        with os.fdopen(descriptor, "rb", buffering=buffering, closefd=False) as stream:
             yield stream, info
     finally:
         os.close(descriptor)
@@ -54,7 +61,7 @@ class FileCache:
         if cached and cached[0] == key(info):
             value = cached[1]
         else:
-            with regular(directory_fd, path.name) as (stream, actual):
+            with regular(directory_fd, path.name, opus=kind in ("opus", "published-opus")) as (stream, actual):
                 try:
                     value = loader(stream, actual)
                 except ValueError as error:
