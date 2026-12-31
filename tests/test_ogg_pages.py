@@ -162,3 +162,30 @@ def test_large_file_buffers_still_bound_the_native_batch(compiled_helper, monkey
         assert pages == 65536 // len(page(0))
         assert samples == pages * portable.packet_samples(FRAME)
         assert stream.tell() == pages * len(page(0))
+
+
+def test_page_crc_keeps_the_high_sequence_bytes_and_the_lace(compiled_helper, monkeypatch):
+    from hashlib import sha256
+
+    monkeypatch.setattr(spectro_native, "helper", lambda: compiled_helper)
+    native = spectro_native.packet_pages.__wrapped__(portable.TOC_SAMPLES)
+    assert native is not None
+    serial, sequence = 0x92A6E5B4, 0xADF036C5
+    for length in range(1, 255):
+        packet = FRAME + bytes(range(length - 1))
+        data = page(sequence, packet, serial, granule=0x0123456789ABCDEF)
+        with io.BufferedReader(io.BytesIO(data)) as stream:
+            assert native(stream, serial, sequence, sha256()) == (1, portable.packet_samples(packet))
+            assert stream.tell() == len(data)
+
+
+@pytest.mark.parametrize("size", [1, 7, 8, 9, 254])
+def test_one_changed_byte_leaves_the_page_for_the_full_reader(size, batches):
+    data = page(12, FRAME + bytes(range(size - 1)), granule=0x0123456789ABCDEF)
+    for offset in range(len(data)):
+        changed = bytearray(data)
+        changed[offset] ^= 0x80
+        blob = PREFIX + changed + END
+        batches.clear()
+        assert result(blob, 4096) == result(blob)
+        assert batches[0] == 9
