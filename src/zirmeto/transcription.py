@@ -2634,7 +2634,8 @@ class TranscriptionQueue:
             with mutation(directory):
                 self._check_open()
                 # End facts or other metadata may have arrived while this job ran.
-                details = writing_details(read_metadata(directory).get("recordingDetails", {}), facts)
+                at_save = read_metadata(directory)
+                details = writing_details(at_save.get("recordingDetails", {}), facts)
                 update_progress_metadata(
                     directory,
                     speakers,
@@ -2668,7 +2669,7 @@ class TranscriptionQueue:
         _discard_recognition_cache(directory)
         self.changed(directory)
         self.completed(tag)
-        self._draft_title(directory)
+        self._draft_title(meeting, at_save)
         try:
             self.transcribed(directory)
         except Exception:
@@ -2691,13 +2692,18 @@ class TranscriptionQueue:
             self.client = self.client_model = None
         client.close()
 
-    def _draft_title(self, directory):
+    def _draft_title(self, meeting, at_save):
         """D-1532: name an untitled meeting before any optional summary work. Never fails the transcript."""
-        from .draft_titles import draft
-
         try:
-            if draft(directory, self._check_open):
-                self.changed(directory)
+            from .draft_titles import draft
+            from .summary_service import title_allowed
+
+            # At the save we already have the capture name and the latest title. Avoid a full
+            # meeting scan for a title we cannot replace. draft() still rechecks under lock.
+            if at_save["title"] is not None or not title_allowed(meeting, at_save):
+                return
+            if draft(meeting.directory, self._check_open):
+                self.changed(meeting.directory)
         except CancelledError:
             pass  # Closing, Trash or Stop. The transcript is already saved.
         except Exception:

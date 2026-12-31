@@ -439,14 +439,59 @@ def test_title_only_model_refines_a_topic_from_the_middle_of_a_long_meeting(unti
     assert (saved["title"], saved["titleGeneration"]) == ("Solar panel inverter", "refined")
 
 
-@pytest.mark.parametrize("broken", [False, True])
-def test_queue_titles_the_meeting_before_optional_work(untitled, tmp_path, monkeypatch, broken):
+@pytest.mark.parametrize(
+    "case, title, reads",
+    [
+        ("untitled", "solar panel", 1),
+        ("no metadata yet", "solar panel", 1),
+        ("capture name", None, 0),
+        ("broken", None, 1),
+        ("unavailable", None, 0),
+        ("named", "My meeting", 0),
+        ("draft", "Old topics", 0),
+        ("received", None, 0),
+        ("renamed during speech", "My new name", 0),
+        ("renamed after saving", "My new name", 1),
+        ("cleared after saving", None, 0),
+    ],
+)
+def test_queue_titles_the_meeting_before_optional_work(untitled, tmp_path, monkeypatch, case, title, reads):
+    from test_library import received
+
     no_models(monkeypatch)
-    directory = untitled("", transcript=dict(status="none", reference=None))
-    (directory / "transcript.json").unlink()
-    if broken:
+    if case == "received":
+        directory = received(tmp_path, "002-plain-audio.opus")
+    else:
+        stored = {}
+        if case in ("named", "cleared after saving"):
+            stored = dict(title="My meeting", titleSource="user")
+        elif case == "draft":
+            stored = dict(title="Old topics", titleSource="meeting-window", titleGeneration="instant")
+        directory = untitled("", transcript=dict(status="none", reference=None), **stored)
+        (directory / "transcript.json").unlink()
+        if case == "no metadata yet":
+            (directory / "meeting.json").unlink()
+        if case == "capture name":
+            session = directory / "session.json"
+            session.write_text(json.dumps(dict(json.loads(session.read_text()), title="My call")))
+    if case == "broken":
         monkeypatch.setattr(draft_titles, "topics", lambda *_: 1 / 0)
-    finished, seen = threading.Event(), []
+    if case == "unavailable":
+        monkeypatch.delattr(summary_service, "title_allowed")
+    finished, seen, loads = threading.Event(), [], []
+    load = summary_service.load
+
+    def observe(path):
+        loads.append(path)
+        return load(path)
+
+    monkeypatch.setattr(summary_service, "load", observe)
+
+    def completed(_tag):
+        if case == "renamed after saving":
+            rename_meeting(directory, "My new name")
+        if case == "cleared after saving":
+            rename_meeting(directory, "")
 
     class Client:
         def __init__(self, *_args, **_kwargs):
@@ -464,6 +509,8 @@ def test_queue_titles_the_meeting_before_optional_work(untitled, tmp_path, monke
             notify(
                 dict(type="progress", trackId=tracks[0]["id"], trackOrder=0, language="en", etaMinutes=0, words=words)
             )
+            if case == "renamed during speech":
+                rename_meeting(directory, "My new name")
             return dict(diagnostics=[])
 
     queue = TranscriptionQueue(
@@ -471,6 +518,7 @@ def test_queue_titles_the_meeting_before_optional_work(untitled, tmp_path, monke
         lambda _: finished.set(),
         client_factory=Client,
         bundle=tmp_path,
+        completed=completed,
         transcribed=lambda path: seen.append(read_metadata(path)["title"]),
     )
     try:
@@ -478,9 +526,13 @@ def test_queue_titles_the_meeting_before_optional_work(untitled, tmp_path, monke
         assert finished.wait(30)
     finally:
         queue.close()
-    title = None if broken else "solar panel"
+    assert loads == [directory] * reads
     assert seen == [title]
     saved = read_metadata(directory)
+    if case == "draft":
+        assert saved["titleGeneration"] == "instant"
+    if case == "received":
+        assert saved["received"]["originalName"] == "original.opus"
     assert saved["title"] == title and saved["transcript"]["status"] == "done" and saved["error"] is None
 
 
