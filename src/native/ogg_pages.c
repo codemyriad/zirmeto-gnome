@@ -39,6 +39,14 @@ static uint32_t page_crc(const unsigned char *page, size_t length, uint32_t tabl
     return sum;
 }
 
+/* A single nonempty lace below 255 encodes the whole packet. */
+static void short_packet(unsigned char *out, const unsigned char *data, size_t size) {
+    out[0] = 'A';
+    out[1] = (unsigned char)size;
+    memset(out + 2, 0, 7);
+    memcpy(out + 9, data, size);
+}
+
 /* durations is the reader's 256-entry TOC table. Zero means to ask the
  * full parser. totals receives output bytes, pages (= packets) and samples. */
 size_t zirmeto_packet_pages_v1(const unsigned char *src, size_t length,
@@ -71,10 +79,7 @@ size_t zirmeto_packet_pages_v1(const unsigned char *src, size_t length,
             9 + size > capacity - written || !durations[p[28]]) break;
         if (page_crc(p, 28 + size, table) != little32(p + 22)) break;
         /* exact-opus-audio-v1 uses A, the uint64 little-endian length and the packet. */
-        out[written] = 'A';
-        out[written + 1] = (unsigned char)size;
-        memset(out + written + 2, 0, 7);
-        memcpy(out + written + 9, p + 28, size);
+        short_packet(out + written, p + 28, size);
         written += 9 + size;
         samples += durations[p[28]];
         pages++;
@@ -85,4 +90,26 @@ size_t zirmeto_packet_pages_v1(const unsigned char *src, size_t length,
     totals[1] = pages;
     totals[2] = samples;
     return read;
+}
+
+/* One already verified page containing many whole packets. Leave continuations,
+ * empty packets and durations that need more than the first byte to the reader.
+ * Return the number of samples, or zero to ignore the output and use Python. */
+size_t zirmeto_packet_group_v1(const unsigned char *sizes, size_t count,
+                               const unsigned char *payload, size_t length,
+                               const uint16_t durations[256], unsigned char *out, size_t capacity) {
+    if (!sizes || !payload || !durations || !out || count > 255 ||
+        length > 254 * count || capacity < length + 9 * count) return 0;
+    size_t read = 0, written = 0, samples = 0;
+    for (size_t i = 0; i < count; ++i) {
+        size_t size = sizes[i];
+        if (!size || size == 255 || size > length - read) return 0;
+        uint16_t duration = durations[payload[read]];
+        if (!duration) return 0;
+        short_packet(out + written, payload + read, size);
+        read += size;
+        written += 9 + size;
+        samples += duration;
+    }
+    return read == length ? samples : 0;
 }
