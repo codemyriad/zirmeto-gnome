@@ -3745,10 +3745,10 @@ def test_moved_meeting_pre_preparer_trash_and_stop_match_via_owned(tmp_path, mon
     orig_mark_queued = queue._mark_queued
     gate = dict(entered=threading.Event(), release=threading.Event())
 
-    def held_mark_queued(directory, resume):
+    def held_mark_queued(directory, resume, only_if_queued=False):
         gate["entered"].set()
         durable(gate["release"], "Preparer gate was not released")
-        return orig_mark_queued(directory, resume)
+        return orig_mark_queued(directory, resume, only_if_queued)
 
     monkeypatch.setattr(queue, "_mark_queued", held_mark_queued)
 
@@ -4747,11 +4747,11 @@ def test_stop_queued_meeting_cancellation_does_not_call_path_resolve_on_gtk_thre
     release_prep = threading.Event()
     orig_mark_queued = queue._mark_queued
 
-    def gated_mark_queued(directory, resume):
+    def gated_mark_queued(directory, resume, only_if_queued=False):
         if directory == session_a.directory.absolute():
             prep_entered.set()
             durable(release_prep, "Preparer gate was not released")
-        return orig_mark_queued(directory, resume)
+        return orig_mark_queued(directory, resume, only_if_queued)
 
     monkeypatch.setattr(queue, "_mark_queued", gated_mark_queued)
 
@@ -4811,10 +4811,10 @@ def test_progress_for_canonical_path_does_not_call_path_resolve_on_gtk_thread(tm
     release_prep = threading.Event()
     orig_mark_queued = queue._mark_queued
 
-    def gated_mark_queued(directory, resume):
+    def gated_mark_queued(directory, resume, only_if_queued=False):
         prep_entered.set()
         durable(release_prep, "Preparer gate was not released")
-        return orig_mark_queued(directory, resume)
+        return orig_mark_queued(directory, resume, only_if_queued)
 
     monkeypatch.setattr(queue, "_mark_queued", gated_mark_queued)
 

@@ -373,6 +373,33 @@ def test_published_queued_work_starts_when_saving_clears_even_if_file_was_seen(a
     assert not calls, "Stable saved scans must not repeatedly enqueue the same work"
 
 
+@pytest.mark.parametrize("ready", [True, False])
+@pytest.mark.parametrize("status", ["queued", "running"])
+def test_only_scanned_work_requires_an_unfinished_status(application_class, tmp_path, ready, status):
+    directory = tmp_path / "meeting"
+    calls = []
+
+    def enqueue(path, *, resume, only_if_queued=False):
+        calls.append((path, resume, only_if_queued))
+        return False
+
+    app = SimpleNamespace(
+        _quitting=False,
+        _capture_exiting=False,
+        meeting_trash=SimpleNamespace(hides=lambda _p: False, waits=lambda _p: False),
+        transcription_stopping=lambda _p: False,
+        speech_models=object(),
+        _speech_model_ready=lambda: ready,
+        _ensure_transcriber=lambda: None,
+        transcriber=SimpleNamespace(enqueue=enqueue),
+    )
+    application_class.write_down(app, SimpleNamespace(directory=directory, transcript=status), resume=True)
+    assert calls == [(directory, True, True)]
+    calls.clear()
+    application_class.write_down(app, directory, resume=True)
+    assert calls == ([(directory, True, False)] if ready else [])
+
+
 def test_both_library_refresh_paths_keep_recovery_and_stopping_activity(application_class):
     from zirmeto.library_window import LibraryWindow
 

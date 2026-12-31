@@ -232,7 +232,12 @@ def test_write_down_resume_without_ready_model_acquires_suspend_inhibit(gtk_and_
     _glib, Gtk, app_cls, _dialog_cls = gtk_and_app
     app = _fake_app(app_cls, inhibit_cookies=[41])
     app.speech_models = SimpleNamespace(ready=lambda: False, close=lambda: None)
-    queue = SimpleNamespace(enqueue=lambda _d, resume=False: True, stopping_meeting=lambda _p: False)
+
+    def enqueue(_directory, *, resume, only_if_queued):
+        assert resume and only_if_queued
+        return True
+
+    queue = SimpleNamespace(enqueue=enqueue, stopping_meeting=lambda _p: False)
     app.transcriber = queue
     app._ensure_transcriber = lambda: queue
 

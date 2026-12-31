@@ -707,7 +707,9 @@ class TranscriptionQueue:
         self.style_preference = style_preference
         self._queued_styles = {}
         self.pending = set()
-        self._resume_pending = set()
+        # Requests arriving during preparation share one retry, with the union of
+        # their permissions to resume saved work and start fresh work.
+        self._resume_pending: dict[Path, tuple[bool, bool]] = {}
         self._voice_reruns = {}
         self.voice_pending = set()
         self._background_voices = {}
@@ -1546,14 +1548,18 @@ class TranscriptionQueue:
                     return True
             return False
 
-    def enqueue(self, directory, *, resume=False):
+    def enqueue(self, directory, *, resume=False, only_if_queued=False):
+        """Resume from a Library snapshot only while that intent is still saved."""
+        resume = resume or only_if_queued
         directory = Path(directory).absolute()
         with self.lock:
             if self.closed or directory in self._cancelled_meetings or directory in self._stopping_meetings:
                 return False
             if directory in self.pending:
-                if resume and directory not in self._job_futures:
-                    self._resume_pending.add(directory)
+                if directory not in self._job_futures:
+                    # An explicit request or recorder handoff survives a stale scan.
+                    retry_resume, retry_only_queued = self._resume_pending.get(directory, (False, True))
+                    self._resume_pending[directory] = (retry_resume or resume, retry_only_queued and only_if_queued)
                 return False
             self._queued_styles[directory] = self.style_preference()
             self.pending.add(directory)
@@ -1562,7 +1568,7 @@ class TranscriptionQueue:
             )
             if self._active_directory in self._background_voices and self.client:
                 self.client.cancel()
-            future = self.preparer.submit(self._mark_queued, directory, resume)
+            future = self.preparer.submit(self._mark_queued, directory, resume, only_if_queued)
             self._prepare_futures[directory] = future
         future.add_done_callback(lambda f: self._prepared(directory, f))
         return True
@@ -1589,12 +1595,12 @@ class TranscriptionQueue:
             raise ValueError("Transcription may only write inside the configured Library")
         return canonical
 
-    def _mark_queued(self, directory, resume):
+    def _mark_queued(self, directory, resume, only_if_queued=False):
         with self._job_scope(directory), transaction(directory):
             self._check_open()
             canonical = self._owned(directory)
             with mutation(canonical):
-                return self._mark_queued_locked(directory, canonical, resume)
+                return self._mark_queued_locked(directory, canonical, resume, only_if_queued)
 
     def _record_job_alias(self, token: Path, destination: Path) -> None:
         extra = frozenset((Path(destination).absolute(), self._canonical_follow_dir(destination)))
@@ -1643,9 +1649,18 @@ class TranscriptionQueue:
         total_seconds = uncached_seconds * asr_factor + extra_seconds
         return math.ceil(total_seconds / 60) if total_seconds > 0 else 0
 
-    def _mark_queued_locked(self, raw_directory, canonical, resume):
+    def _mark_queued_locked(self, raw_directory, canonical, resume, only_if_queued=False):
         self._check_open()
         self._record_job_alias(raw_directory, canonical)
+        if only_if_queued:
+            # The scanner may have read this meeting before Stop, a failure or
+            # completion without speech. None of those authorizes a fresh job.
+            metadata = read_metadata(canonical)
+            if metadata["transcript"]["status"] not in ("queued", "running"):
+                return None
+            meeting = LibraryScanner.for_meeting(canonical).scan_meeting(canonical)
+            if meeting is None or meeting.lifecycle != "saved" or meeting.transcript not in ("queued", "running"):
+                return None
         dir_aliases = frozenset((raw_directory, canonical))
         with self.lock:
             if (initial := self._progress.get(raw_directory)) is not None:
@@ -1653,8 +1668,9 @@ class TranscriptionQueue:
             if not self._any_alias_in(dir_aliases, self._follow_aliases):
                 self._yield_follower_to_new_job_locked()
         directory = canonical
-        meeting = _current_meeting(canonical)
-        metadata = read_metadata(directory)
+        if not only_if_queued:
+            meeting = _current_meeting(canonical)
+            metadata = read_metadata(directory)
         if (
             not meeting.metadata_editable
             or not meeting.has_audio
@@ -1788,8 +1804,8 @@ class TranscriptionQueue:
                         and directory not in self._stopping_meetings
                     )
                     if can_resume and directory in self._resume_pending:
-                        self._resume_pending.discard(directory)
-                        retry = self.preparer.submit(self._mark_queued, directory, True)
+                        resume, only_if_queued = self._resume_pending.pop(directory)
+                        retry = self.preparer.submit(self._mark_queued, directory, resume, only_if_queued)
                         self._prepare_futures[directory] = retry
                     else:
                         retired = self._retire_locked(
@@ -1806,7 +1822,7 @@ class TranscriptionQueue:
                 self.changed(directory)
                 retired = False
                 with self.lock:
-                    self._resume_pending.discard(directory)
+                    self._resume_pending.pop(directory, None)
                     if (
                         not self.closed
                         and directory not in self._cancelled_meetings
@@ -1828,7 +1844,7 @@ class TranscriptionQueue:
             return False
         self.pending.remove(directory)
         self._queued_styles.pop(directory, None)
-        self._resume_pending.discard(directory)
+        self._resume_pending.pop(directory, None)
         self._prepare_futures.pop(directory, None)
         self._job_futures.pop(directory, None)
         aliases = self._job_aliases.pop(directory, ())
@@ -2911,7 +2927,7 @@ class TranscriptionQueue:
                     self._expand_job_aliases_locked(dir_aliases)
                     for alias in dir_aliases:
                         self._cancelled_meetings.add(alias)
-                        self._resume_pending.discard(alias)
+                        self._resume_pending.pop(alias, None)
                         self._progress.pop(alias, None)
                     snap_follow, snap_warm = self._follow_directory, self._warm_directory
                     candidates = [directory, *self.pending, *self.voice_pending]
@@ -2994,7 +3010,7 @@ class TranscriptionQueue:
                 stop_aliases.update(self._warm_aliases)
             for alias in stop_aliases:
                 self._stopping_meetings.add(alias)
-                self._resume_pending.discard(alias)
+                self._resume_pending.pop(alias, None)
             futures = [
                 mapping.get(alias) for mapping in (self._prepare_futures, self._job_futures) for alias in stop_aliases
             ]
@@ -3034,7 +3050,7 @@ class TranscriptionQueue:
                     self._expand_job_aliases_locked(dir_aliases)
                     for alias in dir_aliases:
                         self._stopping_meetings.add(alias)
-                        self._resume_pending.discard(alias)
+                        self._resume_pending.pop(alias, None)
                     snap_follow, snap_warm = self._follow_directory, self._warm_directory
                     candidates = [directory, *self.pending]
                     if self._active_directory is not None:
