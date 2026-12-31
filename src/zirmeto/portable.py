@@ -786,7 +786,8 @@ def ogg_crc(data: bytes) -> int:
     and the output word turns one into the other, at C speed.
     """
     raw = zlib.crc32(data.translate(_BITREV), 0xFFFFFFFF) ^ 0xFFFFFFFF
-    return int(f"{raw:032b}"[::-1], 2)
+    # Reverse the four bytes and the bits of each byte without formatting a bit string.
+    return int.from_bytes(raw.to_bytes(4, "big").translate(_BITREV), "little")
 
 
 def packet_samples(packet: bytes) -> int:
@@ -825,8 +826,16 @@ def _packet_prefix(size: int) -> bytes:
     return b"A" + struct.pack("<Q", size)
 
 
+# A lacing value below 255 encodes a whole packet when the page has no continuations.
+_SHORT_PREFIXES = tuple(_packet_prefix(size) for size in range(255))
+
+
 def _whole_packets(lacing: bytes, payload: bytes) -> tuple[bytes, int, int]:
     """Digest input, samples and number of the audio packets of a page that only holds whole ones."""
+    # Some writers put each 20 ms packet on its own page. Avoid making lists for it.
+    if len(lacing) == 1:
+        samples = (payload and _TOC_SAMPLES[payload[0]]) or packet_samples(payload)
+        return _SHORT_PREFIXES[lacing[0]] + payload, samples, 1
     sizes: bytes | list[int] = lacing
     if 255 in lacing:
         sizes, size = [], 0
@@ -835,12 +844,15 @@ def _whole_packets(lacing: bytes, payload: bytes) -> tuple[bytes, int, int]:
             if n != 255:
                 sizes.append(size)
                 size = 0
+        prefixes = map(_packet_prefix, sizes)
+    else:
+        prefixes = [_SHORT_PREFIXES[n] for n in lacing]
     end = 0
     packets = [payload[end : (end := end + size)] for size in sizes]
     # In packet order, so that the first bad packet names the error.
     samples = [(packet and _TOC_SAMPLES[packet[0]]) or packet_samples(packet) for packet in packets]
     parts = [b""] * (2 * len(packets))
-    parts[::2] = map(_packet_prefix, sizes)
+    parts[::2] = prefixes
     parts[1::2] = packets
     return b"".join(parts), sum(samples), len(packets)
 
@@ -864,12 +876,11 @@ def compute_audio_digest(stream: BinaryIO, cancelled=lambda: False) -> dict[str,
         flags, granule, page_serial, seq, crc = struct.unpack_from("<BQIII", header, 5)
         nsegs = header[26]
         lacing = stream.read(nsegs)
-        payload = stream.read(sum(lacing))
-        if len(lacing) != nsegs or len(payload) != sum(lacing):
+        size = sum(lacing)
+        payload = stream.read(size)
+        if len(lacing) != nsegs or len(payload) != size:
             raise ValueError("truncated Ogg page")
-        page = bytearray(header)
-        page[22:26] = b"\0\0\0\0"
-        if ogg_crc(bytes(page) + lacing + payload) != crc:
+        if ogg_crc(header[:22] + b"\0\0\0\0" + header[26:] + lacing + payload) != crc:
             raise ValueError(f"Ogg CRC mismatch on page {seq}")
         if serial is None:
             serial = page_serial
