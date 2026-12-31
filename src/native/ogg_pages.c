@@ -10,12 +10,32 @@ static uint32_t little32(const unsigned char *p) {
     return p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
 }
 
-static uint32_t page_crc(const unsigned char *page, size_t length, const uint32_t *table) {
+/* Ogg uses the non-reflected order, with no final XOR. Read the next
+ * four bytes in that order, including on unaligned addresses. */
+static uint32_t big32(const unsigned char *p) {
+    return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) | p[3];
+}
+
+static uint32_t four(uint32_t value, uint32_t table[][256]) {
+    return table[3][value >> 24] ^ table[2][(value >> 16) & 255] ^
+           table[1][(value >> 8) & 255] ^ table[0][value & 255];
+}
+
+static uint32_t page_crc(const unsigned char *page, size_t length, uint32_t table[8][256]) {
+    /* The caller has checked that the page has one lace and at least 29 bytes.
+     * Process its 28-byte header and lace with the stored CRC (22..25) zeroed. */
     uint32_t sum = 0;
-    for (size_t i = 0; i < length; ++i) {
-        unsigned char byte = (i >= 22 && i < 26) ? 0 : page[i];
-        sum = (sum << 8) ^ table[(sum >> 24) ^ byte];
-    }
+    for (size_t i = 0; i < 16; i += 8)
+        sum = four(sum ^ big32(page + i), table + 4) ^ four(big32(page + i + 4), table);
+    sum = four(sum ^ big32(page + 16), table);
+    sum = four(sum ^ (big32(page + 20) & UINT32_C(0xffff0000)), table);
+    sum = four(sum ^ (big32(page + 24) & UINT32_C(0x0000ffff)), table);
+
+    size_t i = 28;
+    for (; i + 8 <= length; i += 8)
+        sum = four(sum ^ big32(page + i), table + 4) ^ four(big32(page + i + 4), table);
+    for (; i < length; ++i)
+        sum = (sum << 8) ^ table[0][(sum >> 24) ^ page[i]];
     return sum;
 }
 
@@ -25,13 +45,20 @@ size_t zirmeto_packet_pages_v1(const unsigned char *src, size_t length,
                                uint32_t serial, uint32_t seq, const uint16_t durations[256],
                                unsigned char *out, size_t capacity, size_t totals[3]) {
     if (!src || !durations || !out || !totals || length > 65536) return 0;
-    /* Same Ogg CRC as portable.ogg_crc: no reflection or final XOR. */
-    uint32_t table[256];
+    /* Row zero is the usual Ogg CRC byte table. Each following row
+     * includes one more zero byte, for a byte further back in a word. */
+    uint32_t table[8][256];
     for (uint32_t i = 0; i < 256; ++i) {
         uint32_t v = i << 24;
         for (int j = 0; j < 8; ++j)
             v = (v << 1) ^ ((v >> 31) ? UINT32_C(0x04c11db7) : 0);
-        table[i] = v;
+        table[0][i] = v;
+    }
+    for (size_t j = 1; j < 8; ++j) {
+        for (size_t i = 0; i < 256; ++i) {
+            uint32_t v = table[j - 1][i];
+            table[j][i] = (v << 8) ^ table[0][v >> 24];
+        }
     }
     size_t read = 0, written = 0, pages = 0, samples = 0;
     while (length - read >= 29 && seq != UINT32_MAX) {
