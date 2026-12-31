@@ -128,5 +128,7 @@ def test_ogg_crc_matches_reference():
                 crc = ((crc << 1) ^ 0x04C11DB7) & 0xFFFFFFFF if crc & 0x80000000 else (crc << 1) & 0xFFFFFFFF
         return crc
 
-    for sample in (b"", b"OggS", bytes(range(256)) * 3):
-        assert portable.ogg_crc(sample) == slow(sample)
+    for sample in (b"", b"OggS", bytes(range(256)) * 3, bytes(range(255)) * 255):
+        expected = slow(sample)
+        assert portable.ogg_crc(sample) == expected
+        assert portable.ogg_crc(bytearray(sample)) == expected

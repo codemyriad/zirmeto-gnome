@@ -78,6 +78,22 @@ def test_every_toc_byte():
     check(packets, *(whole(packet) for packet in packets))
 
 
+def test_single_segment_prefixes_match_the_format():
+    packets = [FRAME + bytes([n]) * (n - 1) for n in range(1, 255)]
+    check(packets, whole(*packets))
+    check(packets, *(whole(packet) for packet in packets))
+    # One additional byte requires another segment, including a zero-length end segment for 255.
+    check(packets[-1:] + SIZES[3:5], whole(packets[-1], *SIZES[3:5]))
+
+
+def test_single_packet_page_checks_integrity_before_looking_at_the_toc():
+    data = ogg(whole(FRAME)).getvalue()
+    with pytest.raises(ValueError, match="Ogg CRC mismatch on page 2"):
+        portable.compute_audio_digest(io.BytesIO(data[:-1] + b"\x7b"))
+    with pytest.raises(ValueError, match="truncated Ogg page"):
+        portable.compute_audio_digest(io.BytesIO(data[:-1]))
+
+
 def test_audio_on_the_page_of_the_tags():
     data = _page(7, 0, 2, 0, *whole(HEAD)) + _page(7, 1, 4, 1 << 40, *whole(TAGS, *SIZES))
     assert portable.compute_audio_digest(io.BytesIO(data))["sha256"] == expected(SIZES)[0]
@@ -89,6 +105,10 @@ EMPTY, NO_COUNT, NO_FRAMES, TOO_LONG = b"", b"\x7b", b"\x7b\0", b"\x7b\x07"
 @pytest.mark.parametrize(
     "packets, message",
     [
+        ([EMPTY], "empty Opus packet"),
+        ([NO_COUNT], "has no frame count"),
+        ([NO_FRAMES], "declares zero frames"),
+        ([TOO_LONG], "longer than 120 ms"),
         ([FRAME, EMPTY], "empty Opus packet"),
         ([EMPTY, FRAME], "empty Opus packet"),
         ([FRAME, NO_COUNT, EMPTY], "has no frame count"),
@@ -127,9 +147,10 @@ def test_a_page_of_whole_packets_is_hashed_at_once(monkeypatch):
     assert len(updates) == 12  # OpusHead, ten pages, the totals
 
 
-def test_cancel_is_asked_before_every_page():
+@pytest.mark.parametrize("page", [whole(FRAME), whole(FRAME, FRAME)])
+def test_cancel_is_asked_before_every_page(page):
     asked = []
-    stream = ogg(*[whole(FRAME, FRAME)] * 5)
+    stream = ogg(*[page] * 5)
     portable.compute_audio_digest(stream, lambda: asked.append(stream.tell()))
     assert len(asked) == 8  # two headers, five pages, the end
     with pytest.raises(InterruptedError):
