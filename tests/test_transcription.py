@@ -680,6 +680,25 @@ def test_abandoning_a_job_waiting_for_publication_drops_only_its_live_words(tmp_
         queue.close()
 
 
+def _set_status_during_scan(directory, final):
+    from zirmeto.transcription import REFERENCE
+
+    status = final.split("-", 1)[0]
+    if status == "done":
+        items = [dict(speaker="mic", startMs=0, endMs=162, text="Saved")] if final == "done-words" else []
+        (directory / "transcript.json").write_text(
+            json.dumps(dict(format="cassini.words.v1", language="und", complete=True, items=items))
+        )
+    reference = REFERENCE if status in ("done", "queued", "running") else None
+    write_metadata(
+        directory,
+        revision=1,
+        transcript=dict(status=status, reference=reference),
+        error=dict(id="transcribe-failed", action="Try again") if status == "failed" else None,
+    )
+    return status
+
+
 @pytest.mark.parametrize("final", ["none", "failed", "done-empty", "done-words", "queued", "running"])
 def test_a_scan_can_resume_only_work_that_is_still_queued_or_running(tmp_path, final):
     from test_library import fingerprint
@@ -697,19 +716,7 @@ def test_a_scan_can_resume_only_work_that_is_still_queued_or_running(tmp_path, f
         # The scan saw queued work. Let a newer status win before preparation gets the lock.
         barrier = queue.preparer.submit(durable, release, "The status change did not finish")
         assert queue.enqueue(directory, only_if_queued=True)
-        status = final.split("-", 1)[0]
-        if status == "done":
-            items = [dict(speaker="mic", startMs=0, endMs=162, text="Saved")] if final == "done-words" else []
-            (directory / "transcript.json").write_text(
-                json.dumps(dict(format="cassini.words.v1", language="und", complete=True, items=items))
-            )
-        reference = REFERENCE if status in ("done", "queued", "running") else None
-        write_metadata(
-            directory,
-            revision=1,
-            transcript=dict(status=status, reference=reference),
-            error=dict(id="transcribe-failed", action="Try again") if status == "failed" else None,
-        )
+        status = _set_status_during_scan(directory, final)
         before = fingerprint(directory)
         release.set()
         barrier.result(timeout=DURABLE_BOUND)
@@ -746,6 +753,59 @@ def test_retry_keeps_a_scans_status_check_but_never_cancels_a_recorders_handoff(
         assert started == ([] if all(scans) else [directory])
         assert read_metadata(directory)["transcript"]["status"] == ("none" if all(scans) else "queued")
         assert not queue.pending and not queue._resume_pending
+    finally:
+        release.set()
+        queue.close()
+
+
+@pytest.mark.parametrize("final", ["none", "failed", "done-empty", "done-words", "queued", "running"])
+@pytest.mark.parametrize("requests", [("fresh",), ("fresh", "scan"), ("scan", "fresh"), ("fresh", "fresh")])
+def test_an_explicit_request_during_a_scan_is_not_lost_or_started_twice(tmp_path, final, requests):
+    from zirmeto.transcription import REFERENCE
+
+    directory = capture(tmp_path).directory
+    write_metadata(directory, transcript=dict(status="queued", reference=REFERENCE))
+    finished = Finished()
+    release = threading.Event()
+    started = []
+    queue = TranscriptionQueue(lambda _: None, finished, root=tmp_path, bundle=tmp_path)
+    queue._job = lambda path, *_: started.append(path)
+    try:
+        barrier = queue.preparer.submit(durable, release, "The pending request did not arrive")
+        assert queue.enqueue(directory, only_if_queued=True)
+        _set_status_during_scan(directory, final)
+        for request in requests:
+            assert not queue.enqueue(directory, only_if_queued=request == "scan")
+        release.set()
+        barrier.result(timeout=DURABLE_BOUND)
+        finished.wait(1, exactly=True)
+        assert started == ([] if final == "done-words" else [directory])
+        assert read_metadata(directory)["transcript"]["status"] == ("done" if final == "done-words" else "queued")
+        assert not queue.pending and not queue._resume_pending
+    finally:
+        release.set()
+        queue.close()
+
+
+def test_stop_cancels_the_request_waiting_behind_a_scan(tmp_path):
+    directory = capture(tmp_path).directory
+    write_metadata(directory)
+    finished = Finished()
+    stopped, release = threading.Event(), threading.Event()
+    started = []
+    queue = TranscriptionQueue(lambda _: None, finished, root=tmp_path, bundle=tmp_path)
+    queue._job = lambda path, *_: started.append(path)
+    try:
+        barrier = queue.preparer.submit(durable, release, "The stop request did not arrive")
+        assert queue.enqueue(directory, only_if_queued=True)
+        assert not queue.enqueue(directory)
+        assert queue.stop(directory, stopped.set)
+        release.set()
+        barrier.result(timeout=DURABLE_BOUND)
+        durable(stopped, "The queue did not stop")
+        finished.wait(1, exactly=True)
+        assert not started and not queue.pending and not queue._resume_pending
+        assert read_metadata(directory)["transcript"]["status"] == "none"
     finally:
         release.set()
         queue.close()

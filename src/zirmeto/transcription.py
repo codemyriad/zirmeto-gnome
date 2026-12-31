@@ -707,8 +707,9 @@ class TranscriptionQueue:
         self.style_preference = style_preference
         self._queued_styles = {}
         self.pending = set()
-        # Directory -> whether a retry requires saved queue intent.
-        self._resume_pending: dict[Path, bool] = {}
+        # Requests arriving during preparation share one retry, with the union of
+        # their permissions to resume saved work and start fresh work.
+        self._resume_pending: dict[Path, tuple[bool, bool]] = {}
         self._voice_reruns = {}
         self.voice_pending = set()
         self._background_voices = {}
@@ -1555,9 +1556,10 @@ class TranscriptionQueue:
             if self.closed or directory in self._cancelled_meetings or directory in self._stopping_meetings:
                 return False
             if directory in self.pending:
-                if resume and directory not in self._job_futures:
-                    # A recorder handoff must still run if a scan arrives too.
-                    self._resume_pending[directory] = only_if_queued and self._resume_pending.get(directory, True)
+                if directory not in self._job_futures:
+                    # An explicit request or recorder handoff survives a stale scan.
+                    retry_resume, retry_only_queued = self._resume_pending.get(directory, (False, True))
+                    self._resume_pending[directory] = (retry_resume or resume, retry_only_queued and only_if_queued)
                 return False
             self._queued_styles[directory] = self.style_preference()
             self.pending.add(directory)
@@ -1802,8 +1804,8 @@ class TranscriptionQueue:
                         and directory not in self._stopping_meetings
                     )
                     if can_resume and directory in self._resume_pending:
-                        only_if_queued = self._resume_pending.pop(directory)
-                        retry = self.preparer.submit(self._mark_queued, directory, True, only_if_queued)
+                        resume, only_if_queued = self._resume_pending.pop(directory)
+                        retry = self.preparer.submit(self._mark_queued, directory, resume, only_if_queued)
                         self._prepare_futures[directory] = retry
                     else:
                         retired = self._retire_locked(
