@@ -10,6 +10,7 @@ import json
 import re
 import unicodedata
 from collections import Counter
+from concurrent.futures import CancelledError
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from threading import Event
@@ -112,12 +113,29 @@ def topics(turns, language=None):
     return [surface[first]] + ([surface[second]] if second else [])
 
 
+def _check_publication(meeting):
+    """Do not name a replacement file from the previous transcript's words or language."""
+    from .library_files import key
+
+    if meeting.published_file is not None:
+        try:
+            if key(meeting.published_file.lstat()) != meeting.published_key:
+                raise CancelledError
+        except OSError as error:
+            raise CancelledError from error
+
+
 def transcript_language(meeting):
     """The language stored with the words the meeting shows: its published file's, else transcript.json's."""
     from . import portable
     from .meeting_store import transcript_snapshot
 
     if meeting.published_file is not None:
+        _check_publication(meeting)
+        # The scanner got this tag from the same verified default body as the words. An absent
+        # or ambiguous tag still follows the original lookup, including its language fallback.
+        if meeting.published_language is not None:
+            return meeting.published_language
         embedded = portable.read_meeting(str(meeting.published_file))
         body = portable.load_body(embedded, embedded.default_transcript_id)
     else:
@@ -197,7 +215,18 @@ def draft(directory, check=lambda: None):
             value = title(meeting, transcript_language(meeting))
             if not value:
                 return False
+
+            def still_current():
+                check()
+                if cancelled.is_set():
+                    raise CancelledError
+                _check_publication(meeting)
+
             update_metadata(
-                directory, before_commit=check, title=value, titleSource="meeting-window", titleGeneration="instant"
+                directory,
+                before_commit=still_current,
+                title=value,
+                titleSource="meeting-window",
+                titleGeneration="instant",
             )
             return True

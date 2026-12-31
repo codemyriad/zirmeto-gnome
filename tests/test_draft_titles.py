@@ -658,7 +658,12 @@ def test_long_transcripts_stay_linear(monkeypatch):
 
 @pytest.mark.parametrize(
     "language, expected",
-    [("en-GB", "solar panel · battery storage"), ("de-DE", None), (None, "solar panel · battery storage")],
+    [
+        ("en-GB", "solar panel · battery storage"),
+        ("it_IT", "solar panel · battery storage"),
+        ("de-DE", None),
+        (None, "solar panel · battery storage"),
+    ],
 )
 def test_generated_title_renames_the_published_file(tmp_path, monkeypatch, language, expected):
     from test_library_edits import simple_session
@@ -673,12 +678,72 @@ def test_generated_title_renames_the_published_file(tmp_path, monkeypatch, langu
     update_metadata(directory, transcript=dict(status="done", reference=REFERENCE), transcript_body=body)
     # The shown words come from the published file, so their language does too.
     (directory / "transcript.json").write_text(json.dumps(dict(body, language="fr")))
-    assert transcript_language(summary_service.load(directory)) == language
+    from zirmeto import portable
+
+    meeting = summary_service.load(directory)
+    with monkeypatch.context() as patch:
+        reads, original = [], portable.load_body
+
+        def read(*args):
+            reads.append(args[1])
+            return original(*args)
+
+        patch.setattr(portable, "load_body", read)
+        assert transcript_language(meeting) == language
+        assert len(reads) == int(language is None)
+        if language is not None:
+            # Missing or ambiguous scanner tags retain the original body lookup.
+            assert transcript_language(replace(meeting, published_language=None)) == language
+            assert len(reads) == 1
     assert draft(directory)
     (meeting,) = LibraryScanner(tmp_path).scan().meetings
     expected = expected or recording_day(meeting).isoformat()
     assert meeting.title == expected and meeting.title in meeting.audio_file.name
     assert meeting.automatic_title is None and len(list(tmp_path.glob("*.opus"))) == 1
+
+
+@pytest.mark.parametrize("when", ["after scan", "before edit", "after staging", "cancelled"])
+def test_a_replaced_or_cancelled_meeting_gets_no_draft(tmp_path, monkeypatch, when):
+    from test_library_edits import simple_session
+
+    from zirmeto.library_v2 import finalize, journal
+
+    monkeypatch.setenv("ZIRMETO_LIBRARY_DIR", str(tmp_path))
+    sid, directory = simple_session(tmp_path, 0.1, title="")
+    finalize.finalize(tmp_path, sid)
+    items = [dict(speaker="me", startMs=0, endMs=50, text=word) for word in ENGLISH.split()]
+    body = dict(format="cassini.words.v1", language="en", complete=True, items=items)
+    update_metadata(directory, transcript=dict(status="done", reference=REFERENCE), transcript_body=body)
+    stored = read_metadata(directory)
+    meeting = summary_service.load(directory)
+    path = meeting.published_file
+    before = path.read_bytes()
+    checks = []
+
+    def swap():
+        # A sync client can replace a file and preserve both its length and its mtime.
+        info = path.stat()
+        other = tmp_path / "replacement"
+        other.write_bytes(before)
+        os.utime(other, ns=(info.st_atime_ns, info.st_mtime_ns))
+        other.replace(path)
+
+    def check():
+        checks.append(1)
+        if when == "cancelled" and len(checks) == 2:
+            summary_service.cancel_titles(directory)
+        if (when == "before edit" and len(checks) == 2) or (when == "after staging" and len(checks) == 3):
+            swap()
+
+    if when == "after scan":
+        monkeypatch.setattr(summary_service, "load", lambda _path: meeting)
+        swap()
+    with pytest.raises(CancelledError):
+        draft(directory, check)
+    assert read_metadata(directory) == stored and path.read_bytes() == before
+    assert list(tmp_path.glob("*.opus")) == [path]
+    layout = journal.Layout(tmp_path)
+    assert not list(layout.staging.iterdir()) and not list(layout.journal.iterdir())
 
 
 @pytest.fixture
