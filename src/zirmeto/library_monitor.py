@@ -185,6 +185,13 @@ class LibraryMonitor:
             self._directories.add(Path(directory))
             self.refresh({Path(directory)})
 
+    def start_first_scan(self):
+        """After first paint, let the pending initial scan skip the file-change timer."""
+        if self._timer and self._pending_full and not self.scan_started:
+            GLib.source_remove(self._timer)
+            self._dispatch()
+        return GLib.SOURCE_REMOVE
+
     def refresh_now(self):
         """Controller phase changes bypass metadata debounce; IO stays on the worker."""
         self.refresh()
