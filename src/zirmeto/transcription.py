@@ -662,6 +662,7 @@ class TranscriptionQueue:
         completed=lambda _model: None,
         transcribed=lambda _directory: None,
         progress_changed=lambda _directory: None,
+        first_words=None,
         style_preference=lambda: "clean",
         mode=TranscriptionMode.TRANSCRIBE_WHILE_RECORDING,
         follow_stop_timeout=3.0,
@@ -680,6 +681,7 @@ class TranscriptionQueue:
         self.completed = completed
         self.transcribed = transcribed
         self.progress_changed = progress_changed
+        self.first_words = changed if first_words is None else first_words
         # Folders of captures running now. G14 keeps the recorder's reserve
         # free on their volume when the job starts.
         self.recordings = recordings
@@ -2291,8 +2293,12 @@ class TranscriptionQueue:
                 return 0.92
             return 0.90 + (speakers_end - 0.90) * (done_ms / total_ms)
 
+        # Only an unpublished meeting reads the growing transcript.json in the Library.
+        # A retry keeps its existing draft until a saved snapshot actually adds words.
+        waiting_for_words = meeting.published_file is None and not replacement
+
         def progress(value):
-            nonlocal recognised_summary, measured_asr_factor
+            nonlocal recognised_summary, measured_asr_factor, waiting_for_words
             if self.closed or directory in self._cancelled_meetings or directory in self._stopping_meetings:
                 raise CancelledError()
             if "cacheEntry" in value:
@@ -2442,7 +2448,10 @@ class TranscriptionQueue:
             updated = update_progress_metadata(
                 directory, speakers, etaMinutes=value["etaMinutes"], check_active=self._check_open, transient=True
             )
-            if published or updated:
+            if published and waiting_for_words and publisher.published > retained_words:
+                waiting_for_words = False
+                self.first_words(directory)
+            elif published or updated:
                 self.changed(directory)
 
         try:

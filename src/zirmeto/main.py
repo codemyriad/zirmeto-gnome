@@ -1543,6 +1543,9 @@ class ZirmetoApplication(Adw.Application):
             def changed(_directory):
                 GLib.idle_add(self._transcription_changed)
 
+            def first_words(_directory):
+                GLib.idle_add(self._transcription_changed, generation)
+
             def finished(_directory):
                 GLib.idle_add(self._transcription_finished, generation)
 
@@ -1592,6 +1595,7 @@ class ZirmetoApplication(Adw.Application):
                     GLib.idle_add(self._queue_summary, generation, path) if getattr(self, "summaries", None) else None
                 ),
                 progress_changed=progress_changed,
+                first_words=first_words,
                 mode=self._effective_transcription_mode(),
                 resource_gate=LiveTranscriptionGate(),
                 live_changed=live_changed,
@@ -2139,13 +2143,19 @@ class ZirmetoApplication(Adw.Application):
             if dialog is not None and not dialog.closed:
                 dialog.refresh_voices()
 
-    def _transcription_changed(self):
+    def _transcription_changed(self, first_words_generation=None):
+        immediate = first_words_generation is not None
+        if immediate and (self._quitting or first_words_generation != self._transcription_generation):
+            return False
         if self.build_refresh:
             self.build_refresh.capture_changed()
         self._refresh_speaker_dialogs()
         for window in self.get_windows():
             if hasattr(window, "monitor"):
-                window.monitor.refresh()
+                if immediate:
+                    window.monitor.refresh_now()
+                else:
+                    window.monitor.refresh()
         return False
 
     def _queue_summary(self, generation, path):

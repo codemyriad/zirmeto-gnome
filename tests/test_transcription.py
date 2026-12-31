@@ -1175,7 +1175,10 @@ def test_stop_queued_and_published_library_v2_transcription(tmp_path, monkeypatc
             raise CancelledError()
 
     (tmp_path / "pins.json").write_text("{}")  # The cache's Whistle identity.
-    queue = TranscriptionQueue(lambda _: None, finished, client_factory=Client, bundle=tmp_path)
+    first = []
+    queue = TranscriptionQueue(
+        lambda _: None, finished, client_factory=Client, bundle=tmp_path, first_words=first.append
+    )
     try:
         assert queue.enqueue(blocker.directory)
         durable(blocker_started, "blocker never started")
@@ -1202,6 +1205,7 @@ def test_stop_queued_and_published_library_v2_transcription(tmp_path, monkeypatc
         stopped_running = next(m for m in LibraryScanner(tmp_path).scan().meetings if m.directory == published_session)
         assert stopped_running.transcript == "none" and stopped_running.can_write_down and stopped_running.error is None
         assert [w.text for w in stopped_running.words] == ["Published"]
+        assert not first  # The published meeting shows its live lines instead of the sidecar.
         assert stopped_running.published_file is not None and stopped_running.published_file.is_file()
         embedded = portable.read_meeting(str(stopped_running.published_file))
         assert embedded.is_readable
@@ -1428,5 +1432,121 @@ def test_whistle_fallback_drops_cohere_job_style(tmp_path):
         assert saved["transcript"]["status"] == "none"
         assert saved["transcript"]["model"] is None
         assert "jobStyle" not in saved["transcript"]
+    finally:
+        queue.close()
+
+
+@pytest.mark.parametrize("retained", [0, 3])
+def test_first_saved_growth_of_the_transcript_requests_one_immediate_refresh(tmp_path, monkeypatch, retained):
+    from zirmeto import transcription
+    from zirmeto.meeting_store import atomic_json
+
+    session = capture(tmp_path)
+    directory = session.directory
+    body = directory / "transcript.json"
+    if retained:
+        write_metadata(directory, transcript=dict(status="running", reference=transcription.REFERENCE))
+        items = [dict(speaker="me", text="old", startMs=i, endMs=i + 1) for i in range(retained)]
+        atomic_json(body, dict(format="cassini.words.v1", language="en", items=items))
+    when, immediate, counts = [0.0], [], []
+    finished = Finished()
+    original = transcription.TranscriptPublisher
+
+    def publisher(*args, **kwargs):
+        return original(*args, **kwargs, clock=lambda: when[0])
+
+    monkeypatch.setattr(transcription, "TranscriptPublisher", publisher)
+
+    def first(path):
+        snapshot = json.loads((path / "transcript.json").read_text())
+        immediate.append((path, len(snapshot["items"]), snapshot["items"][-1]["text"]))
+
+    class Client:
+        def __init__(self, *_args, **_kwargs):
+            pass
+
+        def start(self):
+            return self
+
+        def close(self):
+            pass
+
+        def process_tracks(self, tracks, notify):
+            notify(dict(type="planned", etaMinutes=1))
+            index = 0
+            for length in (0, 1, 2, 32, 32):
+                when[0] += 2
+                words = [dict(text=f"w{i}", startMs=i, endMs=i + 1) for i in range(index, index + length)]
+                index += length
+                notify(
+                    dict(
+                        type="progress", trackId=tracks[0]["id"], trackOrder=0, language="en", etaMinutes=1, words=words
+                    )
+                )
+                counts.append(len(immediate))
+            return dict(diagnostics=[])
+
+    queue = TranscriptionQueue(lambda _: None, finished, first_words=first, client_factory=Client, bundle=tmp_path)
+    try:
+        assert queue.enqueue(directory, resume=bool(retained))
+        finished.wait(1, exactly=True)
+        assert read_metadata(directory)["transcript"]["status"] == "done"
+        assert len(json.loads(body.read_text())["items"]) == 67
+        if retained:
+            assert counts == [0, 0, 0, 1, 1]
+            assert immediate == [(directory, 35, "w34")]
+        else:
+            assert counts == [0, 1, 1, 1, 1]
+            assert immediate == [(directory, 1, "w0")]
+    finally:
+        queue.close()
+
+
+def test_failed_first_snapshot_does_not_request_an_immediate_refresh(tmp_path, monkeypatch):
+    from zirmeto import transcript_publish
+
+    session = capture(tmp_path)
+    finished, notices, attempted = Finished(), [], []
+
+    def fail(path, *_args, **_kwargs):
+        attempted.append(path)
+        raise OSError("no space for the first draft")
+
+    monkeypatch.setattr(transcript_publish, "atomic_json", fail)
+
+    class Client:
+        def __init__(self, *_args, **_kwargs):
+            pass
+
+        def start(self):
+            return self
+
+        def close(self):
+            pass
+
+        def process_tracks(self, tracks, notify):
+            notify(
+                dict(
+                    type="progress",
+                    trackId=tracks[0]["id"],
+                    trackOrder=0,
+                    language="en",
+                    etaMinutes=1,
+                    words=[dict(text="Unwritten", startMs=1, endMs=10)],
+                )
+            )
+            return dict(diagnostics=[])
+
+    queue = TranscriptionQueue(
+        lambda _: None, finished, client_factory=Client, bundle=tmp_path, first_words=notices.append
+    )
+    try:
+        assert queue.enqueue(session.directory)
+        finished.wait(1, exactly=True)
+        # Both the first flush and the attempt to preserve partial work on failure are rejected.
+        assert attempted == [session.directory / "transcript.json"] * 2
+        assert read_metadata(session.directory)["transcript"]["status"] == "failed"
+        assert not notices
+        assert json.loads(attempted[0].read_text())["items"] == []
     finally:
         queue.close()

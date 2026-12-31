@@ -547,3 +547,53 @@ def test_record_only_keeps_every_capture_stop_path_audio_only(application_class,
             GLib.source_remove(timeout_id)
     assert persisted == ([path] if queues else [])
     assert written == expected
+
+
+def test_first_words_bypass_the_timer_only_in_the_current_application(application_class, monkeypatch):
+    from gi.repository import GLib
+
+    from zirmeto import library_publication, transcription
+
+    events, pending, hooks = [], [], {}
+    monitor = SimpleNamespace(refresh=lambda: events.append("normal"), refresh_now=lambda: events.append("now"))
+
+    def collect(changed, _finished, **kwargs):
+        hooks.update(changed=changed, first=kwargs["first_words"])
+        return SimpleNamespace()
+
+    app = SimpleNamespace(
+        transcriber=None,
+        speech_models=None,
+        voice_models=None,
+        voice_store=None,
+        diarization_models=None,
+        build_refresh=None,
+        live_recording_directories=tuple,
+        _transcription_generation=7,
+        _effective_transcription_mode=lambda: None,
+        _on_publish_started=None,
+        _on_publish_failed=None,
+        _refresh_speaker_dialogs=lambda: events.append("voices"),
+        _quitting=False,
+        get_windows=lambda: [SimpleNamespace(), SimpleNamespace(monitor=monitor)],
+    )
+    app._transcription_changed = application_class._transcription_changed.__get__(app)
+    monkeypatch.setattr(transcription, "TranscriptionQueue", collect)
+    monkeypatch.setattr(library_publication, "register_publish_observer", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(GLib, "idle_add", lambda function, *args: pending.append(lambda: function(*args)))
+    application_class._ensure_transcriber(app)
+    hooks["changed"](Path("a"))
+    hooks["first"](Path("a"))
+    assert not events
+    assert not pending.pop(0)()
+    assert not pending.pop(0)()
+    assert events == ["voices", "normal", "voices", "now"]
+    events.clear()
+    hooks["first"](Path("old"))
+    app._transcription_generation += 1
+    assert not pending.pop(0)()
+    app._transcription_generation -= 1
+    app._quitting = True
+    hooks["first"](Path("closed"))
+    assert not pending.pop(0)()
+    assert not events
