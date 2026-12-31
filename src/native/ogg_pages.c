@@ -1,0 +1,61 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later
+ * The ordinary middle pages in some phone recordings hold one short packet
+ * apiece. Return a verified prefix. Leave the first unhandled page, including
+ * any error, to the full reader. No allocation, I/O or retained pointers. */
+#include <stdint.h>
+#include <stddef.h>
+#include <string.h>
+
+static uint32_t little32(const unsigned char *p) {
+    return p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+
+static uint32_t page_crc(const unsigned char *page, size_t length, const uint32_t *table) {
+    uint32_t sum = 0;
+    for (size_t i = 0; i < length; ++i) {
+        unsigned char byte = (i >= 22 && i < 26) ? 0 : page[i];
+        sum = (sum << 8) ^ table[(sum >> 24) ^ byte];
+    }
+    return sum;
+}
+
+/* durations is the reader's 256-entry TOC table. Zero means to ask the
+ * full parser. totals receives output bytes, pages (= packets) and samples. */
+size_t zirmeto_packet_pages_v1(const unsigned char *src, size_t length,
+                               uint32_t serial, uint32_t seq, const uint16_t durations[256],
+                               unsigned char *out, size_t capacity, size_t totals[3]) {
+    if (!src || !durations || !out || !totals || length > 65536) return 0;
+    /* Same Ogg CRC as portable.ogg_crc: no reflection or final XOR. */
+    uint32_t table[256];
+    for (uint32_t i = 0; i < 256; ++i) {
+        uint32_t v = i << 24;
+        for (int j = 0; j < 8; ++j)
+            v = (v << 1) ^ ((v >> 31) ? UINT32_C(0x04c11db7) : 0);
+        table[i] = v;
+    }
+    size_t read = 0, written = 0, pages = 0, samples = 0;
+    while (length - read >= 29 && seq != UINT32_MAX) {
+        const unsigned char *p = src + read;
+        /* Magic, version 0 and no flags (especially no continuation or EOS). */
+        if (memcmp(p, "OggS\0\0", 6) || little32(p + 14) != serial ||
+            little32(p + 18) != seq || p[26] != 1) break;
+        size_t size = p[27];
+        if (size == 0 || size == 255 || 28 + size > length - read ||
+            9 + size > capacity - written || !durations[p[28]]) break;
+        if (page_crc(p, 28 + size, table) != little32(p + 22)) break;
+        /* exact-opus-audio-v1 uses A, the uint64 little-endian length and the packet. */
+        out[written] = 'A';
+        out[written + 1] = (unsigned char)size;
+        memset(out + written + 2, 0, 7);
+        memcpy(out + written + 9, p + 28, size);
+        written += 9 + size;
+        samples += durations[p[28]];
+        pages++;
+        seq++;
+        read += 28 + size;
+    }
+    totals[0] = written;
+    totals[1] = pages;
+    totals[2] = samples;
+    return read;
+}
