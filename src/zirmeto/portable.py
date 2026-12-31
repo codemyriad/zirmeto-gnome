@@ -860,7 +860,8 @@ def _whole_packets(lacing: bytes, payload: bytes) -> tuple[bytes, int, int]:
 
 def compute_audio_digest(stream: BinaryIO, cancelled=None) -> dict[str, Any]:
     """Compute exact-opus-audio-v1 over the whole stream. Raises ValueError on rejection."""
-    batch = None
+    group = batch = None
+    next_group = 0
     try_at = 0
     if cancelled is None and type(stream) is io.BufferedReader and __package__:
         from .spectro_native import packet_pages
@@ -903,7 +904,20 @@ def compute_audio_digest(stream: BinaryIO, cancelled=None) -> dict[str, Any]:
         if flags & 0x04:
             final_granule = granule
         if index > 1 and not partial and lacing[-1:] != b"\xff":
-            data, samples, count = _whole_packets(lacing, payload)
+            # For larger groups, build the digest input in one pass over the page.
+            packed = None
+            if len(lacing) >= 16 and expect_seq >= next_group and 255 not in lacing and __package__:
+                if group is None:
+                    from .spectro_native import packet_group
+
+                    group = packet_group(TOC_SAMPLES)
+                if group is None:
+                    next_group = 1 << 32
+                else:
+                    packed = group(lacing, payload)
+                    if packed is None:
+                        next_group = expect_seq + 32
+            data, samples, count = packed or _whole_packets(lacing, payload)
             digest.update(data)
             decoded += samples
             audio_packets += count

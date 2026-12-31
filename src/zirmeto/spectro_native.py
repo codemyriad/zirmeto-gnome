@@ -90,3 +90,33 @@ def packet_pages(durations):
         return totals[1], totals[2]
 
     return consume
+
+
+def packet_group(durations):
+    """Prepare the digest bytes for one verified audio page containing short packets."""
+    try:
+        assemble = helper().zirmeto_packet_group_v1
+    except (OSError, AttributeError):
+        return None
+    size = ctypes.c_size_t
+    assemble.restype = size
+    assemble.argtypes = [
+        ctypes.c_char_p,
+        size,
+        ctypes.c_char_p,
+        size,
+        ctypes.POINTER(ctypes.c_uint16),
+        ctypes.c_void_p,
+        size,
+    ]
+    table = (ctypes.c_uint16 * 256)(*durations)
+
+    # Private to this digest. A page has up to 255 laces, here each
+    # describing at most 254 bytes, plus a nine-byte packet prefix.
+    out = ctypes.create_string_buffer(255 * (254 + 9))
+
+    def convert(lacing, payload):
+        samples = assemble(lacing, len(lacing), payload, len(payload), table, out, len(out))
+        return (out[: len(payload) + 9 * len(lacing)], samples, len(lacing)) if samples else None
+
+    return convert
