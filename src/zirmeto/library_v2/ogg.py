@@ -16,7 +16,7 @@ whose tags share a page with audio, which §6 rewrites must still read.
 import struct
 from dataclasses import dataclass
 
-from ..portable import ogg_crc, packet_samples
+from ..portable import TOC_SAMPLES, ogg_crc, packet_samples
 
 
 class OggError(ValueError):
@@ -40,7 +40,7 @@ def validate(stream, *, strict=True):
     stream.seek(0)
     serial = channels = pre_skip = final = None
     partial = bytearray()
-    index = sequence = decoded = audio_packets = 0
+    index = sequence = decoded = 0
     granules = []
     last_granule = 0
     eos = False
@@ -54,10 +54,11 @@ def validate(stream, *, strict=True):
             raise OggError("bad Ogg page header")
         flags, granule, page_serial, page_sequence, crc = struct.unpack_from("<BQIII", header, 5)
         lacing = stream.read(header[26])
-        payload = stream.read(sum(lacing))
-        if len(lacing) != header[26] or len(payload) != sum(lacing):
+        length = sum(lacing)
+        payload = stream.read(length)
+        if len(lacing) != header[26] or len(payload) != length:
             raise OggError("truncated Ogg page")
-        if ogg_crc(header[:22] + bytes(4) + header[26:] + lacing + payload) != crc:
+        if ogg_crc(header[:22] + b"\0\0\0\0" + header[26:] + lacing + payload) != crc:
             raise OggError(f"CRC mismatch on page {page_sequence}")
         if flags & ~0x07:
             raise OggError("unknown page flags")
@@ -72,15 +73,24 @@ def validate(stream, *, strict=True):
         if bool(flags & 0x01) != bool(partial):
             raise OggError(f"continuation flag disagrees with the lacing on page {page_sequence}")
         starts_at = index
-        completed_audio = False
-        offset = 0
+        start = end = 0
         for size in lacing:
-            partial += payload[offset : offset + size]
-            offset += size
+            end += size
             if size == 255:
                 continue
-            packet = bytes(partial)
-            partial.clear()
+            # A packet contained in this page usually needs only its first byte.
+            # Headers, continuations, empty packets and code 3 still need the full checks.
+            if index >= 2 and not partial and start < end and (samples := TOC_SAMPLES[payload[start]]):
+                decoded += samples
+                index += 1
+                start = end
+                continue
+            packet = payload[start:end]
+            start = end
+            if partial:
+                partial += packet
+                packet = bytes(partial)
+                partial.clear()
             if index == 0:
                 if len(packet) < 19 or packet[:8] != b"OpusHead" or packet[8] >> 4 or packet[9] not in (1, 2):
                     raise OggError("malformed OpusHead")
@@ -95,9 +105,10 @@ def validate(stream, *, strict=True):
                     decoded += packet_samples(packet)
                 except ValueError as error:
                     raise OggError(str(error)) from None
-                audio_packets += 1
-                completed_audio = True
             index += 1
+        # Only the last packet can continue onto another page.
+        if start < end:
+            partial += payload[start:]
         if strict:
             if sequence == 0 and (index != 1 or partial):
                 raise OggError("OpusHead must be alone on the first page")
@@ -105,6 +116,7 @@ def validate(stream, *, strict=True):
                 raise OggError("OpusTags must begin on the second page")
             if starts_at <= 1 < index and (index > 2 or partial):
                 raise OggError("OpusTags shares its last page with audio")
+        completed_audio = index > 2 and index > starts_at
         if completed_audio:
             if granule == 0xFFFFFFFFFFFFFFFF or granule < last_granule:
                 raise OggError(f"granule position goes backwards on page {page_sequence}")
@@ -132,7 +144,7 @@ def validate(stream, *, strict=True):
         decoded=decoded,
         playable=min(final, decoded) - pre_skip,
         pages=sequence,
-        audio_packets=audio_packets,
+        audio_packets=index - 2,
         audio_granules=tuple(granules),
     )
 

@@ -14,7 +14,7 @@ from zirmeto.portable_writer import _page
 def batches(compiled_helper, monkeypatch):
     sizes = []
     monkeypatch.setattr(spectro_native, "helper", lambda: compiled_helper)
-    native = spectro_native.packet_pages.__wrapped__(portable._TOC_SAMPLES)
+    native = spectro_native.packet_pages.__wrapped__(portable.TOC_SAMPLES)
     assert native is not None
 
     def observe(*args):
@@ -121,7 +121,7 @@ def test_cancellation_keeps_the_per_page_check(batches):
 
 def test_without_the_new_symbol_the_existing_reader_still_checks_the_audio(monkeypatch):
     monkeypatch.setattr(spectro_native, "helper", object)
-    assert spectro_native.packet_pages.__wrapped__(portable._TOC_SAMPLES) is None
+    assert spectro_native.packet_pages.__wrapped__(portable.TOC_SAMPLES) is None
     monkeypatch.setattr(spectro_native, "packet_pages", lambda _: None)
     blob = PREFIX + page(12)[:-1] + b"\0" + END
     assert result(blob, 8192) == result(blob) == ("Ogg CRC mismatch on page 12", len(PREFIX) + len(page(12)))
@@ -136,7 +136,7 @@ def test_mixed_recordings_back_off_after_an_unproductive_batch(batches):
 
 def test_a_changed_buffer_cannot_mix_verification_with_other_audio(compiled_helper, monkeypatch):
     monkeypatch.setattr(spectro_native, "helper", lambda: compiled_helper)
-    native = spectro_native.packet_pages.__wrapped__(portable._TOC_SAMPLES)
+    native = spectro_native.packet_pages.__wrapped__(portable.TOC_SAMPLES)
     assert native is not None
 
     class Changed:
@@ -154,7 +154,7 @@ def test_large_file_buffers_still_bound_the_native_batch(compiled_helper, monkey
     from hashlib import sha256
 
     monkeypatch.setattr(spectro_native, "helper", lambda: compiled_helper)
-    native = spectro_native.packet_pages.__wrapped__(portable._TOC_SAMPLES)
+    native = spectro_native.packet_pages.__wrapped__(portable.TOC_SAMPLES)
     assert native is not None
     data = b"".join(page(i) for i in range(3000))
     with io.BufferedReader(io.BytesIO(data), len(data)) as stream:
