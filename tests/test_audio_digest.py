@@ -9,6 +9,7 @@ from types import SimpleNamespace
 import pytest
 
 from zirmeto import portable
+from zirmeto.library_v2 import ogg as validator
 from zirmeto.portable_writer import _page
 
 HEAD = b"OpusHead\x01\x01" + struct.pack("<HIH", 312, 48000, 0) + b"\0"
@@ -78,6 +79,49 @@ def test_every_toc_byte():
     check(packets, *(whole(packet) for packet in packets))
 
 
+def test_validate_every_toc_and_packet_boundary(monkeypatch):
+    # A complete packet on this page needs only its first byte, except for code 3.
+    calls = []
+
+    def inspect(packet):
+        calls.append(packet)
+        return portable.packet_samples(packet)
+
+    monkeypatch.setattr(validator, "packet_samples", inspect)
+    packets = [bytes([toc, 1, 0]) for toc in range(256)]
+    pages = [whole(*packets[n : n + 100]) for n in range(0, 256, 100)]
+    facts = validator.validate(ogg(*pages, whole(*SIZES)))
+    assert facts.audio_packets == len(packets) + len(SIZES)
+    assert facts.decoded == sum(map(portable.packet_samples, packets + SIZES))
+    assert facts.audio_granules == (1 << 40,) * 4
+    assert calls == packets[3::4]
+
+
+@pytest.mark.parametrize("segments", [1, 2, 3, 7])
+def test_validate_continued_packets_and_granules(segments):
+    pages = list(split(SIZES, segments))
+    # A page with a packet prefix and no packet end has no audio granule.
+    completed = sum(any(size < 255 for size in lacing) for lacing, _ in pages)
+    facts = validator.validate(ogg(*pages))
+    assert facts.audio_packets == len(SIZES)
+    assert facts.decoded == sum(map(portable.packet_samples, SIZES))
+    assert facts.audio_granules == (1 << 40,) * completed
+
+
+def test_validate_mixed_page_respects_header_policy():
+    data = _page(7, 0, 2, 0, *whole(HEAD)) + _page(7, 1, 4, 1920, *whole(TAGS, FRAME, FRAME))
+    facts = validator.validate(io.BytesIO(data), strict=False)
+    assert (facts.audio_packets, facts.decoded, facts.audio_granules) == (2, 1920, (1920,))
+    with pytest.raises(validator.OggError, match="OpusTags shares"):
+        validator.validate(io.BytesIO(data))
+
+
+def test_validate_continued_code_three_needs_a_frame_count():
+    first = (b"\x01\xff", FRAME + b"\x7b\0" + FRAME * 253)
+    with pytest.raises(validator.OggError, match="declares zero frames"):
+        validator.validate(ogg(first, (b"\0\1", FRAME)))
+
+
 def test_single_segment_prefixes_match_the_format():
     packets = [FRAME + bytes([n]) * (n - 1) for n in range(1, 255)]
     check(packets, whole(*packets))
@@ -118,6 +162,8 @@ EMPTY, NO_COUNT, NO_FRAMES, TOO_LONG = b"", b"\x7b", b"\x7b\0", b"\x7b\x07"
     ],
 )
 def test_the_first_bad_packet_names_the_error(packets, message):
+    with pytest.raises(validator.OggError, match=message):
+        validator.validate(ogg(whole(FRAME, FRAME), whole(*packets)))
     with pytest.raises(ValueError, match=message):
         portable.compute_audio_digest(ogg(whole(FRAME, FRAME), whole(*packets)))
     # Also when a later page is damaged.

@@ -819,7 +819,7 @@ def packet_samples(packet: bytes) -> int:
 
 
 # Samples per packet by TOC byte. 0 for code 3, whose duration needs the second byte.
-_TOC_SAMPLES = tuple(packet_samples(bytes([toc])) if toc & 3 != 3 else 0 for toc in range(256))
+TOC_SAMPLES = tuple(packet_samples(bytes([toc])) if toc & 3 != 3 else 0 for toc in range(256))
 
 
 @functools.lru_cache(maxsize=2048)
@@ -835,7 +835,7 @@ def _whole_packets(lacing: bytes, payload: bytes) -> tuple[bytes, int, int]:
     """Digest input, samples and number of the audio packets of a page that only holds whole ones."""
     # Some writers put each 20 ms packet on its own page. Avoid making lists for it.
     if len(lacing) == 1:
-        samples = (payload and _TOC_SAMPLES[payload[0]]) or packet_samples(payload)
+        samples = (payload and TOC_SAMPLES[payload[0]]) or packet_samples(payload)
         return _SHORT_PREFIXES[lacing[0]] + payload, samples, 1
     sizes: bytes | list[int] = lacing
     if 255 in lacing:
@@ -851,7 +851,7 @@ def _whole_packets(lacing: bytes, payload: bytes) -> tuple[bytes, int, int]:
     end = 0
     packets = [payload[end : (end := end + size)] for size in sizes]
     # In packet order, so that the first bad packet names the error.
-    samples = [(packet and _TOC_SAMPLES[packet[0]]) or packet_samples(packet) for packet in packets]
+    samples = [(packet and TOC_SAMPLES[packet[0]]) or packet_samples(packet) for packet in packets]
     parts = [b""] * (2 * len(packets))
     parts[::2] = prefixes
     parts[1::2] = packets
@@ -865,7 +865,7 @@ def compute_audio_digest(stream: BinaryIO, cancelled=None) -> dict[str, Any]:
     if cancelled is None and type(stream) is io.BufferedReader and __package__:
         from .spectro_native import packet_pages
 
-        batch = packet_pages(_TOC_SAMPLES)
+        batch = packet_pages(TOC_SAMPLES)
     digest = hashlib.sha256(b"org.cassini.opus-packets/1\x00")
     partial = bytearray()
     index = audio_packets = decoded = 0
@@ -910,7 +910,7 @@ def compute_audio_digest(stream: BinaryIO, cancelled=None) -> dict[str, Any]:
             index += count
             # Keep each cancellation boundary. Only batch after the headers and
             # after a complete short packet, never in the middle of a packet.
-            if batch and expect_seq >= try_at and len(lacing) == 1 and _TOC_SAMPLES[payload[0]]:
+            if batch and expect_seq >= try_at and len(lacing) == 1 and TOC_SAMPLES[payload[0]]:
                 pages, samples = batch(stream, serial, expect_seq, digest)
                 expect_seq += pages
                 decoded += samples
