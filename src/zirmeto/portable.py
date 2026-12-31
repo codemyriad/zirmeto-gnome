@@ -34,6 +34,7 @@ import binascii
 import enum
 import functools
 import hashlib
+import io
 import json
 import re
 import struct
@@ -857,8 +858,14 @@ def _whole_packets(lacing: bytes, payload: bytes) -> tuple[bytes, int, int]:
     return b"".join(parts), sum(samples), len(packets)
 
 
-def compute_audio_digest(stream: BinaryIO, cancelled=lambda: False) -> dict[str, Any]:
+def compute_audio_digest(stream: BinaryIO, cancelled=None) -> dict[str, Any]:
     """Compute exact-opus-audio-v1 over the whole stream. Raises ValueError on rejection."""
+    batch = None
+    try_at = 0
+    if cancelled is None and type(stream) is io.BufferedReader and __package__:
+        from .spectro_native import packet_pages
+
+        batch = packet_pages(_TOC_SAMPLES)
     digest = hashlib.sha256(b"org.cassini.opus-packets/1\x00")
     partial = bytearray()
     index = audio_packets = decoded = 0
@@ -866,7 +873,7 @@ def compute_audio_digest(stream: BinaryIO, cancelled=lambda: False) -> dict[str,
     expect_seq = 0
     stream.seek(0)
     while True:
-        if cancelled():
+        if cancelled is not None and cancelled():
             raise InterruptedError("cancelled")
         header = stream.read(27)
         if not header:
@@ -901,6 +908,17 @@ def compute_audio_digest(stream: BinaryIO, cancelled=lambda: False) -> dict[str,
             decoded += samples
             audio_packets += count
             index += count
+            # Keep each cancellation boundary. Only batch after the headers and
+            # after a complete short packet, never in the middle of a packet.
+            if batch and expect_seq >= try_at and len(lacing) == 1 and _TOC_SAMPLES[payload[0]]:
+                pages, samples = batch(stream, serial, expect_seq, digest)
+                expect_seq += pages
+                decoded += samples
+                index += pages
+                audio_packets += pages
+                # A mixed stream or a tiny file buffer may have no useful batch.
+                if pages < 4:
+                    try_at = expect_seq + 64
             continue
         cur = 0
         for n in lacing:

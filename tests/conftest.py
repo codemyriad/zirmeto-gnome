@@ -232,7 +232,7 @@ def compiled_helper(tmp_path_factory):
             timeout=30,
         )
         subprocess.run(
-            [*base, "-shared", sources / "spectro.c", obj, "-lm", "-o", path],
+            [*base, "-shared", sources / "spectro.c", sources / "ogg_pages.c", obj, "-lm", "-o", path],
             check=True,
             timeout=30,
         )

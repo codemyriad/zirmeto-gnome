@@ -5,7 +5,7 @@ silero_input = static_library('silero-input', 'native/silero.c',
   c_args: ['-fno-fast-math', '-ffp-contract=off'],
   override_options: ['optimization=3'], pic: true,
 )
-spectro_helper = shared_module('zirmeto-spectro', 'native/spectro.c',
+spectro_helper = shared_module('zirmeto-spectro', 'native/spectro.c', 'native/ogg_pages.c',
   link_whole: silero_input,
   dependencies: meson.get_compiler('c').find_library('m'),
   # Finalize bytes before build identity hashes the private installed helper.

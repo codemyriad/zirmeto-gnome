@@ -53,3 +53,40 @@ def native_silero_filter():
         return silero_filter(helper())
     except (OSError, AttributeError):
         return None
+
+
+@lru_cache(maxsize=1)
+def packet_pages(durations):
+    """Check a prefix of one-packet pages from a buffered file with the private audio helper."""
+    try:
+        verify = helper().zirmeto_packet_pages_v1
+    except (OSError, AttributeError):
+        return None
+    size = ctypes.c_size_t
+    verify.restype = size
+    verify.argtypes = [
+        ctypes.c_char_p,
+        size,
+        ctypes.c_uint32,
+        ctypes.c_uint32,
+        ctypes.POINTER(ctypes.c_uint16),
+        ctypes.c_void_p,
+        size,
+        ctypes.POINTER(size),
+    ]
+    table = (ctypes.c_uint16 * 256)(*durations)
+
+    def consume(stream, serial, seq, digest):
+        data = stream.peek(1)[:65536]
+        if len(data) < 29 or seq >= 0xFFFFFFFF:
+            return 0, 0
+        out = ctypes.create_string_buffer(len(data))
+        totals = (size * 3)()
+        used = verify(data, len(data), serial, seq, table, out, len(out), totals)
+        if used:
+            if stream.read(used) != data[:used]:
+                raise ValueError("Ogg data changed while reading")
+            digest.update(out[: totals[0]])
+        return totals[1], totals[2]
+
+    return consume
