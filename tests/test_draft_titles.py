@@ -537,19 +537,70 @@ def test_topics_need_neither_numpy_nor_the_language_model():
     subprocess.run([sys.executable, "-c", code], check=True, timeout=30, env=dict(os.environ, PYTHONPATH=source))
 
 
-def test_long_transcripts_stay_linear():
-    def cost(words):
-        turn = " ".join(
-            f"topic{chr(97 + i % 26)}{chr(97 + i // 26 % 26)}{chr(97 + i // 676 % 26)}" for i in range(words)
-        )
-        best = float("inf")
-        for _ in range(3):
-            start = time.thread_time()
-            topics([turn], "en")
-            best = min(best, time.thread_time() - start)
-        return best
+@pytest.mark.parametrize("spaces", [" ", "\t\u00a0\n", "\u2002" * 8192])
+def test_title_words_preserve_punctuation_marks_and_elisions(spaces):
+    # The long gap uses the streaming path. Punctuation still separates pairs, whitespace does not.
+    line = spaces.join(["AI", "policy…", "l’acqua", "verde?!", "q\u0307bit", "a-b", "123", "İ"])
+    assert list(draft_titles.tokens(line)) == [
+        "AI",
+        "policy",
+        None,
+        "l’acqua",
+        "verde",
+        None,
+        None,
+        "q\u0307bit",
+        "a-b",
+        None,
+        None,
+        None,
+        "İ",
+    ]
+    assert list(draft_titles.tokens(spaces)) == []
+    assert topics([line, line], "it") == ["AI policy", "acqua verde"]
 
-    # 100k words is an 11-hour meeting. Linear work doubles; quadratic work would quadruple.
+
+def test_long_transcripts_stay_linear(monkeypatch):
+    # Count the token and phrase visits themselves. Shared CI hosts can give very different CPU
+    # times to adjacent passes. Doubling the text doubles the number of distinct pairs, too.
+    tokenize = draft_titles.tokens
+
+    def cost(size):
+        visits = 0
+
+        def visit():
+            nonlocal visits
+            visits += 1
+            assert visits <= 5 * size, "repeated scans of the transcript or its pairs"
+
+        def tokens(turn):
+            for token in tokenize(turn):
+                visit()
+                yield token
+
+        class Pairs(draft_titles.Counter):
+            def __iter__(self):
+                for key in super().__iter__():
+                    visit()
+                    yield key
+
+            def __getitem__(self, key):
+                visit()
+                return super().__getitem__(key)
+
+            def get(self, key, default=None):
+                visit()
+                return super().get(key, default)
+
+        turn = " ".join("topic" + "".join(chr(97 + i // 26**n % 26) for n in range(4)) for i in range(size // 2))
+        with monkeypatch.context() as patch:
+            patch.setattr(draft_titles, "tokens", tokens)
+            patch.setattr(draft_titles, "Counter", Pairs)
+            assert topics([turn, turn], "en") == ["topicaaaa topicbaaa", "topiccaaa topicdaaa"]
+        assert visits >= size
+        return visits
+
+    # 100k words is an 11-hour meeting. Linear work doubles, quadratic work would quadruple.
     assert cost(100_000) < 3 * cost(50_000)
 
 

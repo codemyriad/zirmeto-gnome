@@ -17,6 +17,7 @@ from threading import Event
 STOP_LISTS = Path(__file__).with_name("title-stop.json")
 # Both languages divide phrases, even within a code-switched turn.
 STOP = frozenset(word for words in json.loads(STOP_LISTS.read_text(encoding="utf-8")).values() for word in words)
+NON_SPACE = re.compile(r"\S+")
 ELISION = re.compile(r"^(?:l|d|all|dall|dell|nell|sull|c|un|quest|quell|anch|cos|com)['’]", re.I)
 
 
@@ -30,6 +31,23 @@ def tokens(turn):
 
     A word is letters, each with any marks, joined by single internal hyphens or apostrophes.
     """
+    if turn.isalpha():
+        yield turn
+        return
+    # Whitespace never breaks a pair. Bound the split for a meeting spoken in one long turn.
+    parts = turn.split() if len(turn) <= 8192 else (match[0] for match in NON_SPACE.finditer(turn))
+    for part in parts:
+        if part.isalpha():
+            yield part
+        elif part[-1] in ".,!?;:…" and (word := part[:-1]).isalpha():
+            yield word
+            yield None
+        else:
+            yield from _tokens(part)
+
+
+def _tokens(turn):
+    """Scan a run with punctuation, elisions or combining marks, preserving every separator."""
     i = 0
     while i < len(turn):
         if unicodedata.category(turn[i])[0] != "L":
@@ -68,23 +86,20 @@ def topics(turns, language=None):
                 previous = None
                 continue
             total += 1
-            hits += stop_word(word)
+            stopped = stop_word(word)
+            hits += stopped
             if article := ELISION.match(word):
                 previous = None
                 word = word[article.end() :]
-            if (
-                "'" in word
-                or "’" in word
-                or stop_word(word)
-                or len(word) > 40
-                or (len(word) < 3 and not word.isupper())
-            ):
+                stopped = stop_word(word)
+            if "'" in word or "’" in word or stopped or len(word) > 40 or (len(word) < 3 and not word.isupper()):
                 previous = None
                 continue
             if previous and previous.lower() != word.lower():
                 phrase = previous + " " + word
-                counts[phrase.lower()] += 1
-                surface.setdefault(phrase.lower(), phrase)
+                key = phrase.lower()
+                counts[key] += 1
+                surface.setdefault(key, phrase)
             previous = word
     if unknown and not (total > 0 and 100 * hits >= 40 * total):
         return []
