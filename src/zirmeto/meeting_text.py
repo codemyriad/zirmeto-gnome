@@ -5,6 +5,7 @@ import re
 from dataclasses import dataclass, replace
 from fractions import Fraction
 from html import escape
+from itertools import pairwise
 
 from .portable import Word
 from .speaker_merges import resolve_merges
@@ -572,6 +573,13 @@ class PlaybackWords:
             for i, (word, value) in enumerate(zip(owner.words, owner.items, strict=True))
             if value and word.start_ms < word.end_ms
         )
+        # With one sounding word at a time there is no older word to
+        # uncover. at() already checks the end, including gaps and silence.
+        if all(left[2] <= right[0] for left, right in pairwise(intervals)):
+            self.starts = [item[0] for item in intervals]
+            self.heads = range(len(intervals))
+            self.candidates = [(end, -neg, row, aside, -1) for _, neg, end, row, aside in intervals]
+            return
         self.starts, self.heads = [], []
         self.candidates = []
         # Keep the older candidates for each onset. Page visibility can change
