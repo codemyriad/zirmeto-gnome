@@ -847,7 +847,9 @@ def process_tracks(
     audible = [(order, track) for order, track in enumerate(tracks) if track.get("silent") is not True]
     # A job without a stored speaker id is a speaker of its own.
     speakers = {order: track.get("speaker", track["id"]) for order, track in audible}
-    durations = None if prefix_store or cached_segments else _single_pass_durations(audible, speakers)
+    # Only a verified live prefix can skip reading the source. A saved result alone still needs
+    # the current samples for its cache key, which recognise() checks on either path.
+    durations = None if prefix_store else _single_pass_durations(audible, speakers)
     offsets = {}
     for order, track in audible:
         offset = offsets[order] = placed_offset(track, diagnostics)
