@@ -6,6 +6,16 @@ here=$(cd "$(dirname "$0")" && pwd)
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 "$here/../build-aux/transcribe-cache.sh" --verify "$1"
+# Rebuilding the same runtime must not invalidate saved speech just because
+# the temporary directory in an embedded source location changed.
+python3 - "$2" <<'PY'
+import sys
+from pathlib import Path
+
+for library in Path(sys.argv[1]).glob("lib*.so*"):
+    if b"/transcribe-cpp-build." in library.read_bytes():
+        raise SystemExit(f"{library.name} embeds a temporary speech build path")
+PY
 tar -xzf "$1" --strip-components=3 -C "$tmp" --wildcards '*/ggml/include/*.h'
 inference="$here/../third_party/zirmeto-inference"
 cc -std=c11 -I"$inference" "$inference/smoke.c" -L"$2" -Wl,-rpath,"$2" -lzirmeto_inference -o "$tmp/smoke"

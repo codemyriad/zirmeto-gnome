@@ -42,6 +42,7 @@ done
 
 vulkan=${3:-OFF}
 cmake -S "$INFERENCE" -B "$WORK_DIR/build" -G Ninja \
+  -DCMAKE_PROJECT_zirmeto_inference_INCLUDE="$ROOT/transcribe/build-paths.cmake" \
   -DZI_TRANSCRIBE_SOURCE="$WORK_DIR/src" -DZI_COMPACT_CTC=ON \
   -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DZI_VULKAN="$vulkan" \
   -DCMAKE_SHARED_LINKER_FLAGS="${LDFLAGS:-} -Wl,--strip-all" \

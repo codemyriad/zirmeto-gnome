@@ -25,6 +25,7 @@ transcribe_bundle = custom_target('transcribe-cpu',
   ] + (vulkan ? ['libggml-vulkan.so', 'jfk-2s.pcm'] : []),
   command: [find_program('../build-aux/build-transcribe-cpp.sh'), '@OUTDIR@', '@INPUT@', vulkan ? 'ON' : 'OFF'],
   depend_files: files(
+    'build-paths.cmake',
     '../build-aux/build-transcribe-cpp.sh', '../build-aux/transcribe-cache.sh', '../build-aux/transcribe-auto-cjk.patch',
     '../third_party/zirmeto-inference/CMakeLists.txt', '../third_party/zirmeto-inference/cmake/Backend.cmake',
     '../third_party/zirmeto-inference/inference.c', '../third_party/zirmeto-inference/inference.h',
