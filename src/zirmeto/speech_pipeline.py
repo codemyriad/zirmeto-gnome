@@ -847,7 +847,13 @@ def process_tracks(
     audible = [(order, track) for order, track in enumerate(tracks) if track.get("silent") is not True]
     # A job without a stored speaker id is a speaker of its own.
     speakers = {order: track.get("speaker", track["id"]) for order, track in audible}
-    durations = None if prefix_store or cached_segments else _single_pass_durations(audible, speakers)
+    # Only a verified live prefix can skip reading the source. A saved result alone still needs
+    # the current samples for its cache key, which recognise() checks on either path.
+    durations = None if prefix_store else _single_pass_durations(audible, speakers)
+    # On a short retry, measuring activity as we go can hold every word until the end.
+    # Keep the existing plan so the first progress update still shows the work left.
+    if cached_segments and durations and max(durations.values()) < fallback.MIN_ACTIVE_SECONDS:
+        durations = None
     offsets = {}
     for order, track in audible:
         offset = offsets[order] = placed_offset(track, diagnostics)

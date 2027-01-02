@@ -49,7 +49,7 @@ frames of context on each side. The multiply and add stay separate, as in
 the detector filter. The NumPy implementation handles older installations
 without the helper function and inputs outside the native buffer layout.
 
-For a new job with a known duration and one audible track per speaker, the child
+For a recording with a known duration and one audible track per speaker, the child
 recognises each stretch of speech as soon as the gate closes it. It keeps the
 original samples for one stretch at a time, after resampling and ownership
 masking. Once ten words survive the presence check, the child can send them to
@@ -58,9 +58,18 @@ case the fallback replaces them. Only that fallback needs a further read for
 recognition. The initial time estimate uses the track lengths and skips silence
 as the reader reaches each stretch. The final result gives the exact segment count.
 
-Jobs with a live checkpoint, saved recognition results, unknown lengths or
-several tracks for one speaker still plan all the ranges first. That lets the
-child check previous work and pool activity before it sends any words.
+A retry can use the same pass when it has saved recognition results. The
+child reads the current samples for each segment and checks the cache key
+before it reuses words. A changed segment still goes to the recogniser.
+If you stop again, the saved draft can include the new words. While the
+job runs, the reader keeps showing the earlier draft of a published file.
+
+Jobs with a live checkpoint, unknown lengths or several tracks for one
+speaker still plan all the ranges first. That lets the child check the live
+prefix and pool activity before it sends any words. A retry with saved
+results also keeps its plan if every audible track is shorter than 15
+seconds. That way, short retries can still report progress before the
+last word, even if they contain fewer than ten words.
 
 SpeechGate follows zirmeto-live's 512-sample Silero frames, 64-sample recurrent
 context, 2-of-3 start vote, 0.5/0.35 hysteresis, 320 ms preroll, quiet termination

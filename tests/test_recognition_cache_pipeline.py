@@ -164,6 +164,10 @@ def test_cache_hits_publish_byte_identical_output_under_every_placement(tmp_path
     reused, missed = run(monkeypatch, Forbidden(), job, probability, dict(path=str(cache_file), model=WHISTLE))
     assert reused == baseline
     assert missed == {}, "a hit is never offered again"
+    # A retry with saved work must check the same samples and repeat the same placement and fallback.
+    retry, missed = run(monkeypatch, Forbidden(), measured, probability, dict(path=str(cache_file), model=WHISTLE))
+    assert retry == baseline
+    assert not missed
     if name.startswith("fallback"):
         assert '"noVadWindow"' in baseline
     if name == "unknown-offset":
@@ -405,3 +409,101 @@ def test_gate_pcm_matches_reopening_stereo_audio_at_48_khz(tmp_path, monkeypatch
     assert result == expected
     segments = [e["segment"] for e in json.loads(result)["events"]]
     assert {s["reason"] for s in segments} >= {"silence", "durationLimit", "flush"}
+
+
+def test_short_retry_reports_the_work_left_before_the_last_segment(tmp_path, monkeypatch):
+    path = write(tmp_path / "short.wav", speech(6))
+    cache_file, _ = warm(monkeypatch, tmp_path, path)
+    events = []
+    pipeline.process_tracks(
+        Forbidden(),
+        [dict(id="t", path=str(path), offsetMs=0, frames=6 * RATE, sampleRate=RATE)],
+        None,
+        lambda kind, **values: events.append((kind, values)),
+        recognition_cache=dict(path=str(cache_file), model=WHISTLE),
+        initial_realtime_factor=50.0,
+    )
+    (planned,) = [event for kind, event in events if kind == "planned"]
+    updates = [event for kind, event in events if kind == "progress"]
+    assert planned["segments"] == len(updates) >= 2
+    assert updates[0]["etaMinutes"] > 0
+
+
+class TenWords:
+    """Same output on a cache hit and on a miss, so we can compare the placement and segment hashes."""
+
+    def __init__(self):
+        self.calls = 0
+
+    def transcribe(self, samples, language, word_timestamps):
+        self.calls += 1
+        words = [dict(word=f"w{i}", start=i + 0.1, end=i + 0.8) for i in range(10)]
+        return dict(text=" ".join(w["word"] for w in words), language="en", words=words)
+
+
+def test_retry_checks_each_segment_as_the_gate_closes_it(tmp_path, monkeypatch):
+    tracks = [
+        dict(id=name, speaker=name, path=name, format="opus", frames=60 * RATE, sampleRate=RATE, offsetMs=offset)
+        for name, offset in [("mic", 0), ("system", 70.5)]
+    ]
+    blocks = dict(mic=0, system=0)
+    changed = False
+
+    def chunks(track):
+        name = track["id"]
+        for second in range(60):
+            blocks[name] += 1
+            pcm = np.full(RATE, (second + (1 if name == "mic" else 61)) / 128, dtype="<f4")
+            if changed and name == "system" and second == 22:
+                pcm[-1] *= -1
+            yield pcm
+
+    monkeypatch.setattr(pipeline, "audio_chunks", chunks)
+    path = tmp_path / cache.FILE
+    options = dict(path=str(path), model=WHISTLE)
+    expected, entries = run(monkeypatch, TenWords(), tracks, 1.0, options)
+    assert len(entries) == 8
+    path.write_text(json.dumps(cache.document(WHISTLE, entries)))
+
+    progress = []
+    planned = []
+
+    def notify(kind, **values):
+        if kind == "progress":
+            progress.append((dict(blocks), values))
+        if kind == "planned":
+            planned.append((dict(blocks), values["segments"]))
+
+    blocks.update(mic=0, system=0)
+    result = pipeline.process_tracks(Forbidden(), tracks, None, notify, recognition_cache=options)
+    assert planned == [({"mic": 0, "system": 0}, None)]
+    assert progress[0][0] == {"mic": 16, "system": 0}
+    assert len(progress) == result["segments"] == 8
+    assert blocks == {"mic": 60, "system": 60}
+    actual = [{k: v for k, v in e.items() if k not in ("etaMinutes", "realtimeFactor")} for _, e in progress]
+    published = [dict(type="progress", **e) for e in actual]
+    assert json.dumps(dict(result=result, events=published), sort_keys=True) == expected
+
+    # A single changed sample invalidates just its own segment, even with an unchanged length and offset.
+    changed = True
+    blocks.update(mic=0, system=0)
+    model = TenWords()
+    resumed, updates = run(monkeypatch, model, tracks, 1.0, options)
+    assert blocks == {"mic": 60, "system": 60}
+    assert len(updates) == model.calls == 1
+    assert entries.keys().isdisjoint(updates)
+    planned_tracks = [{k: v for k, v in t.items() if k != "frames"} for t in tracks]
+    assert run(monkeypatch, TenWords(), planned_tracks, 1.0, options) == (resumed, updates)
+
+    # A stop after a cached event should not even open the second track.
+    from concurrent.futures import CancelledError
+
+    def stop_after_hit(kind, **values):
+        if kind == "progress":
+            raise CancelledError()
+
+    blocks.update(mic=0, system=0)
+    with pytest.raises(CancelledError):
+        pipeline.process_tracks(Forbidden(), tracks, None, stop_after_hit, recognition_cache=options)
+    assert blocks == {"mic": 16, "system": 0}
+    assert cache.read(path, WHISTLE) == entries
