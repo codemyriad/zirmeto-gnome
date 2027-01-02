@@ -75,11 +75,12 @@ class LiveTranscript:
         self.serial = next(_SERIALS)
         self.segments: list[LiveSegment] = []
         self.arrivals: list[LiveSegment] = []
-        self._keys: set[tuple[str, str]] = set()
+        self._keys: set[tuple[str, str, int]] = set()
         self.speakers = LiveSpeakers()
 
     def add(self, segment: LiveSegment) -> bool:
-        identity = (segment.track, segment.key)
+        # A cache key identifies the audio. The same audio can play again at a different time.
+        identity = (segment.track, segment.key, segment.session_ms)
         if identity in self._keys or not segment.text:
             return False
         self._keys.add(identity)

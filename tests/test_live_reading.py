@@ -204,6 +204,37 @@ def test_words_on_both_sides_of_a_shown_line_stay_in_order(repeated):
     ]
 
 
+def test_repeated_audio_appears_at_each_position_and_stays_through_stop():
+    queue = source()
+    later = LiveSegment(5000, "system", "same audio", "system", "Again.", 700)
+    earlier = LiveSegment(1000, "system", later.key, "system", later.text, 700)
+    other = LiveSegment(1000, "microphone", later.key, "microphone", later.text, 700)
+    assert queue.store.add([DIRECTORY], later)
+    first, _ = LiveReading().read(queue, DIRECTORY, "en")
+    assert [turn.start_ms for turn in first.turns] == [5000]
+
+    assert queue.store.add([DIRECTORY], earlier)
+    assert queue.store.add([DIRECTORY], other)
+    queue.store.link([DIRECTORY, "published"])
+    for line in (earlier, other, later):
+        assert not queue.store.add(["published"], line)
+    preview, common = first.read(queue, "published", "en")
+    assert common == 0
+    assert [(row.start_ms, row.speaker, row.text) for row in preview.turns] == [
+        (1000, "microphone", "Again."),
+        (1000, "system", "Again."),
+        (5000, "system", "Again."),
+    ]
+    assert preview.row_at(5100) == 2
+
+    job = job_lines(queue, [0])
+    for line in (earlier, other, later):
+        job.add(timed(line.session_ms, line.text), line.track, line.kind)
+    job.finish()
+    after, common = preview.read(queue, "published", "en")
+    assert after is preview and common == 3
+
+
 def test_words_that_a_corrected_clock_moved_past_their_line_are_not_shown_twice():
     queue = source()
     add(queue, 1000, "Is it done?", track="me", duration=1200)

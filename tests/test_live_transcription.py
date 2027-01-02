@@ -814,6 +814,9 @@ def test_live_transcript_grows_in_session_order_and_ends_with_the_job(follow_env
         seg(1, 4000, track="system"),
         cache(2, "Meanwhile I answered."),
         seg(2, 2500),
+        seg(0, 6000),  # A second play of the audio cached by the earlier follower.
+        seg(1, 8000, track="system"),  # The same audio as at 4000, played again.
+        seg(1, 4000, track="system"),  # Replaying the event itself adds no line.
         seg(99, 9000),  # Unknown key: nothing to show.
         dict(type="follow-segment", segment=dict(key=key(1), sessionMs=-5, track="system")),  # Invalid.
     ]
@@ -831,6 +834,8 @@ def test_live_transcript_grows_in_session_order_and_ends_with_the_job(follow_env
         (0, "Earlier words"),
         (2500, "Meanwhile I answered."),
         (4000, "Then the others spoke."),
+        (6000, "Earlier words"),
+        (8000, "Then the others spoke."),
     ]
     assert changed and all(Path(d) == Path(session.directory).absolute() for d in changed)
     assert queue.live_since(session.directory, cursor)[0] == ()
