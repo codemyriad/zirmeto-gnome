@@ -26,6 +26,14 @@ the last entry, restoring A→B in this example. Original transcript items are
 never rewritten. The resolved Library model feeds transcript rows, speaker
 numbering, Search and both export formats.
 
+When an interrupted recording finishes, the default transcript can switch
+from track labels to identified voices. For a recording with just one
+transcript, the file's speaker list and count stop including provisional
+labels with no words. The saved track names and colours stay in the private
+meeting metadata. Merge endpoints stay available for Undo. Other transcript
+versions can still refer to the original labels, so the writer keeps those
+lists intact. It also keeps speaker entries with unfamiliar fields.
+
 The Library scan computes the union of each speaker's word spans for talk time.
 It also chooses the longest run of consecutive items for the sample, breaking
 ties by earliest start, and limits the sample to 10 seconds. GStreamer enforces

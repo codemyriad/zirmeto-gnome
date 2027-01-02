@@ -106,6 +106,32 @@ def project_start(meeting, metadata):
     return dict(DATE=value, CASSINI_RECORDED_AT_UTC=instant)
 
 
+def _remove_partial_speakers(manifest, entries, speakers, updated):
+    """Drop only labels from our unfinished transcript that no longer have words.
+
+    Another version can still use the old ids. Keep merge endpoints for Undo
+    and leave per-track names, colours and sources in the private meeting.
+    """
+    prior = manifest["x"][xschema.DOMAIN]
+    if (
+        prior["origin"] != "Recording"
+        or prior["meeting"]["transcript"]["status"] not in ("none", "queued", "running", "failed")
+        or updated["transcript"]["status"] != "done"
+        or len(manifest["transcripts"]) != 1
+        or manifest.get("readableTranscripts")
+    ):
+        return
+    keep = {speaker.id for speaker in speakers}
+    for merge in updated.get("speakerMerges", []):
+        keep.update((merge["from"], merge["into"]))
+    for speaker in updated["speakers"]:
+        identifier = speaker["id"]
+        if identifier in keep or "label" not in speaker:
+            continue
+        if entries.get(identifier) == {"id": identifier, "label": speaker["label"]}:
+            del entries[identifier]
+
+
 def commit_metadata(directory, current, changes, *, before_commit=None, words=None):
     """Commit one snapshot; caller holds transaction(directory).
 
@@ -219,6 +245,8 @@ def commit_metadata(directory, current, changes, *, before_commit=None, words=No
         labels = {speaker_id: entry["label"] for speaker_id, entry in entries.items()}
         for speaker_id, into in mapping.items():
             entries[speaker_id]["label"] = labels[into]
+        if words is not None:
+            _remove_partial_speakers(manifest, entries, speakers, updated)
     if not library_schema.valid(updated):
         raise ValueError("Invalid speaker labels")
     xschema.sync_edited_meeting(live, manifest, updated, changes, origin=origin, new_words=words is not None)
