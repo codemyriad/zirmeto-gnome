@@ -30,6 +30,18 @@ rejections, names and merges are preserved. Historical meetings are never matche
 or enrolled automatically. PCM scratch stays on the app cache volume. Per-meeting
 Trash exclusion, generation checks and atomic private-store transactions apply.
 
+The same clip selection runs after the words are published for a new
+transcription. When a speaker is already linked to the saved turns, the
+worker keeps that link, including all the voices of a merged speaker.
+Otherwise it scores only turns that overlap the speaker’s words. Each
+turn counts separately and the first valid voice in the supplied turn
+list wins a tie.
+
+Runs of speech follow the order of the words in the transcript. The worker
+visits those runs in time order to remove interruptions, keeping the original
+speaker order for the results. It then trims the edges, ranks clean clips
+and applies the shared 45-second allowance per speaker across tracks.
+
 Verification includes a red GTK reproduction on main; truthful dialog states,
 Settings navigation, late print arrival and actual Saved voices visibility;
 bounded scheduling, foreground preemption and scoped cancellation; failure and
