@@ -12,6 +12,12 @@ leaves the live worker to the transcription already on the processing
 queue. That job checks the recording and model before taking over the
 worker. A job for a different recording still stops an unrelated follower.
 
+When the same audio plays twice, the worker can reuse the recognized
+words. Each occurrence still needs its own line in the recording preview.
+The preview uses the track, recognition cache key and session start time
+to identify a line. If the follower restarts and reports the same position
+again, the reader keeps the line it already has.
+
 Cohere uses the [versioned final transcription policy](cohere-final.md). Its saved words and language label do not depend on whether live transcription ran.
 
 D92 gives Parakeet and Whistle the same recognition default:
