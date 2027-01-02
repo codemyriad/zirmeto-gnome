@@ -38,6 +38,23 @@ def load(path):
     return lib
 
 
+def fir_filter(lib):
+    apply = getattr(lib, "zirmeto_fir_48k_16k_v1", None)
+    if apply is not None:
+        ptr, size = ctypes.c_void_p, ctypes.c_size_t
+        apply.argtypes = [ptr, size, size, ptr, ptr, size]
+        apply.restype = None
+    return apply
+
+
+@lru_cache(maxsize=1)
+def native_fir_filter():
+    try:
+        return fir_filter(helper())
+    except (OSError, AttributeError):
+        return None
+
+
 def silero_filter(lib):
     # Older installs and unbuilt checkouts retain the Python filter.
     apply = getattr(lib, "zirmeto_silero_high_pass", None)

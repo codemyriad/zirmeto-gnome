@@ -225,14 +225,17 @@ def compiled_helper(tmp_path_factory):
         path = tmp_path_factory.mktemp("spectro-c") / "libzirmeto-spectro.so"
         sources = TESTS.parent / "src/native"
         base = [compiler, "-fPIC", "-O3"]
-        obj = path.with_suffix(".o")
+        objects = []
+        for source in ("silero.c", "fir.c"):
+            obj = path.parent / Path(source).with_suffix(".o")
+            subprocess.run(
+                [*base, "-fno-fast-math", "-ffp-contract=off", "-c", sources / source, "-o", obj],
+                check=True,
+                timeout=30,
+            )
+            objects.append(obj)
         subprocess.run(
-            [*base, "-fno-fast-math", "-ffp-contract=off", "-c", sources / "silero.c", "-o", obj],
-            check=True,
-            timeout=30,
-        )
-        subprocess.run(
-            [*base, "-shared", sources / "spectro.c", sources / "ogg_pages.c", obj, "-lm", "-o", path],
+            [*base, "-shared", sources / "spectro.c", sources / "ogg_pages.c", *objects, "-lm", "-o", path],
             check=True,
             timeout=30,
         )

@@ -24,7 +24,7 @@ from pathlib import Path
 import numpy as np
 
 from . import diarization_audio, placement
-from .spectro_native import native_silero_filter
+from .spectro_native import native_fir_filter, native_silero_filter
 
 RATE = 16000
 PREFIX_BLOCK_SAMPLES = diarization_audio.PREFIX_BLOCK_SAMPLES
@@ -64,7 +64,32 @@ def resampled_chunks(path, start=0, end=None, chunk_size=16000):
             yield fir_values(samples, low, first, last)
 
 
+def _native_samples(samples):
+    return (
+        isinstance(samples, np.ndarray)
+        and samples.ndim == 1
+        and samples.dtype == np.dtype("<f4")
+        and samples.dtype.isnative
+        and samples.flags.c_contiguous
+        and samples.flags.aligned
+    )
+
+
 def fir_values(samples, low, first, last):
+    native = native_fir_filter()
+    center = first * 3 - low
+    if (
+        native is not None
+        and 0 <= center <= 48
+        and 0 < last - first <= RATE
+        and _native_samples(samples)
+        and _native_samples(TAPS)
+        and len(TAPS) == 97
+    ):
+        result = np.empty(last - first, dtype="<f4")
+        native(samples.ctypes.data, len(samples), center, TAPS.ctypes.data, result.ctypes.data, len(result))
+        return result
+
     # Convert once; every tap reads a strided view of these same float64 values.
     samples = np.asarray(samples, dtype=np.float64)
     output = np.zeros(last - first, dtype=np.float64)

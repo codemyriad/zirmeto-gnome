@@ -1,12 +1,12 @@
 spectro_dir = get_option('prefix') / get_option('libdir') / 'zirmeto'
-# Preserve the binary64 operation order of the Python speech detector even
+# Preserve the binary64 operation order of the resampler and speech detector
 # on CPUs with fused multiply-add. The recording indicator keeps its own flags.
-silero_input = static_library('silero-input', 'native/silero.c',
+speech_input = static_library('speech-input', 'native/silero.c', 'native/fir.c',
   c_args: ['-fno-fast-math', '-ffp-contract=off'],
   override_options: ['optimization=3'], pic: true,
 )
 spectro_helper = shared_module('zirmeto-spectro', 'native/spectro.c', 'native/ogg_pages.c',
-  link_whole: silero_input,
+  link_whole: speech_input,
   dependencies: meson.get_compiler('c').find_library('m'),
   # Finalize bytes before build identity hashes the private installed helper.
   # It calls only libm; link libc anyway, as Debian policy (and lintian 2.117 on
