@@ -508,7 +508,7 @@ def interpret(head, comments, vendor=None, *, stream=None):
                 if not all(type(ref.get(k)) is int for k in ("rawBytes", "gzipBytes")):
                     raise ValueError("Missing transcript sizes")
                 if entry.format == WORDS_FORMAT:
-                    load_words(result, entry.id)
+                    validate_words(result, entry.id)
                 elif not complete_chunks(result.tags, ref):
                     raise ValueError("Incomplete transcript")
             if stream is not None:
@@ -713,6 +713,11 @@ def load_body(meeting: Meeting, transcript_id: str) -> dict[str, Any]:
     return body
 
 
+def validate_words(meeting: Meeting, transcript_id: str) -> None:
+    """Check the stored body and every item without retaining a list of words."""
+    _word_items(meeting, load_body(meeting, transcript_id).get("items"), collect=False)
+
+
 def load_words(meeting: Meeting, transcript_id: str) -> list[Word]:
     """Decode one word-timed transcript. Raises ZirmetoError if it is unavailable.
 
@@ -744,7 +749,7 @@ def load_words_and_language(meeting: Meeting, transcript_id: str) -> tuple[list[
     return words, None
 
 
-def _word_items(meeting: Meeting, items: Any) -> list[Word]:
+def _word_items(meeting: Meeting, items: Any, *, collect=True) -> list[Word]:
     if items is None:
         return []
     if not isinstance(items, list):
@@ -761,6 +766,8 @@ def _word_items(meeting: Meeting, items: Any) -> list[Word]:
             raise ZirmetoError("a transcript item has no speaker or text", "json-invalid")
         if not isinstance(start, int) or not isinstance(end, int) or isinstance(start, bool) or isinstance(end, bool):
             raise ZirmetoError("a transcript item has no timing", "json-invalid")
+        if not collect:
+            continue
         words.append(
             Word(
                 speaker,

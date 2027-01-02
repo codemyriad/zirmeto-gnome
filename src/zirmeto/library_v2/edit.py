@@ -167,7 +167,7 @@ def verify(path, *, digest=None):
         raise ValueError(f"Staged audio does not verify: {check.reason}")
     if digest is not None and check.sha256 != digest:
         raise ValueError("Staged audio differs from the published audio")
-    portable.load_words(meeting, meeting.default_transcript_id)
+    portable.validate_words(meeting, meeting.default_transcript_id)
     x = meeting.manifest.get("x", {}).get(xschema.DOMAIN)
     if x is not None and not xschema.valid(x):
         raise ValueError('Staged x["codemyriad.io"] does not match its schema')

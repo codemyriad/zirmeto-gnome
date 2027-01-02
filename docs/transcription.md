@@ -306,6 +306,13 @@ For a published recording, the open meeting shows the words so far from memory,
 not from these snapshots (see [Live reading and Find](exact-transcript.md#live-reading-and-find)).
 Metadata is rewritten only when ETA, speaker data or status actually changes.
 
+When the Library edits a published file, it checks the prior transcript and
+the staged transcript before committing. Both checks decode the body and
+validate every item. The reader builds word objects only when the caller
+needs them, for example to apply a speaker rename or merge. A replacement
+snapshot has its own body and item dictionaries for quote normalization.
+The labels, times and other nested fields on the input stay untouched.
+
 The Library preview bounds the legacy aside/overlap grouper to 32 speaker
 fragments, preserving long monologues, and caches the result. The separate timed
 reading model retains every word. Preview labels show at most three wrapped lines
