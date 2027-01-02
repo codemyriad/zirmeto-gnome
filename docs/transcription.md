@@ -330,6 +330,18 @@ The package build applies `patches/ctc.patch` after the x86-64 changes
 and enables `ZI_COMPACT_CTC`. The library digest is part of the segment
 cache key. Previously saved transcripts remain readable.
 
+A temporary extraction directory used to become part of the speech
+libraries through source locations such as `__FILE__`. The package build
+maps that directory to `./transcribe-cpp` when compiling C and C++.
+Fedora’s compiler also records the original C++ source argument in
+Annobin notes. Its Ninja build passes the extracted sources relative
+to the build directory so those notes stay stable.
+
+This lets a rebuild of the same libraries keep saved recognition work across
+app updates. The first update with this change still replaces the old
+libraries. The cache continues to require the same model, runtime bytes,
+backend, transcript style and audio samples.
+
 ## GPU acceleration for Cohere on Linux
 
 The x86-64 Debian and Ubuntu builds include a Vulkan module. To try it,
