@@ -147,7 +147,11 @@ def _clean_runs(words, turns, own, max_pause_ms):
         if end <= start:
             continue
         speaker = word["speaker"]
-        if runs and runs[-1]["speaker"] == speaker and (max_pause_ms is None or start - runs[-1]["endMs"] <= max_pause_ms):
+        if (
+            runs
+            and runs[-1]["speaker"] == speaker
+            and (max_pause_ms is None or start - runs[-1]["endMs"] <= max_pause_ms)
+        ):
             runs[-1]["endMs"] = max(runs[-1]["endMs"], end)
         else:
             runs.append(dict(speaker=speaker, startMs=start, endMs=end))

@@ -29,16 +29,28 @@ def test_overlapping_turns_of_one_voice_each_count_but_interruptions_cut_only_on
 
 
 def test_clean_a_merged_voice_in_one_pass_over_nested_and_touching_interruptions():
-    turns = [span(3, 9000, 10_000), span(8, 4000, 9000), span(4, 1000, 17_000),
-             span(7, 6000, 7000), span(2, 10_000, 12_000), span(0, 12_000, 17_000)]
+    turns = [
+        span(3, 9000, 10_000),
+        span(8, 4000, 9000),
+        span(4, 1000, 17_000),
+        span(7, 6000, 7000),
+        span(2, 10_000, 12_000),
+        span(0, 12_000, 17_000),
+    ]
     words = [span("A", 0, 17_000)]
     assert clips(turns, words, own_labels={"A": {0, 4}}) == {"A": [(200, 3800), (12_200, 16_800)]}
 
 
 def test_start_runs_in_document_order_and_only_then_visit_turns_in_time_order():
     turns = [span(2, 0, 9000), span(3, 9000, 22_000), span(5, 5500, 6000)]
-    words = [span("B", 15_000, 22_000), span("A", 0, 3500), span("A", 5001, 9000),
-             span("C", 9500, 9500), span("B", 10_000, 13_000), span("B", 9000, 12_500)]
+    words = [
+        span("B", 15_000, 22_000),
+        span("A", 0, 3500),
+        span("A", 5001, 9000),
+        span("C", 9500, 9500),
+        span("B", 10_000, 13_000),
+        span("B", 9000, 12_500),
+    ]
     result = clips(turns, words, max_pause_ms=1500, own_labels={"B": {3}})
     assert list(result.items()) == [
         ("B", [(10_200, 12_800), (15_200, 21_800)]),
