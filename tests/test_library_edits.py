@@ -97,6 +97,145 @@ def test_completed_words_and_metadata_commit_together_with_original_speaker_ids(
     assert [s.name for s in restored.speakers] == ["Alice", "Bob"]
 
 
+def publish_words(directory, status, speakers, ids, *, merges=(), before_commit=None):
+    changes = dict(
+        speakers=speakers,
+        speakerMerges=list(merges),
+        transcript=dict(status=status, reference=None),
+    )
+    body = dict(
+        format=portable.WORDS_FORMAT,
+        language="en",
+        items=[
+            dict(speaker=s, startMs=i * 20, endMs=i * 20 + 15, text=f"word{i}", lowConfidenceSpeaker=i == 1)
+            for i, s in enumerate(ids)
+        ],
+    )
+    with transaction(directory):
+        commit_metadata(
+            directory, meeting_store.read_metadata(directory), changes, words=body, before_commit=before_commit
+        )
+
+
+def speaker_table(path):
+    live = portable.read_meeting(str(path))
+    assert live.is_readable
+    assert live.tags["CASSINI_SPEAKER_COUNT"] == str(len(live.speakers))
+    assert len({s.id for s in live.speakers}) == len(live.speakers)
+    return {s.id: s.label for s in live.speakers}
+
+
+@pytest.mark.parametrize("status", ["none", "failed"])
+@pytest.mark.parametrize("final", [(), ("others~1", "others~2"), ("me", "others~2")])
+def test_finished_words_replace_the_partial_speaker_count(published, status, final):
+    root, sid, directory, path = published
+    digest = audio_digest(path)
+    tracks = [
+        dict(id="others", name="The others", provenance="source", colourIndex=0),
+        dict(id="me", name="My name", provenance="user", colourIndex=1),
+    ]
+    publish_words(directory, status, tracks, ["others", "me"])
+    assert speaker_table(path) == {"others": "The others", "me": "My name"}
+    stored = meeting_store.read_metadata(directory)["speakers"]
+    voices = [
+        dict(id="others~1", name="Alice", provenance="user", colourIndex=2, background=True),
+        dict(id="others~2", name="Bob", provenance="user", colourIndex=3),
+    ]
+    publish_words(directory, "done", stored + voices, final)
+    labels = {s["id"]: s["name"] for s in tracks + voices}
+    assert speaker_table(path) == {s: labels[s] for s in final}
+    saved = portable.read_meeting(str(path))
+    private = saved.manifest["x"][xschema.DOMAIN]["meeting"]
+    assert private["speakers"][:2] == stored
+    assert private["speakers"][2]["background"] is True
+    assert meeting_store.read_metadata(directory)["speakers"] == private["speakers"]
+    words, language = portable.load_words_and_language(saved, saved.default_transcript_id)
+    assert language == "en"
+    assert [(w.speaker, w.start_ms, w.end_ms, w.text, w.low_confidence) for w in words] == [
+        (s, i * 20, i * 20 + 15, f"word{i}", i == 1) for i, s in enumerate(final)
+    ]
+    assert audio_digest(path) == digest
+    commit(directory, title="Still finished")
+    path = root / publish.find_file(journal.Layout(root), "Recording", sid)
+    assert speaker_table(path) == {s: labels[s] for s in final}
+    assert {s.id for s in LibraryScanner(root).scan().meetings[0].speakers} == set(final)
+
+
+def test_cancelled_completion_keeps_the_partial_speaker_list_and_audio(published):
+    root, _, directory, path = published
+    track = dict(id="others", name="The others", provenance="source", colourIndex=0)
+    publish_words(directory, "none", [track], ["others"])
+    before = path.read_bytes(), (directory / "meeting.json").read_bytes()
+    checks = []
+
+    def cancel():
+        checks.append(True)
+        if len(checks) == 2:
+            raise CancelledError()
+
+    with pytest.raises(CancelledError):
+        publish_words(directory, "done", meeting_store.read_metadata(directory)["speakers"], [], before_commit=cancel)
+    assert (path.read_bytes(), (directory / "meeting.json").read_bytes()) == before
+    assert speaker_table(path) == {"others": "The others"}
+    assert not journal.pending(journal.Layout(root)).entries
+
+
+def test_resumed_merged_word_keeps_its_label_and_undo_target(published):
+    root, _, directory, path = published
+    rows = [
+        dict(id="a", name="Alice", provenance="user", colourIndex=0),
+        dict(id="b", name="Bob", provenance="user", colourIndex=1),
+        dict(id="c", name="The others", provenance="source", colourIndex=2),
+    ]
+    merges = [{"from": "a", "into": "b"}]
+    publish_words(directory, "none", rows, ["a", "b", "c"], merges=merges)
+    old = meeting_store.read_metadata(directory)["speakers"]
+    publish_words(directory, "done", old, ["a"], merges=merges)
+    assert speaker_table(path) == {"a": "Bob", "b": "Bob"}
+    assert LibraryScanner(root).scan().meetings[0].words[0].speaker == "b"
+    commit(directory, speakerMerges=[])
+    assert speaker_table(path)["a"] == "Alice"
+    assert LibraryScanner(root).scan().meetings[0].words[0].speaker == "a"
+
+
+@pytest.mark.parametrize("alternate", [True, False])
+def test_finished_speakers_preserve_other_versions_and_unknown_fields(published, alternate):
+    from zirmeto.library_v2 import edit
+    from zirmeto.portable_writer import MANIFEST_MIME, WORDS_MIME, chunk_set
+
+    _, _, directory, path = published
+    track = dict(id="others", name="The others", provenance="source", colourIndex=0)
+    publish_words(directory, "none", [track], ["others"])
+    live = portable.read_meeting(str(path))
+    manifest = live.manifest
+    replacements = {}
+    if alternate:
+        body = portable.load_body(live, live.default_transcript_id)
+        tags, ref = chunk_set("CASSINI_TX_SECOND_PAYLOAD_", body, WORDS_MIME)
+        manifest["transcripts"].append(
+            dict(id="second", default=False, format=portable.WORDS_FORMAT, wordCount=1, payloadRef=ref)
+        )
+        replacements.update(tags, CASSINI_TRANSCRIPT_IDS="words,second")
+    else:
+        manifest["speakers"][0]["future"] = ["keep", 3]
+    tags, _ = chunk_set(edit.MANIFEST_PREFIX, manifest, MANIFEST_MIME)
+    replacements.update(tags)
+    with path.open("rb") as stream:
+        vendor, fields = edit.comment_fields(stream)
+    stage = path.with_suffix(".test-stage")
+    edit.rewrite(path, stage, edit.edited_fields(fields, replacements), vendor)
+    edit.verify(stage)
+    stage.replace(path)
+    publish_words(directory, "done", meeting_store.read_metadata(directory)["speakers"], [])
+    saved = portable.read_meeting(str(path))
+    assert speaker_table(path) == {"others": "The others"}
+    if alternate:
+        assert portable.load_body(saved, "second") == body
+        assert saved.manifest["transcripts"][1]["payloadRef"] == ref
+    else:
+        assert saved.manifest["speakers"][0]["future"] == ["keep", 3]
+
+
 def test_nested_same_root_transaction_and_concurrent_independent_edits(published):
     root, sid, directory, original = published
     errors = []
