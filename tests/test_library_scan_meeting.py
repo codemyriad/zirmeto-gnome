@@ -280,25 +280,25 @@ def test_queueing_a_meeting_reads_no_other_published_file(library, reads):
 
 
 def test_other_files_with_two_tag_generations_are_not_checked(library, monkeypatch):
-    hashed, decoded = [], []
-    digest, words = portable.compute_audio_digest, portable.load_words
+    hashed, validated = [], []
+    digest, validate = portable.compute_audio_digest, portable.validate_words
 
     def counted_digest(stream, *rest):
         hashed.append(os.fstat(stream.fileno()).st_ino)
         return digest(stream, *rest)
 
-    def counted_words(*arguments):
-        decoded.append(arguments)
-        return words(*arguments)
+    def counted_validation(meeting, transcript_id):
+        validated.append(meeting.title)
+        return validate(meeting, transcript_id)
 
     monkeypatch.setattr(portable, "compute_audio_digest", counted_digest)
-    monkeypatch.setattr(portable, "load_words", counted_words)
+    monkeypatch.setattr(portable, "validate_words", counted_validation)
     inode = (library.root / next(iter(library.files["published"]))).stat().st_ino
     assert LibraryScanner(library.root).scan_meeting(library.targets["published"]) is not None
-    assert set(hashed) == {inode} and not decoded
+    assert set(hashed) == {inode} and not validated
 
     LibraryScanner(library.root).scan_meeting(library.targets["two tag generations"])
-    assert decoded
+    assert validated and set(validated) == {"Both generations"}
 
 
 def test_one_meeting_reads_no_other_session_folder(library, monkeypatch):

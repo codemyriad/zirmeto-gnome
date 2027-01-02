@@ -127,6 +127,7 @@ def test_unchanged_received_audio_and_embedded_words_are_not_reparsed(tmp_path, 
     monkeypatch.setattr(library.portable, "compute_audio_digest", forbidden)
     monkeypatch.setattr(library.portable, "read_header", forbidden)
     monkeypatch.setattr(library.portable, "load_words", forbidden)
+    monkeypatch.setattr(library.portable, "load_body", forbidden)
     value = json.loads((directory / "meeting.json").read_text())
     value["title"], value["titleSource"] = "Renamed", "user"
     (directory / "meeting.json").write_text(json.dumps(value))
