@@ -1039,3 +1039,97 @@ def test_replacement_retains_additive_fields_and_leaves_snapshot_untouched(publi
     before["items"][0]["text"] = "“Ciao"
     before["items"][1]["text"] = "qui”"
     assert saved == dict(before, wordCount=2)
+
+
+def test_publishing_labels_uses_first_word_without_building_reader_objects(published, monkeypatch):
+    root, _, directory, path = published
+    # a appears first but its earliest word ties b after b was heard.
+    starts = [("a", 70), ("b", 20), ("a", 20), ("a", 20), ("c", 1)]
+    body = dict(
+        format=portable.WORDS_FORMAT,
+        language="en",
+        items=[dict(speaker=s, startMs=t, endMs=t + 10, text="word") for s, t in starts],
+    )
+    with monkeypatch.context() as patch, transaction(directory):
+        patch.setattr(portable, "Word", lambda *a, **kw: pytest.fail("unused word object"))
+        updated = commit_metadata(
+            directory,
+            meeting_store.read_metadata(directory),
+            dict(transcript=dict(status="done", reference=None), speakers=[]),
+            words=body,
+        )
+    assert [(s["id"], s["colourIndex"], s["label"]) for s in updated["speakers"]] == [
+        ("c", 0, "Speaker 1"),
+        ("b", 1, "Speaker 2"),
+        ("a", 2, "Speaker 3"),
+    ]
+    assert speaker_table(path) == {"c": "Speaker 1", "b": "Speaker 2", "a": "Speaker 3"}
+    (saved,) = LibraryScanner(root).scan().meetings
+    assert [(s.id, s.talk_ms, s.sample_span) for s in saved.speakers] == [
+        ("c", 10, (1, 11)),
+        ("b", 10, (20, 30)),
+        ("a", 20, (20, 80)),
+    ]
+    assert [(w.speaker, w.start_ms) for w in saved.words] == starts
+
+
+def test_saving_speaker_changes_never_computes_reader_clips(published, monkeypatch):
+    from zirmeto import speaker_merges
+
+    root, _, directory, path = published
+    with monkeypatch.context() as patch:
+        patch.setattr(speaker_merges, "speaker_metrics", lambda words: pytest.fail("unused speaker metrics"))
+        publish_words(directory, "done", [], ["a", "b", "a"])
+        speakers = meeting_store.read_metadata(directory)["speakers"]
+        speakers[0].update(name="Ana", provenance="user", colourIndex=7, background=True)
+        commit(directory, speakers=speakers)
+        assert speaker_table(path) == {"a": "Ana", "b": "Speaker 2"}
+        commit(directory, speakerMerges=[{"from": "b", "into": "a"}])
+        assert speaker_table(path) == {"a": "Ana", "b": "Ana"}
+        commit(directory, speakerMerges=[])
+        assert speaker_table(path) == {"a": "Ana", "b": "Speaker 2"}
+    (saved,) = LibraryScanner(root).scan().meetings
+    assert [(s.id, s.name, s.stored_colour_index, s.background, s.talk_ms) for s in saved.speakers] == [
+        ("a", "Ana", 7, True, 30),
+        ("b", "Speaker 2", 1, False, 15),
+    ]
+
+
+def test_new_labels_use_snapshot_starts_before_the_reader_clamps_them(published):
+    _, _, directory, path = published
+    body = dict(
+        format=portable.WORDS_FORMAT,
+        language="en",
+        items=[dict(speaker=s, startMs=t, endMs=10, text=s) for s, t in (("x", 0), ("y", -1))],
+    )
+    with transaction(directory):
+        commit_metadata(
+            directory,
+            meeting_store.read_metadata(directory),
+            dict(transcript=dict(status="done", reference=None), speakers=[]),
+            words=body,
+        )
+    assert speaker_table(path) == {"x": "Speaker 2", "y": "Speaker 1"}
+    note = portable.read_meeting(str(path))
+    assert [w.start_ms for w in portable.load_words(note, note.default_transcript_id)] == [0, 0]
+
+
+@pytest.mark.parametrize("invalid", ["missing", "string"])
+def test_malformed_snapshot_fails_before_publication(published, invalid):
+    root, _, directory, path = published
+    metadata = meeting_store.read_metadata(directory)
+    prior = path.read_bytes()
+    item = dict(speaker="new", startMs=0, text="word")
+    if invalid == "string":
+        item["endMs"] = "10"
+    body = dict(format=portable.WORDS_FORMAT, language="en", items=[item])
+    with transaction(directory), pytest.raises(portable.ZirmetoError, match="timing"):
+        commit_metadata(
+            directory,
+            metadata,
+            dict(transcript=dict(status="done", reference=None)),
+            words=body,
+            before_commit=lambda: pytest.fail("invalid snapshot reached publication"),
+        )
+    assert path.read_bytes() == prior and meeting_store.read_metadata(directory) == metadata
+    assert not journal.pending(journal.Layout(root)).entries

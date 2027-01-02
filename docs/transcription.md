@@ -313,6 +313,12 @@ needs them, for example to apply a speaker rename or merge. A replacement
 snapshot has its own body and item dictionaries for quote normalization.
 The labels, times and other nested fields on the input stay untouched.
 
+For a new transcript, the Library ranks the original speaker IDs by the
+earliest start in the snapshot. The word position breaks ties. The same
+label rules apply on screen and on disk. A rename or merge still reads the
+original words with their stored timing rules. Only the reader calculates
+the total speaking times and the sample clips.
+
 The Library preview bounds the legacy aside/overlap grouper to 32 speaker
 fragments, preserving long monologues, and caches the result. The separate timed
 reading model retains every word. Preview labels show at most three wrapped lines

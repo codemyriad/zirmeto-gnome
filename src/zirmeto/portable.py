@@ -715,7 +715,12 @@ def load_body(meeting: Meeting, transcript_id: str) -> dict[str, Any]:
 
 def validate_words(meeting: Meeting, transcript_id: str) -> None:
     """Check the stored body and every item without retaining a list of words."""
-    _word_items(meeting, load_body(meeting, transcript_id).get("items"), collect=False)
+    validate_word_items(meeting, load_body(meeting, transcript_id).get("items"))
+
+
+def validate_word_items(meeting: Meeting, items: Any) -> None:
+    """Check all fields required of word items without building reader objects."""
+    _word_items(meeting, items, collect=False)
 
 
 def load_words(meeting: Meeting, transcript_id: str) -> list[Word]:
