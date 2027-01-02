@@ -106,7 +106,7 @@ def project_start(meeting, metadata):
     return dict(DATE=value, CASSINI_RECORDED_AT_UTC=instant)
 
 
-def _remove_partial_speakers(manifest, entries, speakers, updated):
+def _remove_partial_speakers(manifest, entries, first, updated):
     """Drop only labels from our unfinished transcript that no longer have words.
 
     Another version can still use the old ids. Keep merge endpoints for Undo
@@ -121,7 +121,7 @@ def _remove_partial_speakers(manifest, entries, speakers, updated):
         or manifest.get("readableTranscripts")
     ):
         return
-    keep = {speaker.id for speaker in speakers}
+    keep = set(first)
     for merge in updated.get("speakerMerges", []):
         keep.update((merge["from"], merge["into"]))
     for speaker in updated["speakers"]:
@@ -191,7 +191,7 @@ def commit_metadata(directory, current, changes, *, before_commit=None, words=No
     changed_names = updated["speakers"] != current["speakers"]
     changed_merges = updated.get("speakerMerges", []) != current.get("speakerMerges", [])
     if words is None and (changed_names or changed_merges):
-        original_words = portable.load_words(live, live.default_transcript_id)
+        first = library._first_spoken(portable.load_words(live, live.default_transcript_id))
     else:
         portable.validate_words(live, live.default_transcript_id)
     if words is not None:
@@ -202,6 +202,8 @@ def commit_metadata(directory, current, changes, *, before_commit=None, words=No
         # normalize_quote_items makes a private dict for every item. The other fields are read-only.
         body = dict(words)
         body["items"] = normalize_quote_items(body["items"])
+        # Do not rely on constructing a reader's talk times to detect a malformed snapshot.
+        portable.validate_word_items(live, body["items"])
         body["wordCount"] = len(body["items"])
         entry = next(item for item in manifest["transcripts"] if item["id"] == live.default_transcript_id)
         prefix = entry["payloadRef"]["prefix"]
@@ -209,40 +211,37 @@ def commit_metadata(directory, current, changes, *, before_commit=None, words=No
         replacements.update(tags)
         prefixes.append(prefix)
         entry.update(wordCount=body["wordCount"], payloadRef=reference)
-        original_words = tuple(
-            portable.Word(item["speaker"], item["startMs"], item["endMs"], item["text"]) for item in body["items"]
-        )
+        first = library._first_spoken(body["items"], snapshot=True)
     # A title, note, status or other unrelated edit cannot rename stored voices.
     entries = {item["id"]: item for item in manifest["speakers"]}
     if words is not None or changed_names or changed_merges:
         from .speaker_merges import resolve_merges
 
-        speakers = library._speakers(original_words, updated["speakers"], live)
         previous = {speaker["id"]: speaker for speaker in current["speakers"]}
         following = {speaker["id"]: speaker for speaker in updated["speakers"]}
-        identifiers = entries.keys() | {speaker.id for speaker in speakers}
+        identifiers = entries.keys() | first.keys()
         before_mapping = resolve_merges(current.get("speakerMerges", []), identifiers)
         mapping = resolve_merges(updated.get("speakerMerges", []), identifiers)
-        for speaker in speakers:
-            old, new = previous.get(speaker.id, {}), following.get(speaker.id, {})
+        for speaker_id, name_to_store, rank in library._speaker_labels(first, following, live):
+            old, new = previous.get(speaker_id, {}), following.get(speaker_id, {})
             name_changed = any(old.get(key) != new.get(key) for key in ("name", "provenance", "nameCleared"))
-            produced = words is not None or speaker.id not in entries or name_changed
+            produced = words is not None or speaker_id not in entries or name_changed
             if produced:
-                original = speaker.name
-            elif before_mapping.get(speaker.id, speaker.id) == speaker.id:
-                original = entries[speaker.id]["label"]
+                original = name_to_store
+            elif before_mapping.get(speaker_id, speaker_id) == speaker_id:
+                original = entries[speaker_id]["label"]
             elif isinstance(new.get("label", old.get("label")), str):
                 original = new["label"] if "label" in new else old["label"]
             else:
                 # Old merged files without the optional label cannot recover
                 # information their original writer did not retain.
-                original = new.get("name") or speaker.name
+                original = new.get("name") or name_to_store
             entry = following.setdefault(
-                speaker.id,
-                dict(id=speaker.id, name=None, provenance="unnamed", colourIndex=speaker.colour_index),
+                speaker_id,
+                dict(id=speaker_id, name=None, provenance="unnamed", colourIndex=rank),
             )
             entry["label"] = original
-            entries.setdefault(speaker.id, dict(id=speaker.id))["label"] = original
+            entries.setdefault(speaker_id, dict(id=speaker_id))["label"] = original
         updated["speakers"] = list(following.values())
         if updated["speakers"] != current["speakers"]:
             changes["speakers"] = updated["speakers"]
@@ -250,7 +249,7 @@ def commit_metadata(directory, current, changes, *, before_commit=None, words=No
         for speaker_id, into in mapping.items():
             entries[speaker_id]["label"] = labels[into]
         if words is not None:
-            _remove_partial_speakers(manifest, entries, speakers, updated)
+            _remove_partial_speakers(manifest, entries, first, updated)
     if not library_schema.valid(updated):
         raise ValueError("Invalid speaker labels")
     xschema.sync_edited_meeting(live, manifest, updated, changes, origin=origin, new_words=words is not None)

@@ -1405,28 +1405,24 @@ def _lane_row(logical, read, stated):
     return _track_row(read[0]) if read else _unplaced(logical)
 
 
-def _first_spoken(words):
-    """Each speaker's earliest (start, word index)."""
+def _first_spoken(words, *, snapshot=False):
+    """Each speaker's earliest (start, word index), preserving ties in file order."""
     first = {}
     for index, word in enumerate(words):
-        known = first.get(word.speaker)
-        if known is None or word.start_ms < known[0]:
-            first[word.speaker] = word.start_ms, index
+        if snapshot:
+            # Publication ranks the original starts, before the reader clamps negative times.
+            speaker, start = word["speaker"], word["startMs"]
+        else:
+            speaker, start = word.speaker, word.start_ms
+        known = first.get(speaker)
+        if known is None or start < known[0]:
+            first[speaker] = start, index
     return first
 
 
-def _speakers(words, values, embedded, *, stored_labels=False, raw_words=None):
-    from .speaker_merges import speaker_metrics
-
-    metrics = speaker_metrics(words)
-    metadata = {s["id"]: s for s in values}
+def _speaker_labels(first, metadata, embedded, *, stored_labels=False):
+    """Resolve labels in first-spoken order for both publication and display."""
     labels = {s.id: s.label for s in embedded.speakers} if embedded else {}
-    first = _first_spoken(words)
-    raw_rank = None
-    if raw_words is not None:
-        raw_first = first if raw_words is words else _first_spoken(raw_words)
-        raw_rank = {identifier: index for index, identifier in enumerate(sorted(raw_first, key=raw_first.get))}
-    result = []
     for rank, identifier in enumerate(sorted(first, key=first.get)):
         value = metadata.get(identifier, {})
         name = labels.get(identifier) if stored_labels else value.get("name")
@@ -1437,6 +1433,22 @@ def _speakers(words, values, embedded, *, stored_labels=False, raw_words=None):
                 if label and not re.fullmatch(r"Speaker \d+", label)
                 else text("common.speaker.unnamed", n=rank + 1)
             )
+        yield identifier, name, rank
+
+
+def _speakers(words, values, embedded, *, stored_labels=False, raw_words=None):
+    from .speaker_merges import speaker_metrics
+
+    metrics = speaker_metrics(words)
+    metadata = {s["id"]: s for s in values}
+    first = _first_spoken(words)
+    raw_rank = None
+    if raw_words is not None:
+        raw_first = first if raw_words is words else _first_spoken(raw_words)
+        raw_rank = {identifier: index for index, identifier in enumerate(sorted(raw_first, key=raw_first.get))}
+    result = []
+    for identifier, name, rank in _speaker_labels(first, metadata, embedded, stored_labels=stored_labels):
+        value = metadata.get(identifier, {})
         stored = value.get("colourIndex")
         stored_colour = (
             stored
