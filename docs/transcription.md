@@ -37,7 +37,11 @@ If the sandbox denies the priority adjustment, recognition still runs.
 The child recognises one track at a time. It uses the shared
 `zirmeto-fir-48k-16k-v1` coefficients, float64 ascending-tap accumulation and final
 float32 rounding. Stereo averages to mono first. 16 kHz passes through unchanged.
-Seekable one-second blocks retain FIR context.
+Seekable one-second blocks retain FIR context. For 48 kHz input the installed
+audio helper works on up to 256 output positions at a time, keeping 48 input
+frames of context on each side. The multiply and add stay separate, as in
+the detector filter. The NumPy implementation handles older installations
+without the helper function and inputs outside the native buffer layout.
 
 For a new job with a known duration and one audible track per speaker, the child
 recognises each stretch of speech as soon as the gate closes it. It keeps the
