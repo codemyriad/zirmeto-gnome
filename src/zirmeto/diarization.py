@@ -74,6 +74,17 @@ def voice_source(input_sha256, turns):
     return dict(inputSHA256=input_sha256, turnsSHA256=turns_sha256(turns))
 
 
+def nearby_turns(words, turns):
+    """Pair words with touching turns in time order, or both sides of a gap.
+
+    Supply turns sorted by start. Words may come in any order. When there
+    is no need to restore their order, sort just the references to them.
+    """
+    ordered = sorted(words, key=lambda w: min(w["startMs"], w["endMs"]))
+    for _, word, nearby in _nearby_turns(enumerate(ordered), turns):
+        yield word, nearby
+
+
 def _nearby_turns(ordered, turns):
     """Sweep by word start. Yield touching turns in tie order, or the two sides of a gap."""
     cursor, previous = 0, None

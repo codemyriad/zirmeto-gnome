@@ -6,8 +6,10 @@ import math
 import re
 import struct
 import unicodedata
-from collections import defaultdict, deque
+from collections import Counter, defaultdict, deque
 from uuid import uuid4
+
+from .diarization import nearby_turns
 
 REVISION = "357a834f702b80161e5b981182c038e18553c1f2ca752ed6cec2052365d4129b"
 DIMENSION = 512
@@ -103,21 +105,60 @@ def match(speakers, voices, model=REVISION, *, auto=AUTO, suggest=SUGGEST, margi
     return result
 
 
-def _clean(start, end, others):
-    pieces = [(start, end)]
-    for turn in others:
-        result = []
-        for s, e in pieces:
-            a, b = turn["startMs"], turn["endMs"]
-            if b <= s or a >= e:
-                result.append((s, e))
-            else:
-                if a > s:
-                    result.append((s, a))
-                if b < e:
-                    result.append((b, e))
-        pieces = result
-    return pieces
+def _own_labels(words, turns, labels, order):
+    own = dict(labels or {})
+    if not turns:
+        return own
+    # Saved labels (including merged voices) already settle the question.
+    unknown = (w for w in words if w["speaker"] not in own)
+    scores = defaultdict(Counter)
+    for word, nearby in nearby_turns(unknown, turns):
+        for turn in nearby:
+            overlap = min(word["endMs"], turn["endMs"]) - max(word["startMs"], turn["startMs"])
+            if overlap > 0:
+                # Count each turn, even overlapping turns of the same voice.
+                scores[word["speaker"]][turn["speaker"]] += overlap
+    for speaker, totals in scores.items():
+        # A tie goes to the first valid voice in the original turn list.
+        own[speaker] = {max(totals, key=lambda n: (totals[n], -order[n]))}
+    return own
+
+
+def _clean(run, turns, own):
+    """Yield the gaps between other voices, advancing past overlapping interruptions just once."""
+    start, end = run["startMs"], run["endMs"]
+    for turn in turns:
+        if turn["startMs"] >= end:
+            break
+        if turn["speaker"] in own or turn["endMs"] <= start:
+            continue
+        if turn["startMs"] > start:
+            yield start, turn["startMs"]
+        start = turn["endMs"]
+        if start >= end:
+            return
+    yield start, end
+
+
+def _clean_runs(words, turns, own, max_pause_ms):
+    runs = []
+    for word in words:
+        start, end = word["startMs"], word["endMs"]
+        if end <= start:
+            continue
+        speaker = word["speaker"]
+        if runs and runs[-1]["speaker"] == speaker and (max_pause_ms is None or start - runs[-1]["endMs"] <= max_pause_ms):
+            runs[-1]["endMs"] = max(runs[-1]["endMs"], end)
+        else:
+            runs.append(dict(speaker=speaker, startMs=start, endMs=end))
+
+    # Group words and fix speaker order before the sweep. The selection below
+    # ranks all the pieces of each speaker by duration and start.
+    spans = {run["speaker"]: [] for run in runs}
+    for run, nearby in nearby_turns(runs, turns):
+        speaker = run["speaker"]
+        spans[speaker].extend(_clean(run, nearby, own.get(speaker, ())))
+    return spans
 
 
 def select_windows(
@@ -136,45 +177,22 @@ def select_windows(
     if sample_rate <= 0 or total_samples < 0:
         raise ValueError("Invalid print audio geometry")
     valid = [t for t in turns if t["endMs"] > t["startMs"] and t["speaker"] >= 0]
-    spoken, by_native = defaultdict(list), defaultdict(list)
-    for word in words:
-        spoken[word["speaker"]].append(word)
+    order = {}
     for turn in valid:
-        by_native[turn["speaker"]].append(turn)
-    own = {}
-    for speaker, rows in spoken.items():
-        scores = {
-            n: sum(max(0, min(w["endMs"], t["endMs"]) - max(w["startMs"], t["startMs"])) for w in rows for t in ts)
-            for n, ts in by_native.items()
-        }
-        positive = {key: value for key, value in scores.items() if value > 0}
-        own[speaker] = {max(positive, key=positive.get)} if positive else set()
-    if own_labels is not None:
-        own.update(own_labels)
-    runs = []
-    for word in words:
-        if word["endMs"] <= word["startMs"]:
-            continue
-        speaker = word["speaker"]
-        if runs and runs[-1][0] == speaker and (max_pause_ms is None or word["startMs"] - runs[-1][2] <= max_pause_ms):
-            runs[-1] = speaker, runs[-1][1], max(runs[-1][2], word["endMs"])
-        else:
-            runs.append((speaker, word["startMs"], word["endMs"]))
-    spans = defaultdict(list)
-    for speaker, start, end in runs:
-        spans[speaker].append((start, end))
+        order.setdefault(turn["speaker"], len(order))
+    valid.sort(key=lambda t: t["startMs"])
+    own = _own_labels(words, valid, own_labels, order)
+    spans = _clean_runs(words, valid, own, max_pause_ms)
     total_ms = total_samples * 1000 // sample_rate
     result = {}
     for speaker, intervals in spans.items():
-        others = [t for t in valid if t["speaker"] not in own[speaker]]
         segments = []
-        for start, end in intervals:
-            for s, e in _clean(start, end, others):
-                s, e = s + EDGE_TRIM_MS, e - EDGE_TRIM_MS
-                if e - s < MIN_SEGMENT_MS:
-                    continue
-                parts = (e - s + MAX_WINDOW_MS - 1) // MAX_WINDOW_MS
-                segments.extend((s + (e - s) * i // parts, s + (e - s) * (i + 1) // parts) for i in range(parts))
+        for s, e in intervals:
+            s, e = s + EDGE_TRIM_MS, e - EDGE_TRIM_MS
+            if e - s < MIN_SEGMENT_MS:
+                continue
+            parts = (e - s + MAX_WINDOW_MS - 1) // MAX_WINDOW_MS
+            segments.extend((s + (e - s) * i // parts, s + (e - s) * (i + 1) // parts) for i in range(parts))
         thirds = [deque() for _ in range(3)]
         for span in sorted(segments, key=lambda x: (x[0] - x[1], x[0])):
             third = max(0, min(2, (sum(span) // 2) * 3 // total_ms)) if total_ms > 0 else 0
