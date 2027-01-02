@@ -188,13 +188,19 @@ def commit_metadata(directory, current, changes, *, before_commit=None, words=No
         replacements.update(project_start(manifest["meeting"], updated))
     # D47 writes labels into the manifest. Merge history stays in x and
     # original body IDs remain available, with the resolved label on each ID.
-    original_words = portable.load_words(live, live.default_transcript_id)
+    changed_names = updated["speakers"] != current["speakers"]
+    changed_merges = updated.get("speakerMerges", []) != current.get("speakerMerges", [])
+    if words is None and (changed_names or changed_merges):
+        original_words = portable.load_words(live, live.default_transcript_id)
+    else:
+        portable.validate_words(live, live.default_transcript_id)
     if words is not None:
         if not isinstance(words, dict) or words.get("format") != portable.WORDS_FORMAT:
             raise ValueError("Invalid transcript snapshot")
         from .transcript import normalize_quote_items
 
-        body = deepcopy(words)
+        # normalize_quote_items makes a private dict for every item. The other fields are read-only.
+        body = dict(words)
         body["items"] = normalize_quote_items(body["items"])
         body["wordCount"] = len(body["items"])
         entry = next(item for item in manifest["transcripts"] if item["id"] == live.default_transcript_id)
@@ -208,8 +214,6 @@ def commit_metadata(directory, current, changes, *, before_commit=None, words=No
         )
     # A title, note, status or other unrelated edit cannot rename stored voices.
     entries = {item["id"]: item for item in manifest["speakers"]}
-    changed_names = updated["speakers"] != current["speakers"]
-    changed_merges = updated.get("speakerMerges", []) != current.get("speakerMerges", [])
     if words is not None or changed_names or changed_merges:
         from .speaker_merges import resolve_merges
 

@@ -973,3 +973,69 @@ def test_generated_title_and_clear_follow_published_file(tmp_path, monkeypatch):
     (meeting,) = LibraryScanner(tmp_path).scan().meetings
     assert meeting.metadata["title"] is None and "titleGeneration" not in meeting.metadata
     assert meeting.title not in ("Final title", "My meeting")
+
+
+def test_note_edit_checks_both_files_without_building_word_lists(published, monkeypatch):
+    root, _, directory, path = published
+    publish_words(directory, "done", [], ["a", "b", "a"])
+    digest = audio_digest(path)
+    with monkeypatch.context() as patch:
+        patch.setattr(portable, "Word", lambda *a, **kw: pytest.fail("unused word object"))
+        commit(directory, notes=[dict(atMs=5, text="Keep every word")])
+    (saved,) = LibraryScanner(root).scan().meetings
+    assert [w.text for w in saved.words] == ["word0", "word1", "word2"]
+    assert audio_digest(path) == digest
+
+
+@pytest.mark.parametrize("damaged", ["prior", "stage"])
+def test_failed_word_validation_never_replaces_the_note(published, monkeypatch, damaged):
+    root, _, directory, path = published
+    publish_words(directory, "failed", [], ["a", "b", "a"])
+    prior = path.read_bytes()
+    metadata = meeting_store.read_metadata(directory)
+    load = portable.load_body
+    seen = []
+
+    def damaged_body(note, identifier):
+        body = load(note, identifier)
+        where = "prior" if len(body["items"]) == 3 else "stage"
+        seen.append(where)
+        if where == damaged:
+            body["items"][-1]["endMs"] = True
+        return body
+
+    monkeypatch.setattr(portable, "load_body", damaged_body)
+    with pytest.raises(portable.ZirmetoError, match="timing"):
+        publish_words(directory, "done", metadata["speakers"], ["a", "b", "a", "a"])
+    assert damaged in seen
+    assert path.read_bytes() == prior and meeting_store.read_metadata(directory) == metadata
+    assert not journal.pending(journal.Layout(root)).entries
+
+
+def test_replacement_retains_additive_fields_and_leaves_snapshot_untouched(published):
+    from copy import deepcopy
+
+    _, _, directory, path = published
+    body = dict(
+        format=portable.WORDS_FORMAT,
+        language="it",
+        extra={"v": ["unchanged"]},
+        items=[
+            dict(speaker="one", startMs=1, endMs=5, text='"Ciao', token={"ids": [1, 2]}),
+            dict(speaker="one", startMs=5, endMs=9, text='qui"', lowConfidenceSpeaker=True),
+        ],
+    )
+    before = deepcopy(body)
+    with transaction(directory):
+        commit_metadata(
+            directory,
+            meeting_store.read_metadata(directory),
+            dict(transcript=dict(status="done", reference=None)),
+            words=body,
+        )
+    assert body == before
+    note = portable.read_meeting(str(path))
+    saved = portable.load_body(note, note.default_transcript_id)
+    before["items"][0]["text"] = "“Ciao"
+    before["items"][1]["text"] = "qui”"
+    assert saved == dict(before, wordCount=2)
