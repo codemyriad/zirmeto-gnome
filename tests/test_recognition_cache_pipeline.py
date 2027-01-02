@@ -411,6 +411,24 @@ def test_gate_pcm_matches_reopening_stereo_audio_at_48_khz(tmp_path, monkeypatch
     assert {s["reason"] for s in segments} >= {"silence", "durationLimit", "flush"}
 
 
+def test_short_retry_reports_the_work_left_before_the_last_segment(tmp_path, monkeypatch):
+    path = write(tmp_path / "short.wav", speech(6))
+    cache_file, _ = warm(monkeypatch, tmp_path, path)
+    events = []
+    pipeline.process_tracks(
+        Forbidden(),
+        [dict(id="t", path=str(path), offsetMs=0, frames=6 * RATE, sampleRate=RATE)],
+        None,
+        lambda kind, **values: events.append((kind, values)),
+        recognition_cache=dict(path=str(cache_file), model=WHISTLE),
+        initial_realtime_factor=50.0,
+    )
+    (planned,) = [event for kind, event in events if kind == "planned"]
+    updates = [event for kind, event in events if kind == "progress"]
+    assert planned["segments"] == len(updates) >= 2
+    assert updates[0]["etaMinutes"] > 0
+
+
 class TenWords:
     """Same output on a cache hit and on a miss, so we can compare the placement and segment hashes."""
 

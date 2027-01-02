@@ -66,7 +66,10 @@ job runs, the reader keeps showing the earlier draft of a published file.
 
 Jobs with a live checkpoint, unknown lengths or several tracks for one
 speaker still plan all the ranges first. That lets the child check the live
-prefix and pool activity before it sends any words.
+prefix and pool activity before it sends any words. A retry with saved
+results also keeps its plan if every audible track is shorter than 15
+seconds. That way, short retries can still report progress before the
+last word, even if they contain fewer than ten words.
 
 SpeechGate follows zirmeto-live's 512-sample Silero frames, 64-sample recurrent
 context, 2-of-3 start vote, 0.5/0.35 hysteresis, 320 ms preroll, quiet termination
