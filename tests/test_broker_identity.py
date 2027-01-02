@@ -235,7 +235,7 @@ def test_a_protocol_3_broker_of_another_build_is_kept_and_refuses_shutdown(priva
 
 
 def test_sigterm_finalizes_capture_and_removes_the_socket(private):
-    from browser_fixture import Audio, Companion, start_packet
+    from browser_fixture import Audio, Companion, start_packet, wait_for
 
     companion = audio = None
     try:
@@ -243,13 +243,13 @@ def test_sigterm_finalizes_capture_and_removes_the_socket(private):
         identity = browser_service.request(path=private)["identity"]
         companion = Companion(private, answer=False)
         companion.meeting(2, title="Synthetic manual writer")
-        meeting = f"{browser_service.request(path=private)['meetings'][0]['id']}"
+        # The companion announces meetings on a different socket from the status request.
+        (meeting,) = wait_for(
+            lambda: browser_service.request(path=private)["meetings"], timeout=BOUND, message="the manual meeting"
+        )
         with ThreadPoolExecutor(1) as executor:
-            asking = executor.submit(browser_service.request, "start", path=private, id=meeting)
-            deadline = time.monotonic() + BOUND
-            while not companion.commands and time.monotonic() < deadline:
-                time.sleep(0.01)
-            command = companion.commands[0]
+            asking = executor.submit(browser_service.request, "start", path=private, id=str(meeting["id"]))
+            command = wait_for(lambda: companion.commands, timeout=BOUND, message="the start command")[0]
             assert command["action"] == "start"
             audio = Audio(private, start_packet("generated", request_id=command["requestId"], microphone=False))
             companion.send(dict(type="result", requestId=command["requestId"], ok=True))
